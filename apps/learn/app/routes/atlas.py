@@ -8,7 +8,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from app.prompts import list_lesson_artifacts
 from app.recommendations import generate_recommendations
-from app.routes.deps import check_usage_caps, get_db, get_settings, get_signer, require_user
+from app.routes.deps import (
+    check_usage_caps,
+    get_db,
+    get_memory_client,
+    get_settings,
+    get_signer,
+    require_user,
+)
 from app.routes.schemas import RecommendationsRequest, ShelfCreateRequest, ShelfPatchRequest
 
 router = APIRouter()
@@ -19,10 +26,28 @@ def api_atlas(request: Request, user: dict[str, Any] = Depends(require_user)) ->
     cfg = get_settings(request)
     db = get_db(request)
     signer = get_signer(request)
+    mem_client = get_memory_client(request)
     payload = db.get_atlas_payload(user["id"])
     user_lessons_root = cfg.users_dir / user["id"] / "lessons"
+
+    if mem_client.is_configured:
+        summary = mem_client.get_summary(str(user["email"]), source_app="learn")
+        by_source = summary.get("by_source_id") if isinstance(summary.get("by_source_id"), dict) else {}
+        payload["stats"]["total_cards"] = int(summary.get("total_cards") or 0)
+        payload["stats"]["due_cards"] = int(summary.get("due_count") or 0)
+    else:
+        by_source = {}
+        payload["stats"]["total_cards"] = 0
+        payload["stats"]["due_cards"] = 0
+
+    domain_card_totals: dict[str, int] = {}
     for lsn in payload.get("lessons") or []:
         lid = str(lsn.get("id") or "")
+        src_bucket = by_source.get(lid) if isinstance(by_source, dict) else None
+        card_count = int(src_bucket.get("total") or 0) if isinstance(src_bucket, dict) else 0
+        lsn["card_count"] = card_count
+        dk = str(lsn.get("domain_key") or "general")
+        domain_card_totals[dk] = domain_card_totals.get(dk, 0) + card_count
         lesson_dir = user_lessons_root / lid
         arts = list_lesson_artifacts(lesson_dir) if (lesson_dir / "artifacts").is_dir() else []
         lsn["artifacts"] = arts
@@ -30,6 +55,9 @@ def api_atlas(request: Request, user: dict[str, Any] = Depends(require_user)) ->
         if arts:
             lsn["artifact_token"] = signer.sign_artifact_scope(user["id"], lid)
             lsn["artifact_origin"] = cfg.artifact_origin
+    for dom in payload.get("domains") or []:
+        dk = str(dom.get("domain_key") or "general")
+        dom["card_count"] = domain_card_totals.get(dk, 0)
     return payload
 
 

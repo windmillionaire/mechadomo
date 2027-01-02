@@ -1,6 +1,6 @@
 /* Giving Planner — Charity Dossier Full-Page View (/orgs/<org_id>) */
 
-import { renderMarkdown, tbIcon } from "toolbox-ui";
+import { createCardActions, createOverflowButton, renderMarkdown, tbIcon } from "toolbox-ui";
 import { fmtCompactUsd, fmtExactUsd, fmtUsd, renderOrg990MiniChart } from "../../charts.js";
 import { apiFetch } from "../api.js";
 import {
@@ -272,24 +272,7 @@ function renderOrgGrantsTable(container, org) {
     tdAmt.className = "num strong";
     tdAmt.textContent = fmtExactUsd(g.amount_usd);
 
-    const tdAct = document.createElement("td");
-    tdAct.dataset.label = "Actions";
-    tdAct.className = "num";
-    const acts = document.createElement("div");
-    acts.className = "row-actions";
-    const edBtn = document.createElement("button");
-    edBtn.type = "button";
-    edBtn.className = "btn btn-sm";
-    edBtn.textContent = "Edit";
-    edBtn.setAttribute("aria-label", `Edit ${g.grant_date} grant`);
-    edBtn.addEventListener("click", () => appHooks.openGrantModal({ ...g, org_name: org.name }));
-
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
-    delBtn.setAttribute("aria-label", `Delete ${g.grant_date} grant to ${org.name}`);
-    delBtn.append(tbIcon("close"));
-    delBtn.addEventListener("click", () => {
+    const handleDeleteGrant = () => {
       const orgGrantsSnap = [...(org.grants || [])];
       const allGrantsSnap = [...state.grants];
       scheduleUndoableDelete(`grant:${g.id}`, {
@@ -312,10 +295,57 @@ function renderOrgGrantsTable(container, org) {
           renderOrgGrantsTable(container, org);
         },
       });
-    });
+    };
 
-    acts.append(edBtn, delBtn);
-    tdAct.append(acts);
+    /** @type {import("toolbox-ui").ActionMenuItem[]} */
+    const grantMenuItems = [
+      {
+        label: "Edit",
+        icon: "edit",
+        onSelect: () => appHooks.openGrantModal({ ...g, org_name: org.name }),
+      },
+      { divider: true },
+      {
+        label: "Delete",
+        icon: "trash",
+        tone: "danger",
+        onSelect: handleDeleteGrant,
+      },
+    ];
+
+    /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+    const grantCardPrimary = [
+      {
+        label: "Edit",
+        icon: "edit",
+        ariaLabel: `Edit ${g.grant_date} grant`,
+        onClick: () => appHooks.openGrantModal({ ...g, org_name: org.name }),
+      },
+      {
+        icon: "trash",
+        variant: "danger",
+        ariaLabel: `Delete ${g.grant_date} grant to ${org.name}`,
+        title: "Delete grant",
+        onClick: handleDeleteGrant,
+      },
+    ];
+
+    const tdAct = document.createElement("td");
+    tdAct.dataset.label = "Actions";
+    tdAct.className = "num actions-col table-actions-cell";
+    tdAct.append(
+      createOverflowButton({
+        items: grantMenuItems,
+        ariaLabel: `Actions for ${g.grant_date} grant to ${org.name}`,
+        title: "Grant actions",
+        className: "table-row-more-desktop",
+      }),
+      createCardActions({
+        primary: grantCardPrimary,
+        ariaLabel: `Actions for ${g.grant_date} grant to ${org.name}`,
+        className: "table-row-actions-mobile",
+      }),
+    );
 
     tr.append(th, tdInfo, tdAmt, tdAct);
     tbody.append(tr);
@@ -331,16 +361,28 @@ export function renderOrgDossier(org) {
   const merged = { ...ovOrg, ...org };
   document.title = `${merged.name} — Giving Planner`;
 
-  // Stepper & quick-jump select
+  // Stepper & quick-jump select (preserve progressive-enhancement .dossier-jump-trigger)
   const { list, idx, scopeLabel } = getDossierStepperContext(merged.id);
   const jumpSel = $("dossier-org-jump");
-  jumpSel.replaceChildren();
-  for (const o of list) {
+  const jumpTrigger = jumpSel.querySelector(".dossier-jump-trigger");
+  let selectedLabel = "";
+  const nextOptions = list.map((o) => {
     const vTxt = verdictLabel(o.verdict);
     const scTxt = o.avg_score !== null && o.avg_score !== undefined ? ` ${o.avg_score.toFixed(1)}/5` : "";
-    jumpSel.append(new Option(`${o.name} — ${vTxt}${scTxt}`, o.id));
+    const label = `${o.name} — ${vTxt}${scTxt}`;
+    if (o.id === merged.id) selectedLabel = label;
+    return new Option(label, o.id);
+  });
+  if (jumpTrigger) {
+    for (const child of Array.from(jumpSel.children)) {
+      if (child !== jumpTrigger) child.remove();
+    }
+    jumpSel.append(...nextOptions);
+  } else {
+    jumpSel.replaceChildren(...nextOptions);
   }
   if (idx >= 0) jumpSel.value = merged.id;
+  jumpSel.title = selectedLabel;
   $("dossier-prev-btn").disabled = idx <= 0;
   $("dossier-next-btn").disabled = idx < 0 || idx >= list.length - 1;
   $("dossier-position-label").textContent =

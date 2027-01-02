@@ -47,13 +47,19 @@ def test_auth_suite_switcher_and_starter_seeding_with_opt_in_presets(tmp_path: P
     suite_keys = [a["key"] for a in me["suite"]["suite_apps"]]
     assert "language" in suite_keys
     assert "study" in suite_keys
+    assert me["capabilities"]["memory"] is True
 
-    q = client.get("/api/review/queue").json()
-    assert q["total_cards"] >= 15
-    deck_names = {d["deck"] for d in q["decks"]}
-    assert {"Cafés & Dining", "Transit & Directions", "Shopping & Everyday"}.issubset(deck_names)
+    # Retired local review & card routes return 404
+    assert client.get("/api/review/queue").status_code == 404
+    assert client.get("/api/cards").status_code == 404
 
-    # Opt-in Barcelona preset still seeds Spain/Catalan decks cleanly
+    # Default starter cards were pushed to Memory for the default Spanish profile
+    es_refs = client.get(f"/api/memory/refs?source_id={me['profile']['id']}").json()["cards"]
+    assert len(es_refs) >= 15
+    es_tags = {t for c in es_refs for t in (c.get("tags") or [])}
+    assert {"Cafés & Dining", "Transit & Directions", "Shopping & Everyday"}.issubset(es_tags)
+
+    # Opt-in Barcelona preset pushes Spain/Catalan cards to Memory cleanly
     bcn_resp = client.post("/api/profiles", json={"preset_key": "barcelona_from_mx"})
     assert bcn_resp.status_code == 200
     bcn = bcn_resp.json()["profile"]
@@ -62,18 +68,18 @@ def test_auth_suite_switcher_and_starter_seeding_with_opt_in_presets(tmp_path: P
     assert bcn["listening_dialect"] == "es-ES"
     assert bcn["secondary_lang"] == "ca"
     assert "california" not in (bcn["notes"] or "").lower()
-    bcn_q = client.get("/api/review/queue").json()
-    assert bcn_q["total_cards"] >= 30
-    bcn_decks = {d["deck"] for d in bcn_q["decks"]}
-    assert {"Ordering & Tapas", "Spain Ear & Vocab Swaps", "Catalan Signs & Greetings"}.issubset(bcn_decks)
+    assert bcn["card_count"] >= 30
+    bcn_refs = client.get(f"/api/memory/refs?source_id={bcn['id']}").json()["cards"]
+    bcn_tags = {t for c in bcn_refs for t in (c.get("tags") or [])}
+    assert {"Ordering & Tapas", "Spain Ear & Vocab Swaps", "Catalan Signs & Greetings"}.issubset(bcn_tags)
 
-    # French and Japanese presets seed balanced decks (>=10 cards and >=3 drills each)
+    # French and Japanese presets push starter cards to Memory (>=10 cards) and seed >=3 drills locally
     for preset_key, expected_lang in (("french_travel", "fr"), ("japanese_travel", "ja")):
         pr = client.post("/api/profiles", json={"preset_key": preset_key})
         assert pr.status_code == 200
-        assert pr.json()["profile"]["target_lang"] == expected_lang
-        pq = client.get("/api/review/queue").json()
-        assert pq["total_cards"] >= 10
+        prof = pr.json()["profile"]
+        assert prof["target_lang"] == expected_lang
+        assert prof["card_count"] >= 10
         drills = client.get("/api/speak/drills").json()["drills"]
         assert len(drills) >= 3
 
@@ -298,6 +304,9 @@ def test_shared_ui_chassis_versioned_assets_sw_and_bootstrap(tmp_path: Path) -> 
     assert '<script type="importmap">' in html_text
     idx_resp = client.get("/")
     assert idx_resp.status_code == 200
+    assert idx_resp.headers.get("Referrer-Policy") == "strict-origin-when-cross-origin"
+    assert '<meta name="mobile-web-app-capable" content="yes">' in html_text
+    assert '<meta name="apple-mobile-web-app-capable" content="yes">' in html_text
     csp = idx_resp.headers.get("Content-Security-Policy") or ""
     assert "https://www.youtube.com" in csp
     assert "https://*.ytimg.com" in csp
@@ -323,22 +332,22 @@ def test_shared_ui_chassis_versioned_assets_sw_and_bootstrap(tmp_path: Path) -> 
     assert r_css.status_code == 200
     assert "immutable" in r_css.headers.get("cache-control", "")
 
-    # 2. Service worker imports sw-runtime.js + audio cache + auto-precaches all split static JS/CSS modules
+    # 2. Service worker imports sw-runtime.js + auto-precaches all split static JS/CSS modules
     sw = client.get("/sw.js")
     assert sw.status_code == 200
     assert sw.headers.get("service-worker-allowed") == "/"
     assert "no-cache" in sw.headers.get("cache-control", "")
     assert f"/_toolbox/ui/v/{ui_hash}/sw-runtime.js" in sw.text
-    assert "language-data-audio-v1" in sw.text
 
     sw_cfg_match = re.search(r"self\.__TOOLBOX_SW__\s*=\s*(\{[\s\S]*?\});", sw.text)
     assert sw_cfg_match is not None
     sw_cfg = json.loads(sw_cfg_match.group(1))
     precached = sw_cfg["extraPrecache"]
     assert any(u.endswith("/js/advisor.js") for u in precached)
-    assert any(u.endswith("/js/offline.js") for u in precached)
-    assert any(u.endswith("/js/views/review.js") for u in precached)
+    assert any(u.endswith("/js/views/speak.js") for u in precached)
+    assert any(u.endswith("/js/views/watch.js") for u in precached)
     assert any(u.endswith("/js/views/profile.js") for u in precached)
+    assert not any(u.endswith("/js/views/review.js") for u in precached)
     for asset_url in precached:
         r_asset = client.get(asset_url)
         assert r_asset.status_code == 200, f"Precached asset returned {r_asset.status_code}: {asset_url}"
@@ -407,10 +416,9 @@ def test_unified_settings_agents_md_preservation_and_accent_mode_mapping(tmp_pat
     assert sdata["app"]["key"] == "language"
     assert sdata["app"]["values"]["accent_mode"] == "deep"
     assert any(dl["tab"] == "profile" for dl in sdata["app"]["deep_links"])
-    assert any(dl["tab"] == "review" and dl.get("hash") == "#tab=review&view=cards" for dl in sdata["app"]["deep_links"])
+    assert not any(dl["tab"] == "review" for dl in sdata["app"]["deep_links"])
     assert any("/api/export?format=json" in a["url"] for a in sdata["data_actions"]["exports"])
-    assert any("/api/export?format=csv" in a["url"] for a in sdata["data_actions"]["exports"])
-    assert sdata["data_actions"]["print"] is True
+    assert sdata["data_actions"]["print"] is False
 
     # Switch accent_mode via unified app-settings endpoint (and verify legacy 'neon' maps to 'deep')
     p_fast = client.patch("/api/suite/app-settings", json={"values": {"accent_mode": "fast"}})

@@ -1,8 +1,10 @@
 import {
   fetchBootstrap,
   flushPendingUndoCommits,
+  getMemoryOrigin,
   initGoogleSignIn,
   initToolboxTimezone,
+  isMemoryEnabled,
   purgeOnSignOut,
   showToast,
   syncSampleBanner,
@@ -10,8 +12,7 @@ import {
 import { apiJson, loadPublicConfig } from "./api.js";
 import { cancelRecording, clearPhraseAudioCache, stopActiveAudio } from "./audio.js";
 import { $, setCountBadge } from "./dom.js";
-import { refreshOfflineBadge, reviewQueue, syncPendingReviews } from "./offline.js";
-import { actions, refs, state } from "./state.js";
+import { actions, getActiveProfile, refs, state } from "./state.js";
 
 // ── Auth Gate & Live-Reactive Dark-Mode Google Sign-In ───────────────────────
 
@@ -51,8 +52,9 @@ export function showAuthGate() {
   flushPendingUndoCommits({ keepalive: true });
   state.user = null;
   state.suitePrefs = null;
-  reviewQueue.setUserScope(state.user?.id);
   state.suite = null;
+  state.memoryEnabled = false;
+  state.memoryOrigin = "";
   $("app-shell").hidden = true;
   $("auth-view").hidden = false;
   syncSampleBanner(null);
@@ -66,7 +68,6 @@ export async function signOut() {
   $("suite-menu")?.close?.();
   cancelRecording();
   flushPendingUndoCommits({ keepalive: true });
-  actions.clearLastReviewUndo?.();
   stopActiveAudio();
   clearPhraseAudioCache();
   actions.stopVideoLoop?.();
@@ -75,11 +76,11 @@ export async function signOut() {
   } catch {
     // ignore logout transport error
   }
-  await purgeOnSignOut({ queue: reviewQueue, dataCachePrefix: "language-data-" });
+  await purgeOnSignOut({ dataCachePrefix: "language-data-" });
   showAuthGate();
 }
 
-// ── Profile Chrome & Accent Mode ─────────────────────────────────────────────
+// ── Profile Chrome, Memory Link & Accent Mode ────────────────────────────────
 
 export function syncProfileChrome() {
   const mode = state.user?.accent_mode === "fast" ? "fast" : "deep";
@@ -89,17 +90,26 @@ export function syncProfileChrome() {
     btn.setAttribute("aria-pressed", String(btn.dataset.accentMode === mode));
   });
 
-  if (state.profile?.id && state.reviewQueue?.profile?.id !== state.profile.id) {
-    const dueBadge = $("tab-due-badge");
-    const due = Math.max(0, Number(state.profile.due_count ?? 0));
+  const memLink = /** @type {HTMLAnchorElement | null} */ ($("open-memory-link"));
+  const dueBadge = $("memory-due-badge");
+  const activeProf = getActiveProfile();
+  if (memLink) {
+    const showMemory = Boolean(state.memoryEnabled && state.memoryOrigin);
+    memLink.hidden = !showMemory;
+    if (showMemory) {
+      const deckHash = activeProf?.name
+        ? `/#tab=review&deck=${encodeURIComponent(activeProf.name)}`
+        : "/";
+      memLink.href = `${state.memoryOrigin.replace(/\/+$/, "")}${deckHash}`;
+    }
     if (dueBadge) {
+      const due = Math.max(0, Number(activeProf?.due_count ?? 0));
       setCountBadge(dueBadge, due);
-      dueBadge.hidden = due === 0;
+      dueBadge.hidden = !showMemory || due === 0;
     }
   }
 
   actions.renderWorkspaceProfileBar?.();
-  actions.renderDeckContextHeader?.();
   actions.renderProfilesTab?.();
 }
 
@@ -117,7 +127,7 @@ export async function setAccentMode(targetMode) {
     syncProfileChrome();
     showToast(
       normalized === "fast"
-        ? "Switched to Fast (~1s flashcard checks)."
+        ? "Switched to Fast (~1s checks)."
         : "Switched to Detailed 2-Pass (deep accent coaching).",
       { tone: "accent" },
     );
@@ -148,17 +158,14 @@ export async function bootAuthenticated() {
   }
   state.suitePrefs = raw.suite_prefs || null;
   initToolboxTimezone(state.suitePrefs ?? undefined);
-  reviewQueue.setUserScope(state.user?.id);
-  const isSample = Boolean(state.user?.is_sample_workspace);
-  if (!isSample) {
-    await reviewQueue.claimUnowned(state.user.email);
-  }
   state.profile = raw.profile || null;
   state.profiles = raw.profiles || [];
   state.presets = raw.presets || [];
   state.suite = boot.suite || raw.suite || null;
   state.capabilities = boot.capabilities || raw.capabilities || {};
   state.youtubeSearchConfigured = Boolean(state.capabilities?.youtube_search_configured);
+  state.memoryEnabled = isMemoryEnabled(raw);
+  state.memoryOrigin = getMemoryOrigin(raw);
 
   const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
   const hashProfile = hashParams.get("profile") || "";
@@ -193,10 +200,6 @@ export async function bootAuthenticated() {
   }
 
   await actions.applyHashState?.({ resetDefaults: false });
-  await Promise.all([actions.loadReviewQueue?.(), refreshOfflineBadge()]);
-  if (!isSample) {
-    syncPendingReviews();
-  }
   return true;
 }
 

@@ -34,3 +34,23 @@ export async function api(path, options = {}) {
   }
   return resp.json();
 }
+
+/**
+ * @param {string} path
+ * @param {Omit<RequestInit, "body"> & { body?: any }} [options]
+ * @returns {Promise<any>}
+ */
+export async function memoryApiFetch(path, options = {}) {
+  /** @type {Omit<RequestInit, "body"> & { body?: any }} */
+  const init = { ...options };
+  if (
+    init.body !== undefined
+    && init.body !== null
+    && typeof init.body === "object"
+    && !(init.body instanceof FormData)
+    && !(init.body instanceof Blob)
+  ) {
+    init.body = JSON.stringify(init.body);
+  }
+  return api(path, init);
+}

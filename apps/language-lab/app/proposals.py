@@ -9,11 +9,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.db import Database
 from app.youtube import YouTubeError, extract_youtube_id
+from toolbox_core.memory import SAVE_MEMORY_CARD_ACTION, MemoryBridgeClient, MemoryClientError
 from toolbox_core.proposals import ProposalApplyResult, ProposalError, ProposalRegistry
 
 PROPOSAL_FENCE_TAG = "language-proposal"
 VALID_PROPOSAL_ACTIONS: frozenset[str] = frozenset(
-    {"add_cards", "add_speak_drill", "queue_videos", "update_profile"}
+    {"add_cards", SAVE_MEMORY_CARD_ACTION, "add_speak_drill", "queue_videos", "update_profile"}
 )
 
 
@@ -22,6 +23,9 @@ class LanguageProposalContext:
     user_id: str
     profile_id: str
     db: Database
+    memory_client: MemoryBridgeClient | None = None
+    user_email: str = ""
+    language_origin: str = ""
 
 
 class AddCardsPayload(BaseModel):
@@ -70,27 +74,63 @@ class UpdateProfilePayload(BaseModel):
 
 
 def _apply_add_cards(payload: AddCardsPayload, ctx: LanguageProposalContext) -> ProposalApplyResult:
+    from app.routes.deps import convert_language_card_for_memory
+
+    if ctx.memory_client is None or not ctx.memory_client.is_configured or not ctx.user_email:
+        raise ProposalError("Memory bridge is not configured.", status_code=503)
+    prof = ctx.db.get_profile(ctx.user_id, ctx.profile_id) or ctx.db.get_active_profile(ctx.user_id)
     cards_raw = [c for c in payload.cards if isinstance(c, dict)]
-    created = ctx.db.add_cards_bulk(ctx.user_id, ctx.profile_id, cards_raw, source="tutor")
-    card_ids = [str(c["id"]) for c in created]
+    converted = [
+        convert_language_card_for_memory(
+            item,
+            prof=prof,
+            language_origin=ctx.language_origin,
+        )
+        for item in cards_raw
+        if str(item.get("front") or "").strip() and str(item.get("back") or "").strip()
+    ]
+    if not converted:
+        raise ProposalError("Proposal contains no valid flashcards.", status_code=400)
+    try:
+        res = ctx.memory_client.create_cards_bulk(
+            ctx.user_email,
+            converted,
+            deck=str(prof.get("name") or "Language"),
+            daily_new_limit=int(prof.get("daily_new_limit") or 12),
+            tts_dialect=str(prof.get("spoken_dialect") or ""),
+        )
+    except MemoryClientError as exc:
+        raise ProposalError(str(exc), status_code=exc.status_code) from exc
+    created = [c for c in (res.get("cards") or []) if isinstance(c, dict)]
+    card_ids = [str(c["id"]) for c in created if c.get("id")]
+    deck_name = str(prof.get("name") or "Language")
     return ProposalApplyResult(
-        summary=f"Added {len(created)} flashcard(s).",
-        undo_payload={"card_ids": card_ids} if card_ids else None,
-        data={"cards": created, "count": len(created)},
-        refresh_hints=["review", "cards"],
+        summary=f'Saved {len(card_ids)} flashcard(s) to Memory deck "{deck_name}".',
+        undo_payload={"memory_card_ids": card_ids, "deck": deck_name} if card_ids else None,
+        data={
+            "cards": created,
+            "count": len(card_ids),
+            "memory_origin": ctx.memory_client.resolve_public_origin(),
+        },
+        refresh_hints=["profile", "memory"],
     )
 
 
 def _undo_add_cards(undo_payload: dict[str, Any], ctx: LanguageProposalContext) -> ProposalApplyResult:
-    raw_ids = undo_payload.get("card_ids") or []
+    if ctx.memory_client is None or not ctx.memory_client.is_configured or not ctx.user_email:
+        raise ProposalError("Memory bridge is not configured.", status_code=503)
+    raw_ids = undo_payload.get("memory_card_ids") or undo_payload.get("card_ids") or []
     removed = 0
-    for cid in raw_ids:
-        if ctx.db.delete_card(ctx.user_id, str(cid)):
-            removed += 1
+    try:
+        for cid in raw_ids:
+            if ctx.memory_client.delete_card(ctx.user_email, str(cid)):
+                removed += 1
+    except MemoryClientError as exc:
+        raise ProposalError(str(exc), status_code=exc.status_code) from exc
     return ProposalApplyResult(
-        summary=f"Removed {removed} added flashcard(s).",
+        summary=f"Removed {removed} added flashcard(s) from Memory.",
         data={"removed": removed},
-        refresh_hints=["review", "cards"],
+        refresh_hints=["profile", "memory"],
     )
 
 
@@ -194,6 +234,14 @@ def _apply_update_profile(payload: UpdateProfilePayload, ctx: LanguageProposalCo
     patch = payload.model_dump(exclude_none=True)
     previous = {k: existing.get(k) for k in patch if k in existing}
     updated = ctx.db.update_profile(ctx.user_id, ctx.profile_id, patch)
+    if updated and ctx.memory_client is not None and ctx.memory_client.is_configured and ctx.user_email:
+        if "daily_new_limit" in patch or "spoken_dialect" in patch:
+            ctx.memory_client.update_deck(
+                ctx.user_email,
+                str(updated["name"]),
+                daily_new_limit=int(updated["daily_new_limit"]) if "daily_new_limit" in patch else None,
+                tts_dialect=str(updated["spoken_dialect"]) if "spoken_dialect" in patch else None,
+            )
     return ProposalApplyResult(
         summary="Updated language profile.",
         undo_payload={"profile_id": ctx.profile_id, "previous": previous} if previous else None,
@@ -228,11 +276,11 @@ def build_proposal_registry(*, undo_window_seconds: float = 10.0) -> ProposalReg
     registry.register(
         "add_cards",
         schema=AddCardsPayload,
-        description="Add 1 or more tailored FSRS flashcards to the learner's active profile.",
+        description="Save 1 or more tailored spaced-repetition flashcards to the learner's Memory deck.",
         apply_fn=_apply_add_cards,
         undo_fn=_undo_add_cards,
         risk="low",
-        refresh_hints=("review", "cards"),
+        refresh_hints=("profile", "memory"),
     )
 
     registry.register(

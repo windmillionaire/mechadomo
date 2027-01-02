@@ -3,15 +3,16 @@
 import {
   fetchBootstrap,
   flushPendingUndoCommits,
+  getMemoryOrigin,
   initGoogleSignIn,
   initToolboxTimezone,
+  isMemoryEnabled,
   purgeOnSignOut,
   syncSampleBanner,
 } from "toolbox-ui";
 import { apiJson } from "./api.js";
 import { els } from "./dom.js";
 import { applyHashState, scheduleScrollJumpSync, updateDueBadges } from "./nav.js";
-import { offlineReviewQueue } from "./offline.js";
 import { appHooks, STORAGE_KEYS, state } from "./state.js";
 
 let _gisCtrl = null;
@@ -22,8 +23,9 @@ export function showAuthGate(errorMsg = "") {
   state.user = null;
   state.suitePrefs = null;
   state.sampleWorkspace = null;
-  offlineReviewQueue.setUserScope(state.user?.id);
   state.suite = null;
+  state.memoryEnabled = false;
+  state.memoryOrigin = "";
   els.appShell.hidden = true;
   els.authView.hidden = false;
   syncSampleBanner(null);
@@ -84,7 +86,7 @@ export function wireAuthEvents({ onOpenShortcuts } = {}) {
   els.suiteMenu?.addEventListener("tb-shortcuts", () => onOpenShortcuts?.());
   els.suiteMenu?.addEventListener("tb-logout", async () => {
     flushPendingUndoCommits();
-    await purgeOnSignOut({ queue: offlineReviewQueue, dataCachePrefix: "learn-" });
+    await purgeOnSignOut({ dataCachePrefix: "learn-" });
     await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
     showAuthGate();
   });
@@ -129,12 +131,9 @@ export async function bootstrapApp() {
   state.googleClientId = raw.google_oauth_client_id || state.googleClientId;
   state.devBypassEnabled = Boolean(raw.dev_bypass_enabled ?? state.devBypassEnabled);
   state.artifactOrigin = raw.artifact_origin || state.artifactOrigin;
+  state.memoryEnabled = isMemoryEnabled(raw);
+  state.memoryOrigin = getMemoryOrigin(raw);
   state.user = boot.user;
-  offlineReviewQueue.setUserScope(state.user?.id);
-  const isSample = Boolean(state.user?.is_sample_workspace);
-  if (!isSample) {
-    await offlineReviewQueue.claimUnowned(state.user.email);
-  }
   state.suite = boot.suite || null;
   state.suitePrefs = raw.suite_prefs || null;
   initToolboxTimezone(state.suitePrefs);
@@ -142,8 +141,6 @@ export async function bootstrapApp() {
   state.continueLesson = raw.continue_lesson || null;
   state.dueCount = raw.due_count || 0;
   state.totalCards = raw.total_cards || 0;
-  state.filteredDueCount = state.dueCount;
-  state.filteredTotalCards = state.totalCards;
 
   els.authView.hidden = true;
   els.appShell.hidden = false;
@@ -163,9 +160,6 @@ export async function bootstrapApp() {
   appHooks.setAdvisorOpen(isDesktop && savedOpen);
 
   await Promise.all([appHooks.loadDomains(), appHooks.loadSharedInbox()]);
-  if (!isSample) {
-    await appHooks.syncPendingOfflineReviews({ quiet: true });
-  }
   await applyHashState({ resetDefaults: false });
   scheduleScrollJumpSync();
 }

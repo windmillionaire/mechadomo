@@ -47,6 +47,13 @@
       "sandbox_network_env": "STUDY_SANDBOX_NETWORK",
       "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
       "optional_secrets": [],
+      "consumes_bridges": [
+        {
+          "from_app": "memory",
+          "url_env": "MEMORY_BRIDGE_URL",
+          "token_env": "MEMORY_BRIDGE_TOKEN"
+        }
+      ],
       "backup": {
         "sqlite_db": "data/studio.db",
         "include_globs": ["data/users/*/topics/**", "data/custom_*"],
@@ -84,6 +91,13 @@
       "sandbox_network_env": "TRAVEL_SANDBOX_NETWORK",
       "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
       "optional_secrets": [],
+      "consumes_bridges": [
+        {
+          "from_app": "memory",
+          "url_env": "MEMORY_BRIDGE_URL",
+          "token_env": "MEMORY_BRIDGE_TOKEN"
+        }
+      ],
       "backup": {
         "sqlite_db": "data/travel.db",
         "include_globs": ["data/trips/**", "data/custom_*"],
@@ -126,6 +140,13 @@
         "token_env": "INTERNAL_CONTEXT_TOKEN",
         "url_template": "http://127.0.0.1:{port}/internal/context"
       },
+      "consumes_bridges": [
+        {
+          "from_app": "memory",
+          "url_env": "MEMORY_BRIDGE_URL",
+          "token_env": "MEMORY_BRIDGE_TOKEN"
+        }
+      ],
       "backup": {
         "sqlite_db": "data/portfolio.db",
         "include_globs": ["data/users/*/statements/**", "data/custom_*"],
@@ -173,6 +194,11 @@
           "from_app": "portfolio",
           "url_env": "PORTFOLIO_BRIDGE_URL",
           "token_env": "PORTFOLIO_BRIDGE_TOKEN"
+        },
+        {
+          "from_app": "memory",
+          "url_env": "MEMORY_BRIDGE_URL",
+          "token_env": "MEMORY_BRIDGE_TOKEN"
         }
       ],
       "backup": {
@@ -226,6 +252,13 @@
         "token_env": "INTERNAL_CONTEXT_TOKEN",
         "url_template": "http://127.0.0.1:{port}/internal/context"
       },
+      "consumes_bridges": [
+        {
+          "from_app": "memory",
+          "url_env": "MEMORY_BRIDGE_URL",
+          "token_env": "MEMORY_BRIDGE_TOKEN"
+        }
+      ],
       "backup": {
         "sqlite_db": "data/health.db",
         "include_globs": ["data/users/*/lab-files/**", "data/custom_*"],
@@ -269,6 +302,11 @@
           "from_app": "health",
           "url_env": "HEALTH_BRIDGE_URL",
           "token_env": "HEALTH_BRIDGE_TOKEN"
+        },
+        {
+          "from_app": "memory",
+          "url_env": "MEMORY_BRIDGE_URL",
+          "token_env": "MEMORY_BRIDGE_TOKEN"
         }
       ],
       "backup": {
@@ -281,7 +319,7 @@
     },
     "language": {
       "name": "Language Lab",
-      "tagline": "Spaced-repetition flashcards, accent coaching, and shadowing tutor",
+      "tagline": "Accent coaching, YouTube shadowing, and AI language tutor",
       "category": "learning",
       "path": "apps/language-lab",
       "group": "advisor",
@@ -308,6 +346,13 @@
       "sandbox_network_env": "LANGUAGE_SANDBOX_NETWORK",
       "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
       "optional_secrets": ["YOUTUBE_API_KEY"],
+      "consumes_bridges": [
+        {
+          "from_app": "memory",
+          "url_env": "MEMORY_BRIDGE_URL",
+          "token_env": "MEMORY_BRIDGE_TOKEN"
+        }
+      ],
       "backup": {
         "sqlite_db": "data/language.db",
         "include_globs": ["data/custom_*"],
@@ -360,6 +405,11 @@
           "from_app": "portfolio",
           "url_env": "PORTFOLIO_BRIDGE_URL",
           "token_env": "PORTFOLIO_BRIDGE_TOKEN"
+        },
+        {
+          "from_app": "memory",
+          "url_env": "MEMORY_BRIDGE_URL",
+          "token_env": "MEMORY_BRIDGE_TOKEN"
         }
       ],
       "backup": {
@@ -400,6 +450,13 @@
       "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
       "optional_secrets": ["PUSH_API_TOKEN"],
       "optional_envs": ["PUSH_WORKER_URL", "VAPID_PUBLIC_KEY"],
+      "consumes_bridges": [
+        {
+          "from_app": "memory",
+          "url_env": "MEMORY_BRIDGE_URL",
+          "token_env": "MEMORY_BRIDGE_TOKEN"
+        }
+      ],
       "backup": {
         "sqlite_db": "data/decisions.db",
         "include_globs": ["data/custom_*"],
@@ -437,6 +494,13 @@
       "sandbox_network_env": "SCHEDULE_SANDBOX_NETWORK",
       "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
       "optional_secrets": [],
+      "consumes_bridges": [
+        {
+          "from_app": "memory",
+          "url_env": "MEMORY_BRIDGE_URL",
+          "token_env": "MEMORY_BRIDGE_TOKEN"
+        }
+      ],
       "backup": {
         "sqlite_db": "data/schedule.db",
         "include_globs": ["data/custom_*"],
@@ -447,7 +511,7 @@
     },
     "learn": {
       "name": "Learn",
-      "tagline": "Structured micro-lessons, flashcards, topic atlas, and reading shelf",
+      "tagline": "Structured micro-lessons, topic atlas, and reading shelf",
       "category": "learning",
       "path": "apps/learn",
       "group": "advisor",
@@ -485,6 +549,13 @@
       "sandbox_network_env": "LEARN_SANDBOX_NETWORK",
       "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
       "optional_secrets": ["YOUTUBE_API_KEY"],
+      "consumes_bridges": [
+        {
+          "from_app": "memory",
+          "url_env": "MEMORY_BRIDGE_URL",
+          "token_env": "MEMORY_BRIDGE_TOKEN"
+        }
+      ],
       "backup": {
         "sqlite_db": "data/learn.db",
         "include_globs": ["data/users/*/lessons/**", "data/custom_*"],
@@ -523,6 +594,13 @@
       "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
       "optional_secrets": ["TMDB_API_KEY", "YOUTUBE_API_KEY", "SHARE_API_TOKEN"],
       "optional_envs": ["SHARE_WORKER_URL", "SHARE_PUBLIC_ORIGIN"],
+      "consumes_bridges": [
+        {
+          "from_app": "memory",
+          "url_env": "MEMORY_BRIDGE_URL",
+          "token_env": "MEMORY_BRIDGE_TOKEN"
+        }
+      ],
       "backup": {
         "sqlite_db": "data/picks.db",
         "include_globs": ["data/custom_*"],
@@ -566,10 +644,64 @@
         "token_env": "INTERNAL_CONTEXT_TOKEN",
         "url_template": "http://127.0.0.1:{port}/internal/context"
       },
+      "consumes_bridges": [
+        {
+          "from_app": "memory",
+          "url_env": "MEMORY_BRIDGE_URL",
+          "token_env": "MEMORY_BRIDGE_TOKEN"
+        }
+      ],
       "backup": {
         "sqlite_db": "data/radar.db",
         "include_globs": ["data/custom_*"],
         "exclude_globs": ["data/users/**"]
+      },
+      "customization_hooks": [],
+      "sample_workspace": true
+    },
+    "memory": {
+      "name": "Memory",
+      "tagline": "Unified spaced-repetition flashcards, decks, and quick recall",
+      "category": "learning",
+      "path": "apps/memory",
+      "group": "advisor",
+      "accent": {
+        "name": "Spruce Emerald",
+        "light": "#146350",
+        "dark": "#66d4b8"
+      },
+      "ports": {
+        "main": 8220
+      },
+      "subdomains": {
+        "main": "memory"
+      },
+      "env_prefix": "MEMORY",
+      "origin_env": "MEMORY_ORIGIN",
+      "port_env": "MEMORY_PORT",
+      "run_module": "app.run_server",
+      "service_name": "memory",
+      "runtime_dir": "memory",
+      "activity_env": "MEMORY_ACTIVITY_FILE",
+      "dev_bypass_env": "MEMORY_DEV_BYPASS_EMAIL",
+      "agent_image_env": "MEMORY_AGENT_IMAGE",
+      "sandbox_network_env": "MEMORY_SANDBOX_NETWORK",
+      "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
+      "optional_secrets": ["PUSH_API_TOKEN"],
+      "optional_envs": ["PUSH_WORKER_URL", "VAPID_PUBLIC_KEY"],
+      "provides_bridge": {
+        "name": "memory_context",
+        "token_env": "INTERNAL_CONTEXT_TOKEN",
+        "url_template": "http://127.0.0.1:{port}/internal/context"
+      },
+      "backup": {
+        "sqlite_db": "data/memory.db",
+        "include_globs": ["data/users/*/card-media/**", "data/custom_*"],
+        "exclude_globs": [
+          "data/users/*/workspace/**",
+          "data/users/*/gemini-state/**",
+          "data/users/*/tts/**"
+        ]
       },
       "customization_hooks": [],
       "sample_workspace": true

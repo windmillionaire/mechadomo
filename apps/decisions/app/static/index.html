@@ -354,6 +354,57 @@
     </form>
   </dialog>
 
+  <!-- Edit Option / Priority Dialog -->
+  <dialog id="item-edit-dialog" class="tb-dialog" closedby="any" aria-labelledby="item-edit-dialog-title">
+    <form id="item-edit-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <div>
+          <h2 id="item-edit-dialog-title" class="tb-dialog-title">Edit Option</h2>
+        </div>
+        <button type="button" id="item-edit-close-btn" class="btn-icon" commandfor="item-edit-dialog" command="close" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body stack-md">
+        <div class="field">
+          <label id="item-edit-title-label" for="item-edit-title-input">Title</label>
+          <input
+            id="item-edit-title-input"
+            type="text"
+            class="tb-input"
+            placeholder="Option title"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          >
+        </div>
+        <div class="field">
+          <label id="item-edit-desc-label" for="item-edit-desc-input">Description <span class="muted tiny">(optional)</span></label>
+          <textarea
+            id="item-edit-desc-input"
+            class="tb-textarea tb-autogrow"
+            rows="3"
+            placeholder="Brief summary or note"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          ></textarea>
+        </div>
+      </div>
+      <div class="tb-dialog-foot">
+        <button type="button" id="item-edit-cancel-btn" class="btn btn-ghost" commandfor="item-edit-dialog" command="close"><span>Cancel</span></button>
+        <button type="submit" id="item-edit-save-btn" class="btn btn-primary btn-loadable" data-loading="false">
+          <span class="btn-content"><span>Save</span></span>
+          <progress class="tb-spinner tb-spinner-sm" aria-label="Saving"></progress>
+        </button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- Pairwise Priority Check Dialog -->
   <dialog id="pairwise-dialog" class="tb-dialog" closedby="any" aria-labelledby="pairwise-dialog-title">
     <div class="tb-dialog-shell">

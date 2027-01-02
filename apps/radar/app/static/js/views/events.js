@@ -1,6 +1,6 @@
 /* Radar — Tab 2 (Saved): Events Timeline & "Goings On" Dispatch Cards */
 
-import { preserveViewportState, tbIcon } from "toolbox-ui";
+import { createCardActions, preserveViewportState, tbIcon } from "toolbox-ui";
 import { apiJson } from "../api.js";
 import {
   formatEventDateLabel,
@@ -83,9 +83,7 @@ export function buildEventCard(ev, { showPairAction = false } = {}) {
     titleMain.append(cPill);
   }
 
-  const chevron = tbIcon("chevron-right", "sm");
-  chevron.classList.add("shelf-item-chevron");
-  titleBtn.append(titleMain, chevron);
+  titleBtn.append(titleMain);
   titleBtn.addEventListener("click", () => appHooks.openEventDetailDialog(ev.id));
   head.append(titleBtn);
 
@@ -160,78 +158,68 @@ export function buildEventCard(ev, { showPairAction = false } = {}) {
     body.append(rec);
   }
 
-  const actions = document.createElement("div");
-  actions.className = "shelf-item-actions";
-
-  if ((showPairAction || !ev.is_past) && _hasCoords(ev) && !ev.is_past) {
-    const pairBtn = document.createElement("button");
-    pairBtn.type = "button";
-    pairBtn.className = "btn btn-ghost btn-sm";
-    const pSp = document.createElement("span");
-    pSp.textContent = "Pair Nearby";
-    pairBtn.append(pSp);
-    pairBtn.addEventListener("click", () =>
-      appHooks.openEventDetailDialog(ev.id, { scrollToWalkable: true }),
-    );
-    actions.append(pairBtn);
-  }
-
+  /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+  const primaryActions = [];
   if (ev.status === "want") {
-    const gBtn = document.createElement("button");
-    gBtn.type = "button";
-    gBtn.className = "btn btn-secondary btn-sm shelf-primary-btn";
-    const gSp = document.createElement("span");
-    gSp.textContent = "Going";
-    gBtn.append(gSp);
-    gBtn.addEventListener("click", async () => {
-      await apiJson(`/api/events/${encodeURIComponent(ev.id)}`, {
-        method: "PATCH",
-        body: JSON.stringify({ status: "ticketed" }),
-      });
-      await appHooks.refreshAllData();
+    primaryActions.push({
+      label: "Going",
+      variant: "primary",
+      onClick: async () => {
+        await apiJson(`/api/events/${encodeURIComponent(ev.id)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ status: "ticketed" }),
+        });
+        await appHooks.refreshAllData();
+      },
     });
-    actions.append(gBtn);
   } else if (ev.status === "ticketed") {
-    const aBtn = document.createElement("button");
-    aBtn.type = "button";
-    aBtn.className = "btn btn-secondary btn-sm shelf-primary-btn";
-    const aSp = document.createElement("span");
-    aSp.textContent = "Attended";
-    aBtn.append(aSp);
-    aBtn.addEventListener("click", async () => {
-      await apiJson(`/api/events/${encodeURIComponent(ev.id)}`, {
-        method: "PATCH",
-        body: JSON.stringify({ status: "attended" }),
-      });
-      await appHooks.refreshAllData();
-      appHooks.openEventDetailDialog(ev.id);
+    primaryActions.push({
+      label: "Attended",
+      variant: "primary",
+      onClick: async () => {
+        await apiJson(`/api/events/${encodeURIComponent(ev.id)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ status: "attended" }),
+        });
+        await appHooks.refreshAllData();
+        appHooks.openEventDetailDialog(ev.id);
+      },
     });
-    actions.append(aBtn);
   }
-
-  const detBtn = document.createElement("button");
-  detBtn.type = "button";
-  detBtn.className = "btn btn-ghost btn-sm shelf-detail-btn";
-  const dSp = document.createElement("span");
-  dSp.textContent = "Details";
-  detBtn.append(dSp);
-  detBtn.addEventListener("click", () => appHooks.openEventDetailDialog(ev.id));
-  actions.append(detBtn);
-
+  if ((showPairAction || !ev.is_past) && _hasCoords(ev) && !ev.is_past) {
+    primaryActions.push({
+      label: "Pair Nearby",
+      onClick: () => appHooks.openEventDetailDialog(ev.id, { scrollToWalkable: true }),
+    });
+  }
+  /** @type {import("toolbox-ui").ActionMenuItem[]} */
+  const overflowActions = [];
   const extUrl = safeExternalEventUrl(ev.ticket_url) || safeExternalEventUrl(ev.info_url);
   if (extUrl) {
-    const a = document.createElement("a");
-    a.className = "btn btn-ghost btn-sm shelf-maps-btn";
-    a.href = extUrl;
-    a.target = "_blank";
-    a.rel = "noopener noreferrer";
-    a.setAttribute("aria-label", `Open info for ${ev.title}`);
-    const sp = document.createElement("span");
-    sp.className = "shelf-maps-label";
-    sp.textContent = "Info";
-    a.append(sp, tbIcon("external", "sm"));
-    actions.append(a);
+    overflowActions.push({
+      label: ev.ticket_url ? "Tickets" : "Event Info",
+      icon: "external",
+      href: extUrl,
+      target: "_blank",
+    });
   }
+
+  if (primaryActions.length === 0 && overflowActions.length === 0) {
+    card.addEventListener("click", (e) => {
+      const target = /** @type {Element | null} */ (e.target instanceof Element ? e.target : null);
+      if (target?.closest("button, a")) return;
+      appHooks.openEventDetailDialog(ev.id);
+    });
+    card.append(head, body);
+    return card;
+  }
+
+  const actions = createCardActions({
+    ariaLabel: `Actions for ${ev.title}`,
+    moreLabel: `More actions for ${ev.title}`,
+    primary: primaryActions,
+    overflow: overflowActions,
+  });
 
   card.addEventListener("click", (e) => {
     const target = /** @type {Element | null} */ (e.target instanceof Element ? e.target : null);
@@ -239,7 +227,7 @@ export function buildEventCard(ev, { showPairAction = false } = {}) {
     appHooks.openEventDetailDialog(ev.id);
   });
 
-  card.append(head, actions, body);
+  card.append(head, body, actions);
   return card;
 }
 

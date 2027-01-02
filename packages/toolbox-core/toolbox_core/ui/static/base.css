@@ -211,6 +211,9 @@
       align-items: center;
       justify-content: space-between;
       gap: 0.45rem;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
       text-align: start;
       cursor: pointer;
       corner-shape: squircle;
@@ -269,6 +272,7 @@
     select::picker(select) {
       background: var(--surface);
       color: var(--text);
+      white-space: normal;
       border: 1px solid var(--border);
       border-radius: var(--radius-sm);
       corner-shape: squircle;
@@ -678,6 +682,7 @@
     .tabs-bar-wrap,
     .tb-tabs-wrap,
     .suite-popover,
+    .tb-action-menu,
     .tb-toast-host,
     .tb-mobile-bottom-nav,
     .tb-kbd-hint,

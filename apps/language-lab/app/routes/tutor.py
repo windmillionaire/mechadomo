@@ -16,7 +16,7 @@ from app.prompts import (
     extract_proposals_with_malformed,
 )
 from app.proposals import VALID_PROPOSAL_ACTIONS, LanguageProposalContext
-from app.routes.deps import AppRuntime, enforce_usage_caps, resolve_user_tz
+from app.routes.deps import AppRuntime, enforce_usage_caps
 from toolbox_core.agent_runner import ToolboxAgentRunner, format_recovery_transcript
 from toolbox_core.app_routes import TurnPrepResult, register_advisor_routes
 from toolbox_core.overrides import load_custom_prompt
@@ -196,7 +196,7 @@ class _LanguageTutorRunnerProxy(ToolboxAgentRunner):
                         if not isinstance(prop, dict):
                             continue
                         act = str(prop.get("action") or prop.get("kind") or "").strip().lower()
-                        if act not in VALID_PROPOSAL_ACTIONS:
+                        if not (self._rt.proposal_registry.has(act) or act in VALID_PROPOSAL_ACTIONS):
                             malformed.append(json.dumps(prop, ensure_ascii=False))
                             continue
                         item = dict(prop)
@@ -246,13 +246,41 @@ def register_tutor_routes(
             if len(short_title) >= 4:
                 rt.db.update_thread(uid, tid, title=short_title)
 
-        tz = resolve_user_tz(request, rt, user)
         custom_prompt = load_custom_prompt(rt.cfg.data_dir)
+        mem_stats: dict[str, Any] = {
+            "due_total": 0,
+            "reviewed_today": 0,
+            "total_cards": 0,
+            "streak_days": 0,
+            "decks": [],
+        }
+        if rt.memory_client.is_configured:
+            mem_ctx = rt.memory_client.get_context(str(user["email"]), source_app="language")
+            if isinstance(mem_ctx, dict):
+                mem_stats = {
+                    "due_total": int(mem_ctx.get("due_count") or 0),
+                    "reviewed_today": int(mem_ctx.get("reviewed_today") or 0),
+                    "total_cards": int(mem_ctx.get("total_cards") or 0),
+                    "streak_days": int(mem_ctx.get("streak_days") or 0),
+                    "decks": list(mem_ctx.get("decks") or []),
+                }
+            else:
+                mem_summary = rt.memory_client.get_summary(str(user["email"]), source_app="language")
+                mem_stats = {
+                    "due_total": int(mem_summary.get("due_count") or 0),
+                    "reviewed_today": int(mem_summary.get("reviewed_today") or 0),
+                    "total_cards": int(mem_summary.get("total_cards") or 0),
+                    "streak_days": 0,
+                    "decks": [
+                        {"name": name, **(vals if isinstance(vals, dict) else {})}
+                        for name, vals in (mem_summary.get("by_deck") or {}).items()
+                    ],
+                }
         ws = export_tutor_workspace(
             workspace_dir,
             profile=prof,
             trouble_spots=rt.db.list_trouble_spots(uid, prof["id"]),
-            review_stats=rt.db.get_due_queue(uid, prof["id"], limit=10, tz_name=tz),
+            review_stats=mem_stats,
             recent_speaking=rt.db.list_speaking_attempts(uid, prof["id"], limit=10),
             recent_videos=rt.db.list_videos(uid, prof["id"], status="all"),
             custom_prompt=custom_prompt,
@@ -336,13 +364,18 @@ def register_tutor_routes(
             user_id=user["id"],
             profile_id=rt.db.get_active_profile(user["id"])["id"],
             db=rt.db,
+            memory_client=rt.memory_client,
+            user_email=str(user["email"]),
+            language_origin=rt.cfg.language_origin,
         ),
         prepare_turn=_prepare_turn,
         enrich_proposals=_enrich_proposals,
         default_thread_title="Language Tutor",
         check_budget=lambda user, _auth_mode: enforce_usage_caps(rt, user),
         record_usage=_record_usage,
-        proposal_filter=lambda p: str(p.get("action") or p.get("kind") or "").strip().lower()
-        in VALID_PROPOSAL_ACTIONS,
+        proposal_filter=lambda p: (
+            rt.proposal_registry.has(str(p.get("action") or p.get("kind") or "").strip().lower())
+            or str(p.get("action") or p.get("kind") or "").strip().lower() in VALID_PROPOSAL_ACTIONS
+        ),
         suite_prefs_db=rt.suite_prefs_db,
     )

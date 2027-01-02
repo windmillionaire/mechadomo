@@ -16,19 +16,9 @@ export const state = {
   presets: [],
   suite: null,
   capabilities: {},
-  activeTab: "review",
-  deckView: "study",
-  // Review state
-  reviewDeckFilter: "",
-  reviewQueue: null,
-  reviewIndex: 0,
-  cardRevealed: false,
-  listenTranscriptPeeked: false,
-  cardShownAt: Date.now(),
-  cardSpeakResult: null,
-  cardEvalSeq: 0,
-  lastReviewUndo: null,
-  lastReviewUndoToast: null,
+  memoryEnabled: false,
+  memoryOrigin: "",
+  activeTab: "speak",
   // Watch state
   youtubeSearchConfigured: false,
   videos: [],
@@ -57,17 +47,6 @@ export const state = {
   freeSpeakMode: false,
   speakSoundFilter: "",
   speakEvalSeq: 0,
-  // Decks & Print state
-  allCards: [],
-  allCardsProfileId: "",
-  allCardDecks: [],
-  cardsLeitnerFilter: "",
-  cardsSort: { key: "", direction: "ascending" },
-  printFormat: "fold",
-  printTestFolded: false,
-  printIncludeNotes: true,
-  printIncludeTicks: true,
-  printCheckedTicks: new Set(),
   // Tutor state
   threads: [],
   activeThreadId: "",
@@ -91,10 +70,8 @@ export const refs = {
   advisorDrawer: null,
   chatAutoScroll: null,
   chatComposer: null,
-  cardAutofillCtrl: null,
   drillAutofillCtrl: null,
   shortcutsCtrl: null,
-  extractedBatchCards: [],
 };
 
 // Late-bound cross-module actions registered by app.js to keep module dependencies acyclic.

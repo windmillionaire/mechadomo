@@ -1,6 +1,8 @@
 /* Health Tracker — Medications, Labs Table & Health Profile View */
 
 import {
+  createCardActions,
+  createOverflowButton,
   disableAutofill,
   makeUiIcon,
   scrollIntoViewSafe,
@@ -248,39 +250,7 @@ export function renderLabsTable() {
     return "—";
   };
   const makeLabActionWrap = (lb, allDraws = [lb]) => {
-    const actWrap = document.createElement("div");
-    actWrap.className = "lab-actions-group";
-    if (lb.attachment_name) {
-      const pdfLink = document.createElement("a");
-      pdfLink.className = "btn btn-ghost btn-sm";
-      pdfLink.href = `/api/labs/files/${encodeURIComponent(lb.attachment_name)}`;
-      pdfLink.target = "_blank";
-      pdfLink.rel = "noopener noreferrer";
-      pdfLink.textContent = "PDF";
-      pdfLink.title = "View saved lab report";
-      actWrap.append(pdfLink);
-    }
-    const askBtn = document.createElement("button");
-    askBtn.type = "button";
-    askBtn.className = "btn btn-ai btn-sm";
-    const askLabLbl = document.createElement("span");
-    askLabLbl.textContent = "Analyze";
-    askBtn.append(tbIcon("robot"), askLabLbl);
-    askBtn.title = `Analyze ${lb.biomarker} in AI Advisor`;
-    askBtn.addEventListener("click", () => askAdvisorAboutLab(lb.biomarker, allDraws));
-
-    const editBtn = document.createElement("button");
-    editBtn.type = "button";
-    editBtn.className = "btn btn-ghost btn-sm";
-    editBtn.textContent = "Edit";
-    editBtn.addEventListener("click", () => openEditLabDialog(lb));
-
-    const del = document.createElement("button");
-    del.type = "button";
-    del.className = "btn-icon btn-icon-ghost btn-icon-danger lab-del-btn";
-    del.append(tbIcon("trash", "sm"));
-    del.setAttribute("aria-label", `Delete ${lb.biomarker}`);
-    del.addEventListener("click", () => {
+    const handleDeleteLab = () => {
       const snapshot = lb;
       scheduleUndoableDelete({
         key: `lab:${lb.id}`,
@@ -298,9 +268,66 @@ export function renderLabsTable() {
         },
         onCommitted: () => loadAllData(),
       });
+    };
+
+    /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+    const primaryActions = [
+      {
+        label: "Analyze",
+        icon: "robot",
+        variant: "ai",
+        title: `Analyze ${lb.biomarker} in AI Advisor`,
+        onClick: () => askAdvisorAboutLab(lb.biomarker, allDraws),
+      },
+    ];
+    /** @type {import("toolbox-ui").ActionMenuItem[]} */
+    const overflowItems = [];
+
+    if (lb.attachment_name) {
+      primaryActions.push({
+        label: "PDF",
+        icon: "external",
+        href: `/api/labs/files/${encodeURIComponent(lb.attachment_name)}`,
+        target: "_blank",
+        title: "View saved lab report",
+      });
+      overflowItems.push(
+        {
+          label: "Edit",
+          icon: "edit",
+          onSelect: () => openEditLabDialog(lb),
+        },
+        { divider: true },
+        {
+          label: "Delete",
+          icon: "trash",
+          tone: "danger",
+          onSelect: handleDeleteLab,
+        },
+      );
+    } else {
+      primaryActions.push(
+        {
+          label: "Edit",
+          icon: "edit",
+          onClick: () => openEditLabDialog(lb),
+        },
+        {
+          label: "Delete",
+          icon: "trash",
+          variant: "danger",
+          onClick: handleDeleteLab,
+        },
+      );
+    }
+
+    return createCardActions({
+      ariaLabel: `Actions for ${lb.biomarker}`,
+      moreLabel: `More actions for ${lb.biomarker}`,
+      primary: primaryActions,
+      overflow: overflowItems,
+      className: "lab-actions-group",
     });
-    actWrap.append(askBtn, editBtn, del);
-    return actWrap;
   };
 
   // Group by biomarker (sorted newest draw first)
@@ -1426,7 +1453,9 @@ function buildTrialLifecycleSection(linkedTrial, med) {
     const gradBtn = document.createElement("button");
     gradBtn.type = "button";
     gradBtn.className = "btn btn-ok btn-sm";
-    gradBtn.textContent = isGradForm ? "Cancel" : "Graduate to Proven";
+    const gradLbl = document.createElement("span");
+    gradLbl.textContent = isGradForm ? "Cancel" : "Graduate";
+    gradBtn.append(gradLbl);
     gradBtn.addEventListener("click", () => {
       state.medInlineForm = isGradForm
         ? { id: null, kind: null, trialId: null }
@@ -1439,7 +1468,9 @@ function buildTrialLifecycleSection(linkedTrial, med) {
     const extBtn = document.createElement("button");
     extBtn.type = "button";
     extBtn.className = "btn btn-sm";
-    extBtn.textContent = `Extend +${extDays}d`;
+    const extLbl = document.createElement("span");
+    extLbl.textContent = `Extend +${extDays}d`;
+    extBtn.append(extLbl);
     extBtn.addEventListener("click", async () => {
       extBtn.disabled = true;
       const baseEnd =
@@ -1462,55 +1493,61 @@ function buildTrialLifecycleSection(linkedTrial, med) {
     actRow.append(extBtn);
   }
 
-  const editTrialBtn = document.createElement("button");
-  editTrialBtn.type = "button";
-  editTrialBtn.className = "btn btn-ghost btn-sm";
-  editTrialBtn.textContent = "Edit Trial";
-  editTrialBtn.addEventListener("click", () => openEditInterventionDialog(linkedTrial));
-  actRow.append(editTrialBtn);
-
+  /** @type {import("toolbox-ui").ActionMenuItem[]} */
+  const trialOverflow = [
+    {
+      label: "Edit Trial",
+      icon: "edit",
+      onSelect: () => openEditInterventionDialog(linkedTrial),
+    },
+  ];
   if (status !== "archived") {
-    const closeBtn = document.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "btn btn-danger-ghost btn-sm";
-    closeBtn.textContent = isArchiveForm ? "Cancel" : "Close / Archive";
-    closeBtn.addEventListener("click", () => {
-      state.medInlineForm = isArchiveForm
-        ? { id: null, kind: null, trialId: null }
-        : { id: med.id, kind: "archive", trialId: linkedTrial.id };
-      renderMedsLabsProfile(currentProfile());
+    trialOverflow.push({
+      label: isArchiveForm ? "Cancel Archive" : "Archive",
+      icon: "archive",
+      onSelect: () => {
+        state.medInlineForm = isArchiveForm
+          ? { id: null, kind: null, trialId: null }
+          : { id: med.id, kind: "archive", trialId: linkedTrial.id };
+        renderMedsLabsProfile(currentProfile());
+      },
     });
-    actRow.append(closeBtn);
   }
-
-  const delTrialBtn = document.createElement("button");
-  delTrialBtn.type = "button";
-  delTrialBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
-  delTrialBtn.append(tbIcon("trash", "sm"));
-  delTrialBtn.setAttribute("aria-label", `Delete trial for ${med.name}`);
-  delTrialBtn.title = "Delete linked trial";
-  delTrialBtn.addEventListener("click", () => {
-    const snapshot = linkedTrial;
-    scheduleUndoableDelete({
-      key: `intervention:${linkedTrial.id}`,
-      label: `trial "${linkedTrial.title}"`,
-      deleteUrl: `/api/interventions/${linkedTrial.id}`,
-      removeLocal: () => {
-        if (state.dashboard?.interventions) {
-          state.dashboard.interventions = state.dashboard.interventions.filter((x) => x.id !== linkedTrial.id);
-        }
-        renderMedsLabsProfile(currentProfile());
+  trialOverflow.push(
+    { divider: true },
+    {
+      label: "Delete Trial",
+      icon: "trash",
+      tone: "danger",
+      onSelect: () => {
+        const snapshot = linkedTrial;
+        scheduleUndoableDelete({
+          key: `intervention:${linkedTrial.id}`,
+          label: `trial "${linkedTrial.title}"`,
+          deleteUrl: `/api/interventions/${linkedTrial.id}`,
+          removeLocal: () => {
+            if (state.dashboard?.interventions) {
+              state.dashboard.interventions = state.dashboard.interventions.filter((x) => x.id !== linkedTrial.id);
+            }
+            renderMedsLabsProfile(currentProfile());
+          },
+          restoreLocal: () => {
+            if (state.dashboard?.interventions && !state.dashboard.interventions.some((x) => x.id === snapshot.id)) {
+              state.dashboard.interventions = [snapshot, ...state.dashboard.interventions];
+            }
+            renderMedsLabsProfile(currentProfile());
+          },
+          onCommitted: () => loadAllData(),
+        });
       },
-      restoreLocal: () => {
-        if (state.dashboard?.interventions && !state.dashboard.interventions.some((x) => x.id === snapshot.id)) {
-          state.dashboard.interventions = [snapshot, ...state.dashboard.interventions];
-        }
-        renderMedsLabsProfile(currentProfile());
-      },
-      onCommitted: () => loadAllData(),
-    });
-  });
-  actRow.append(delTrialBtn);
+    },
+  );
+  actRow.append(
+    createOverflowButton({
+      ariaLabel: `More trial actions for ${med.name}`,
+      items: trialOverflow,
+    }),
+  );
 
   bar.append(meta, actRow);
   frag.append(bar);
@@ -2055,8 +2092,8 @@ export function renderMedsLabsProfile(prof) {
     card.className = `med-row ledger-item${linkedTrial && m.active ? " is-trial" : ""}${!m.active ? " is-stopped" : ""}`;
     card.dataset.medId = m.id;
 
-    const top = document.createElement("div");
-    top.className = "row-between med-card-top";
+    const cardBody = document.createElement("div");
+    cardBody.className = "med-card-body";
 
     const left = document.createElement("div");
     left.className = "row-inline med-head-left";
@@ -2112,6 +2149,8 @@ export function renderMedsLabsProfile(prof) {
       left.append(vPill);
     }
 
+    cardBody.append(left);
+
     const handleTrialToggle = () => {
       state.medInlineForm = isFormTrial ? { id: null, kind: null, trialId: null } : { id: m.id, kind: "trial", trialId: null };
       renderMedsLabsProfile(currentProfile());
@@ -2150,120 +2189,14 @@ export function renderMedsLabsProfile(prof) {
     };
 
     const canTrackTrial = m.active && (!linkedTrial || linkedTrial.status === "archived");
-
-    const actions = document.createElement("div");
-    actions.className = "row-inline med-card-actions";
     const isRespOpen = state.expandedResponseMedId === m.id;
-    const respBtn = document.createElement("button");
-    respBtn.type = "button";
-    respBtn.className = `btn btn-sm med-primary-btn${isRespOpen ? " btn-secondary" : ""}`;
-    respBtn.setAttribute("aria-expanded", String(isRespOpen));
-    const respSpan = document.createElement("span");
-    respSpan.textContent = isRespOpen ? "Hide Response" : "Dose Response";
-    respBtn.append(respSpan);
-    respBtn.addEventListener("click", () => {
-      if (isRespOpen) {
-        state.expandedResponseMedId = "";
-        renderMedsLabsProfile(currentProfile());
-      } else {
-        state.expandedResponseMedId = m.id;
-        renderMedsLabsProfile(currentProfile());
-        loadMedResponse(m.id).catch(() => {});
-      }
-    });
-    actions.append(respBtn);
-
-    if (m.active) {
-      const doseBtn = document.createElement("button");
-      doseBtn.type = "button";
-      doseBtn.className = "btn btn-sm med-primary-btn";
-      const dFull = document.createElement("span");
-      dFull.className = "label-full";
-      dFull.textContent = isFormDose ? "Close" : "Log Dose Change";
-      const dShort = document.createElement("span");
-      dShort.className = "label-short";
-      dShort.textContent = isFormDose ? "Close" : "Log Dose";
-      doseBtn.append(dFull, dShort);
-      doseBtn.addEventListener("click", () => {
-        state.medInlineForm = isFormDose ? { id: null, kind: null, trialId: null } : { id: m.id, kind: "dose", trialId: null };
-        renderMedsLabsProfile(currentProfile());
-      });
-      actions.append(doseBtn);
-    }
-
-    // Desktop inline secondary actions
-    const desktopSec = document.createElement("div");
-    desktopSec.className = "row-inline med-secondary-inline";
-    if (canTrackTrial) {
-      const trialBtn = document.createElement("button");
-      trialBtn.type = "button";
-      trialBtn.className = "btn btn-ghost btn-sm";
-      trialBtn.textContent = isFormTrial ? "Cancel" : "Track as Trial";
-      trialBtn.addEventListener("click", handleTrialToggle);
-      desktopSec.append(trialBtn);
-    }
-    const editBtn = document.createElement("button");
-    editBtn.type = "button";
-    editBtn.className = "btn btn-ghost btn-sm";
-    editBtn.textContent = "Edit";
-    editBtn.addEventListener("click", handleEditMed);
-
-    const toggleBtn = document.createElement("button");
-    toggleBtn.type = "button";
-    toggleBtn.className = "btn btn-ghost btn-sm";
-    toggleBtn.textContent = m.active ? "Stop" : "Reactivate";
-    toggleBtn.addEventListener("click", handleToggleActive);
-
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    delBtn.className = "btn btn-ghost btn-sm text-danger";
-    delBtn.textContent = "Delete";
-    delBtn.addEventListener("click", handleDeleteMed);
-    desktopSec.append(editBtn, toggleBtn, delBtn);
-    actions.append(desktopSec);
-
-    // Mobile 44x44 overflow menu consolidating secondary actions
-    const overflowDetails = document.createElement("details");
-    overflowDetails.className = "med-overflow-menu";
-    const overflowSummary = document.createElement("summary");
-    overflowSummary.className = "btn btn-secondary btn-icon med-overflow-trigger";
-    overflowSummary.setAttribute("aria-label", `More actions for ${m.name}`);
-    overflowSummary.append(tbIcon("more"));
-    const overflowPopover = document.createElement("div");
-    overflowPopover.className = "med-overflow-popover";
-
-    const addOverflowItem = (label, iconName, onClick, { danger = false } = {}) => {
-      const itemBtn = document.createElement("button");
-      itemBtn.type = "button";
-      itemBtn.className = `btn btn-ghost btn-sm med-overflow-item${danger ? " text-danger" : ""}`;
-      const lbl = document.createElement("span");
-      lbl.textContent = label;
-      itemBtn.append(tbIcon(iconName, "sm"), lbl);
-      itemBtn.addEventListener("click", () => {
-        overflowDetails.removeAttribute("open");
-        onClick();
-      });
-      overflowPopover.append(itemBtn);
-    };
-
-    if (canTrackTrial) {
-      addOverflowItem(isFormTrial ? "Cancel Trial Form" : "Track as Trial", "flask", handleTrialToggle);
-    }
-    addOverflowItem("Edit", "edit", handleEditMed);
-    addOverflowItem(m.active ? "Stop" : "Reactivate", m.active ? "close" : "check", handleToggleActive);
-    addOverflowItem("Delete", "trash", handleDeleteMed, { danger: true });
-    overflowDetails.append(overflowSummary, overflowPopover);
-    actions.append(overflowDetails);
-
-    top.append(left, actions);
-    card.append(top);
 
     // Compact mobile metadata subtitle (Supplement · Bedtime · Intended effect)
     const metaSubBits = [kindLabel, schedLabel, (m.intended_effect || "").trim()].filter(Boolean);
     const metaLine = document.createElement("div");
     metaLine.className = "muted med-meta-line-mobile";
     metaLine.textContent = metaSubBits.join(" · ");
-    card.append(metaLine);
+    cardBody.append(metaLine);
 
     // Intended effect & dosing notes (desktop)
     if ((m.intended_effect || "").trim()) {
@@ -2275,18 +2208,18 @@ export function renderMedsLabsProfile(prof) {
       const txt = document.createElement("span");
       txt.textContent = m.intended_effect.trim();
       intentEl.append(lbl, txt);
-      card.append(intentEl);
+      cardBody.append(intentEl);
     }
     if ((m.notes || "").trim()) {
       const notesEl = document.createElement("div");
       notesEl.className = "muted tiny ledger-notes-line";
       notesEl.textContent = m.notes.trim();
-      card.append(notesEl);
+      cardBody.append(notesEl);
     }
 
     // HEALTH-1: 30-Day MAR Adherence Barcode on every active regimen card
     if (m.active) {
-      card.append(buildMarBarcode(m, state.medEvents, anyLogDates));
+      cardBody.append(buildMarBarcode(m, state.medEvents, anyLogDates));
     }
 
     // Append-only Dose History strip (with inline remove for mistyped titration steps when >1 step)
@@ -2371,229 +2304,7 @@ export function renderMedsLabsProfile(prof) {
         nl.textContent = `Change note: ${latestNote}`;
         hist.append(nl);
       }
-      card.append(hist);
-    }
-
-    // Inline Log Dose Change drawer
-    if (isFormDose) {
-      const form = document.createElement("form");
-      form.className = "inline-drawer-form";
-      form.setAttribute("autocomplete", "off");
-
-      const makeField = (labelText, id, inputEl) => {
-        const wrap = document.createElement("div");
-        wrap.className = "field";
-        const lbl = document.createElement("label");
-        lbl.htmlFor = id;
-        lbl.textContent = labelText;
-        inputEl.id = id;
-        wrap.append(lbl, inputEl);
-        return wrap;
-      };
-
-      const doseIn = document.createElement("input");
-      doseIn.type = "text";
-      doseIn.name = "dose";
-      doseIn.required = true;
-      doseIn.placeholder = "e.g. 400 mg";
-      doseIn.value = m.dose || "";
-      disableAutofill(doseIn);
-
-      const dateIn = document.createElement("input");
-      dateIn.type = "date";
-      dateIn.name = "effective_on";
-      dateIn.required = true;
-      dateIn.value = localIsoDate();
-      disableAutofill(dateIn);
-
-      const noteIn = document.createElement("input");
-      noteIn.type = "text";
-      noteIn.name = "change_reason";
-      noteIn.placeholder = "Reason for dose step";
-      disableAutofill(noteIn);
-
-      const foot = document.createElement("div");
-      foot.className = "form-actions";
-      const cancelBtn = document.createElement("button");
-      cancelBtn.type = "button";
-      cancelBtn.className = "btn btn-ghost btn-sm";
-      cancelBtn.textContent = "Cancel";
-      cancelBtn.addEventListener("click", () => {
-        state.medInlineForm = { id: null, kind: null, trialId: null };
-        renderMedsLabsProfile(currentProfile());
-      });
-      const saveBtn = document.createElement("button");
-      saveBtn.type = "submit";
-      saveBtn.className = "btn btn-primary btn-sm";
-      saveBtn.textContent = "Record Titration Step";
-      foot.append(cancelBtn, saveBtn);
-
-      form.append(
-        makeField("New Dose", `nd-${m.id}`, doseIn),
-        makeField("Effective Date", `dt-${m.id}`, dateIn),
-        makeField("Change Note", `nt-${m.id}`, noteIn),
-        foot,
-      );
-      form.addEventListener("submit", async (e) => {
-        e.preventDefault();
-        const nextDose = doseIn.value.trim();
-        if (!nextDose) return;
-        saveBtn.disabled = true;
-        try {
-          await apiJson(`/api/meds/${m.id}/dose-change`, {
-            method: "POST",
-            body: JSON.stringify({
-              dose: nextDose,
-              effective_on: dateIn.value.trim() || localIsoDate(),
-              change_reason: noteIn.value.trim(),
-            }),
-          });
-          state.medInlineForm = { id: null, kind: null, trialId: null };
-          showToast(`Logged dose change for ${m.name} (${nextDose})`, { tone: "ok" });
-          await loadAllData();
-        } catch (err) {
-          saveBtn.disabled = false;
-          showToast(`Could not record dose change: ${err.message}`, { tone: "danger" });
-        }
-      });
-      card.append(form);
-    }
-
-    // Inline Track as Trial drawer
-    if (isFormTrial) {
-      const form = document.createElement("form");
-      form.className = "inline-drawer-form";
-      form.setAttribute("autocomplete", "off");
-
-      const makeField = (labelText, id, inputEl) => {
-        const wrap = document.createElement("div");
-        wrap.className = "field";
-        const lbl = document.createElement("label");
-        lbl.htmlFor = id;
-        lbl.textContent = labelText;
-        inputEl.id = id;
-        wrap.append(lbl, inputEl);
-        return wrap;
-      };
-
-      const targetSel = document.createElement("select");
-      targetSel.name = "target";
-      targetSel.setAttribute("autocomplete", "off");
-      targetSel.setAttribute("data-1p-ignore", "true");
-      const dailyGroup = document.createElement("optgroup");
-      dailyGroup.label = "Daily Vitals & Recovery";
-      for (const [k, label] of Object.entries(METRIC_LABELS)) {
-        const opt = document.createElement("option");
-        opt.value = `metric:${k}`;
-        opt.textContent = `${label} (${LOWER_IS_BETTER_METRICS.has(k) ? "lower" : "higher"})`;
-        dailyGroup.append(opt);
-      }
-      targetSel.append(dailyGroup);
-      if (labBiomarkers.length) {
-        const labGroup = document.createElement("optgroup");
-        labGroup.label = "Lab Biomarkers";
-        for (const bio of labBiomarkers) {
-          const opt = document.createElement("option");
-          opt.value = `lab:${bio}`;
-          opt.textContent = `Lab: ${bio}`;
-          labGroup.append(opt);
-        }
-        targetSel.append(labGroup);
-      }
-
-      const daysSel = document.createElement("select");
-      daysSel.name = "duration_days";
-      daysSel.setAttribute("autocomplete", "off");
-      daysSel.setAttribute("data-1p-ignore", "true");
-      for (const dOpt of [14, 21, 30, 90]) {
-        const opt = document.createElement("option");
-        opt.value = String(dOpt);
-        opt.textContent = `${dOpt} days`;
-        daysSel.append(opt);
-      }
-
-      const intentIn = document.createElement("input");
-      intentIn.type = "text";
-      intentIn.name = "intended_effect";
-      intentIn.placeholder = "What should improve?";
-      intentIn.value = m.intended_effect || "";
-      disableAutofill(intentIn);
-
-      const foot = document.createElement("div");
-      foot.className = "form-actions";
-      const cancelBtn = document.createElement("button");
-      cancelBtn.type = "button";
-      cancelBtn.className = "btn btn-ghost btn-sm";
-      cancelBtn.textContent = "Cancel";
-      cancelBtn.addEventListener("click", () => {
-        state.medInlineForm = { id: null, kind: null, trialId: null };
-        renderMedsLabsProfile(currentProfile());
-      });
-      const startBtn = document.createElement("button");
-      startBtn.type = "submit";
-      startBtn.className = "btn btn-primary btn-sm";
-      startBtn.textContent = "Link & Start Trial";
-      foot.append(cancelBtn, startBtn);
-
-      form.append(
-        makeField("Target Outcome", `tm-${m.id}`, targetSel),
-        makeField("Trial Window", `td-${m.id}`, daysSel),
-        makeField("Intended Effect", `th-${m.id}`, intentIn),
-        foot,
-      );
-      form.addEventListener("submit", async (e) => {
-        e.preventDefault();
-        startBtn.disabled = true;
-        const rawTarget = targetSel.value;
-        const isLab = rawTarget.startsWith("lab:");
-        const metricKey = isLab ? "sleep_hours" : rawTarget.replace(/^metric:/, "");
-        const bioName = isLab ? rawTarget.replace(/^lab:/, "") : "";
-        const durationDays = Number(daysSel.value) || 14;
-        const intentTxt = intentIn.value.trim();
-        const isLowerBio = /\b(ldl|a1c|hba1c|glucose|triglyceride|apob|crp|hs-crp|cortisol|insulin)\b/i.test(bioName);
-        const dir = isLab ? (isLowerBio ? "lower" : "higher") : LOWER_IS_BETTER_METRICS.has(metricKey) ? "lower" : "higher";
-        const startDt = m.started_on || localIsoDate();
-        const lag = isLab
-          ? 0
-          : inferOutcomeLagDaysClient({
-              target_metric: metricKey,
-              title: `${m.name} ${m.schedule_slot}`,
-              rule_text: `Take ${m.name} ${m.dose} (${m.schedule_slot})`,
-              hypothesis: intentTxt,
-            });
-        try {
-          if (intentTxt && intentTxt !== (m.intended_effect || "").trim()) {
-            await apiJson(`/api/meds/${m.id}`, {
-              method: "PATCH",
-              body: JSON.stringify({ intended_effect: intentTxt }),
-            });
-          }
-          await apiJson("/api/interventions", {
-            method: "POST",
-            body: JSON.stringify({
-              title: `${m.name} ${m.dose || ""}`.trim(),
-              rule_text: `Take ${m.name}${m.dose ? ` ${m.dose}` : ""} (${schedLabel})`,
-              hypothesis: intentTxt || `Track effect of ${m.name} on ${isLab ? bioName : METRIC_LABELS[metricKey] || metricKey}`,
-              status: "testing",
-              target_metric: metricKey,
-              target_direction: dir,
-              outcome_lag_days: lag,
-              start_date: startDt,
-              planned_end_date: addIsoDays(startDt, durationDays),
-              duration_days: durationDays,
-              regimen_id: m.id,
-              target_biomarker: bioName,
-            }),
-          });
-          state.medInlineForm = { id: null, kind: null, trialId: null };
-          showToast(`Linked "${m.name}" to trial`, { tone: "ok" });
-          await loadAllData();
-        } catch (err) {
-          startBtn.disabled = false;
-          showToast(`Could not link trial: ${err.message}`, { tone: "danger" });
-        }
-      });
-      card.append(form);
+      cardBody.append(hist);
     }
 
     // 3-Cell Effect Readout Well for linked trials
@@ -2747,12 +2458,313 @@ export function renderMedsLabsProfile(prof) {
         }
         grid.append(c1, c2, c3);
       }
-      card.append(grid);
-      card.append(buildTrialLifecycleSection(linkedTrial, m));
+      cardBody.append(grid);
+      cardBody.append(buildTrialLifecycleSection(linkedTrial, m));
     }
 
-    if (isRespOpen) {
-      card.append(buildDoseResponseWorkbench(m, prof));
+    card.append(cardBody);
+
+    /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+    const primaryActions = [
+      {
+        label: isRespOpen ? "Hide Response" : "Dose Response",
+        active: isRespOpen,
+        pressed: isRespOpen,
+        onClick: () => {
+          if (isRespOpen) {
+            state.expandedResponseMedId = "";
+            renderMedsLabsProfile(currentProfile());
+          } else {
+            state.expandedResponseMedId = m.id;
+            renderMedsLabsProfile(currentProfile());
+            loadMedResponse(m.id).catch(() => {});
+          }
+        },
+      },
+    ];
+    if (m.active) {
+      primaryActions.push({
+        label: isFormDose ? "Close" : "Log Dose",
+        active: isFormDose,
+        pressed: isFormDose,
+        title: isFormDose ? "Close dose change form" : "Log dose change",
+        onClick: () => {
+          state.medInlineForm = isFormDose
+            ? { id: null, kind: null, trialId: null }
+            : { id: m.id, kind: "dose", trialId: null };
+          renderMedsLabsProfile(currentProfile());
+        },
+      });
+    }
+
+    /** @type {import("toolbox-ui").ActionMenuItem[]} */
+    const overflowActions = [];
+    if (canTrackTrial) {
+      overflowActions.push({
+        label: isFormTrial ? "Cancel Trial Form" : "Track as Trial",
+        icon: "flask",
+        onSelect: handleTrialToggle,
+      });
+    }
+    overflowActions.push(
+      {
+        label: "Edit",
+        icon: "edit",
+        onSelect: handleEditMed,
+      },
+      {
+        label: m.active ? "Stop" : "Reactivate",
+        icon: m.active ? "pause" : "play",
+        onSelect: handleToggleActive,
+      },
+      { divider: true },
+      {
+        label: "Delete",
+        icon: "trash",
+        tone: "danger",
+        onSelect: handleDeleteMed,
+      },
+    );
+
+    card.append(
+      createCardActions({
+        ariaLabel: `Actions for ${m.name}`,
+        moreLabel: `More actions for ${m.name}`,
+        primary: primaryActions,
+        overflow: overflowActions,
+      }),
+    );
+
+    // Inline drawer directly after .tb-card-actions (Log Dose, Track as Trial, Dose-Response Workbench)
+    if (isFormDose || isFormTrial || isRespOpen) {
+      const drawer = document.createElement("div");
+      drawer.className = "tb-card-drawer";
+
+      if (isFormDose) {
+        const form = document.createElement("form");
+        form.className = "inline-drawer-form";
+        form.setAttribute("autocomplete", "off");
+
+        const makeField = (labelText, id, inputEl) => {
+          const wrap = document.createElement("div");
+          wrap.className = "field";
+          const lbl = document.createElement("label");
+          lbl.htmlFor = id;
+          lbl.textContent = labelText;
+          inputEl.id = id;
+          wrap.append(lbl, inputEl);
+          return wrap;
+        };
+
+        const doseIn = document.createElement("input");
+        doseIn.type = "text";
+        doseIn.name = "dose";
+        doseIn.required = true;
+        doseIn.placeholder = "e.g. 400 mg";
+        doseIn.value = m.dose || "";
+        disableAutofill(doseIn);
+
+        const dateIn = document.createElement("input");
+        dateIn.type = "date";
+        dateIn.name = "effective_on";
+        dateIn.required = true;
+        dateIn.value = localIsoDate();
+        disableAutofill(dateIn);
+
+        const noteIn = document.createElement("input");
+        noteIn.type = "text";
+        noteIn.name = "change_reason";
+        noteIn.placeholder = "Reason for dose step";
+        disableAutofill(noteIn);
+
+        const foot = document.createElement("div");
+        foot.className = "form-actions";
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "btn btn-ghost btn-sm";
+        cancelBtn.textContent = "Cancel";
+        cancelBtn.addEventListener("click", () => {
+          state.medInlineForm = { id: null, kind: null, trialId: null };
+          renderMedsLabsProfile(currentProfile());
+        });
+        const saveBtn = document.createElement("button");
+        saveBtn.type = "submit";
+        saveBtn.className = "btn btn-primary btn-sm";
+        saveBtn.textContent = "Record Titration Step";
+        foot.append(cancelBtn, saveBtn);
+
+        form.append(
+          makeField("New Dose", `nd-${m.id}`, doseIn),
+          makeField("Effective Date", `dt-${m.id}`, dateIn),
+          makeField("Change Note", `nt-${m.id}`, noteIn),
+          foot,
+        );
+        form.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const nextDose = doseIn.value.trim();
+          if (!nextDose) return;
+          saveBtn.disabled = true;
+          try {
+            await apiJson(`/api/meds/${m.id}/dose-change`, {
+              method: "POST",
+              body: JSON.stringify({
+                dose: nextDose,
+                effective_on: dateIn.value.trim() || localIsoDate(),
+                change_reason: noteIn.value.trim(),
+              }),
+            });
+            state.medInlineForm = { id: null, kind: null, trialId: null };
+            showToast(`Logged dose change for ${m.name} (${nextDose})`, { tone: "ok" });
+            await loadAllData();
+          } catch (err) {
+            saveBtn.disabled = false;
+            showToast(`Could not record dose change: ${err.message}`, { tone: "danger" });
+          }
+        });
+        drawer.append(form);
+      }
+
+      if (isFormTrial) {
+        const form = document.createElement("form");
+        form.className = "inline-drawer-form";
+        form.setAttribute("autocomplete", "off");
+
+        const makeField = (labelText, id, inputEl) => {
+          const wrap = document.createElement("div");
+          wrap.className = "field";
+          const lbl = document.createElement("label");
+          lbl.htmlFor = id;
+          lbl.textContent = labelText;
+          inputEl.id = id;
+          wrap.append(lbl, inputEl);
+          return wrap;
+        };
+
+        const targetSel = document.createElement("select");
+        targetSel.name = "target";
+        targetSel.setAttribute("autocomplete", "off");
+        targetSel.setAttribute("data-1p-ignore", "true");
+        const dailyGroup = document.createElement("optgroup");
+        dailyGroup.label = "Daily Vitals & Recovery";
+        for (const [k, label] of Object.entries(METRIC_LABELS)) {
+          const opt = document.createElement("option");
+          opt.value = `metric:${k}`;
+          opt.textContent = `${label} (${LOWER_IS_BETTER_METRICS.has(k) ? "lower" : "higher"})`;
+          dailyGroup.append(opt);
+        }
+        targetSel.append(dailyGroup);
+        if (labBiomarkers.length) {
+          const labGroup = document.createElement("optgroup");
+          labGroup.label = "Lab Biomarkers";
+          for (const bio of labBiomarkers) {
+            const opt = document.createElement("option");
+            opt.value = `lab:${bio}`;
+            opt.textContent = `Lab: ${bio}`;
+            labGroup.append(opt);
+          }
+          targetSel.append(labGroup);
+        }
+
+        const daysSel = document.createElement("select");
+        daysSel.name = "duration_days";
+        daysSel.setAttribute("autocomplete", "off");
+        daysSel.setAttribute("data-1p-ignore", "true");
+        for (const dOpt of [14, 21, 30, 90]) {
+          const opt = document.createElement("option");
+          opt.value = String(dOpt);
+          opt.textContent = `${dOpt} days`;
+          daysSel.append(opt);
+        }
+
+        const intentIn = document.createElement("input");
+        intentIn.type = "text";
+        intentIn.name = "intended_effect";
+        intentIn.placeholder = "What should improve?";
+        intentIn.value = m.intended_effect || "";
+        disableAutofill(intentIn);
+
+        const foot = document.createElement("div");
+        foot.className = "form-actions";
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "btn btn-ghost btn-sm";
+        cancelBtn.textContent = "Cancel";
+        cancelBtn.addEventListener("click", () => {
+          state.medInlineForm = { id: null, kind: null, trialId: null };
+          renderMedsLabsProfile(currentProfile());
+        });
+        const startBtn = document.createElement("button");
+        startBtn.type = "submit";
+        startBtn.className = "btn btn-primary btn-sm";
+        startBtn.textContent = "Link & Start Trial";
+        foot.append(cancelBtn, startBtn);
+
+        form.append(
+          makeField("Target Outcome", `tm-${m.id}`, targetSel),
+          makeField("Trial Window", `td-${m.id}`, daysSel),
+          makeField("Intended Effect", `th-${m.id}`, intentIn),
+          foot,
+        );
+        form.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          startBtn.disabled = true;
+          const rawTarget = targetSel.value;
+          const isLab = rawTarget.startsWith("lab:");
+          const metricKey = isLab ? "sleep_hours" : rawTarget.replace(/^metric:/, "");
+          const bioName = isLab ? rawTarget.replace(/^lab:/, "") : "";
+          const durationDays = Number(daysSel.value) || 14;
+          const intentTxt = intentIn.value.trim();
+          const isLowerBio = /\b(ldl|a1c|hba1c|glucose|triglyceride|apob|crp|hs-crp|cortisol|insulin)\b/i.test(bioName);
+          const dir = isLab ? (isLowerBio ? "lower" : "higher") : LOWER_IS_BETTER_METRICS.has(metricKey) ? "lower" : "higher";
+          const startDt = m.started_on || localIsoDate();
+          const lag = isLab
+            ? 0
+            : inferOutcomeLagDaysClient({
+                target_metric: metricKey,
+                title: `${m.name} ${m.schedule_slot}`,
+                rule_text: `Take ${m.name} ${m.dose} (${m.schedule_slot})`,
+                hypothesis: intentTxt,
+              });
+          try {
+            if (intentTxt && intentTxt !== (m.intended_effect || "").trim()) {
+              await apiJson(`/api/meds/${m.id}`, {
+                method: "PATCH",
+                body: JSON.stringify({ intended_effect: intentTxt }),
+              });
+            }
+            await apiJson("/api/interventions", {
+              method: "POST",
+              body: JSON.stringify({
+                title: `${m.name} ${m.dose || ""}`.trim(),
+                rule_text: `Take ${m.name}${m.dose ? ` ${m.dose}` : ""} (${schedLabel})`,
+                hypothesis: intentTxt || `Track effect of ${m.name} on ${isLab ? bioName : METRIC_LABELS[metricKey] || metricKey}`,
+                status: "testing",
+                target_metric: metricKey,
+                target_direction: dir,
+                outcome_lag_days: lag,
+                start_date: startDt,
+                planned_end_date: addIsoDays(startDt, durationDays),
+                duration_days: durationDays,
+                regimen_id: m.id,
+                target_biomarker: bioName,
+              }),
+            });
+            state.medInlineForm = { id: null, kind: null, trialId: null };
+            showToast(`Linked "${m.name}" to trial`, { tone: "ok" });
+            await loadAllData();
+          } catch (err) {
+            startBtn.disabled = false;
+            showToast(`Could not link trial: ${err.message}`, { tone: "danger" });
+          }
+        });
+        drawer.append(form);
+      }
+
+      if (isRespOpen) {
+        drawer.append(buildDoseResponseWorkbench(m, prof));
+      }
+
+      card.append(drawer);
     }
 
     medsEl.append(card);

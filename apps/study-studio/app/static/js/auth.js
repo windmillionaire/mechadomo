@@ -1,10 +1,13 @@
 import {
+  closeActionMenu,
   closeDialog,
   fetchBootstrap,
   flushPendingUndoCommits,
+  getMemoryOrigin,
   initGoogleSignIn,
   initShortcutsDialog,
   initToolboxTimezone,
+  isMemoryEnabled,
   purgeOnSignOut,
   syncSampleBanner,
 } from "toolbox-ui";
@@ -146,10 +149,14 @@ export function initGoogleButton() {
 }
 
 export function showAuthView(errorMsg = "") {
+  closeActionMenu();
   els.suiteMenu?.close?.();
   if (els.shortcutsDialog?.open) closeDialog(els.shortcutsDialog, "");
   authHandlers.onShowAuthView();
   state.user = null;
+  state.memoryEnabled = false;
+  state.memoryOrigin = "";
+  state.memoryMistakeRefs = new Set();
   syncSampleBanner(null);
   els.suiteMenu?.setUtilities?.([]);
   els.suiteMenu?.setSuite?.(null, null);
@@ -172,6 +179,7 @@ export function showAuthView(errorMsg = "") {
 }
 
 export async function handleLogout() {
+  closeActionMenu();
   els.suiteMenu?.close?.();
   setDrawerOpen(false);
   flushPendingUndoCommits({ keepalive: true });
@@ -201,6 +209,8 @@ export async function bootAuthenticated() {
   syncSampleBanner(bootRes);
   state.user = me.user;
   state.suitePrefs = me.suite_prefs || null;
+  state.memoryEnabled = isMemoryEnabled(me);
+  state.memoryOrigin = getMemoryOrigin(me);
   initToolboxTimezone(state.suitePrefs);
   state.usage = me.usage || null;
   state.limits = me.limits || null;

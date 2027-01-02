@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from app.routes.deps import (
     AppRuntime,
+    convert_language_card_for_memory,
     enforce_usage_caps,
     get_current_user,
     get_runtime,
@@ -16,6 +17,7 @@ from app.routes.deps import (
 )
 from app.starter_decks import PRESET_CATALOG
 from app.youtube import YouTubeError, extract_youtube_id
+from toolbox_core.memory import MemoryClientError
 
 router = APIRouter()
 
@@ -297,22 +299,29 @@ def mine_video_phrase(
     prof = rt.db.get_profile(user["id"], str(video.get("profile_id") or "")) or rt.db.get_active_profile(user["id"])
     if not body.phrase.strip() or not body.meaning.strip():
         raise HTTPException(status_code=400, detail="Phrase and meaning are required.")
-    card = rt.db.add_card(
-        user["id"],
-        prof["id"],
-        deck=body.deck or "YouTube Immersion",
-        card_type=body.card_type,
-        front=body.meaning if body.card_type in {"speak", "recall"} else f"«{body.phrase}»",
-        back=body.phrase if body.card_type in {"speak", "recall"} else body.meaning,
-        example=body.phrase,
-        notes=body.note or f"From YouTube: {video['title']}",
-        voice_dialect=prof["listening_dialect"] if body.card_type == "listen" else prof["spoken_dialect"],
-        source="youtube",
-        video_id=video["youtube_id"],
-        clip_start_sec=body.start_sec,
-        clip_end_sec=body.end_sec,
+    if not rt.memory_client.is_configured:
+        raise HTTPException(status_code=503, detail="Memory bridge is not configured.")
+    card_payload = convert_language_card_for_memory(
+        {
+            "deck": body.deck or "YouTube Immersion",
+            "card_type": body.card_type,
+            "front": body.meaning if body.card_type in {"speak", "recall"} else f"«{body.phrase}»",
+            "back": body.phrase if body.card_type in {"speak", "recall"} else body.meaning,
+            "example": body.phrase,
+            "notes": body.note or f"From YouTube: {video['title']}",
+            "voice_dialect": prof["listening_dialect"] if body.card_type == "listen" else prof["spoken_dialect"],
+            "video_id": video["youtube_id"],
+            "clip_start_sec": body.start_sec,
+            "clip_end_sec": body.end_sec,
+        },
+        prof=prof,
+        language_origin=rt.cfg.language_origin,
     )
-    return {"ok": True, "card": card}
+    try:
+        card = rt.memory_client.create_card(str(user["email"]), card_payload)
+    except MemoryClientError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return {"ok": True, "card": card, "memory_origin": rt.memory_client.resolve_public_origin()}
 
 
 @router.patch("/api/videos/{video_id}")

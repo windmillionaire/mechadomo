@@ -308,12 +308,16 @@
 
           <div id="org-compare-bar" class="compare-bar no-print" role="region" aria-label="Selected organizations to compare" hidden>
             <div class="row-inline compare-bar-left">
-              <span id="org-compare-count" class="strong num">0 selected</span>
-              <div id="org-compare-chips" class="row-inline"></div>
+              <span id="org-compare-count" class="strong num compare-bar-count">0 selected</span>
+              <div id="org-compare-chips" class="row-inline compare-bar-chips"></div>
             </div>
-            <div class="row-inline">
-              <button id="org-compare-clear-btn" type="button" class="btn btn-ghost btn-sm">Clear</button>
-              <button id="org-compare-open-btn" type="button" class="btn btn-primary btn-sm" disabled>Compare</button>
+            <div class="tb-card-actions compare-bar-actions" role="group" aria-label="Comparison actions">
+              <button id="org-compare-clear-btn" type="button" class="tb-card-act compare-bar-clear-btn">
+                <span>Clear</span>
+              </button>
+              <button id="org-compare-open-btn" type="button" class="tb-card-act is-primary compare-bar-open-btn" disabled>
+                <span>Compare</span>
+              </button>
             </div>
           </div>
 
@@ -373,7 +377,12 @@
                   <tb-icon name="arrow-left"></tb-icon>
                   <span>Prev</span>
                 </button>
-                <select id="dossier-org-jump" class="select-sm dossier-jump-select" aria-label="Jump to organization"></select>
+                <select id="dossier-org-jump" class="select-sm dossier-jump-select" aria-label="Jump to organization">
+                  <button type="button" class="dossier-jump-trigger">
+                    <selectedcontent class="dossier-jump-value"></selectedcontent>
+                    <tb-icon name="chevron-down" size="sm" class="dossier-jump-caret"></tb-icon>
+                  </button>
+                </select>
                 <button id="dossier-next-btn" type="button" class="btn btn-sm" title="Next organization (])">
                   <span>Next</span>
                   <tb-icon name="arrow-right"></tb-icon>

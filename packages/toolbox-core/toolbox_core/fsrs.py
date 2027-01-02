@@ -354,6 +354,7 @@ def forecast_due_load(
             {
                 "date": day.isoformat(),
                 "day_offset": offset,
+                "day_label": "Today" if offset == 0 else day.strftime("%a"),
                 "count": 0,
                 "overdue": 0,
                 "new": 0,

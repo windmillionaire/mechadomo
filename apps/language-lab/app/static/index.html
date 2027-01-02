@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Language">
   <title>Language Lab</title>
@@ -24,7 +25,7 @@
       </div>
       <h1>Language Lab</h1>
       <p class="auth-sub muted">
-        Spaced-repetition flashcards, pronunciation coaching, video shadowing, and AI tutor.
+        Accent coaching, YouTube shadowing, and AI language tutor.
       </p>
       <div id="google-signin-slot" class="google-slot"></div>
       <div id="dev-login-wrap" class="dev-login-wrap" hidden>
@@ -52,10 +53,22 @@
         </button>
 
         <span class="brand-name">Language Lab</span>
-        <span id="offline-pill" class="pill pill-warn" hidden>Offline Queue</span>
       </div>
 
       <div class="topbar-right">
+        <a
+          id="open-memory-link"
+          class="btn btn-ghost btn-sm"
+          href="#"
+          target="_blank"
+          rel="noopener noreferrer"
+          title="Review flashcards in Memory"
+          hidden
+        >
+          <tb-icon name="memory" size="sm"></tb-icon>
+          <span>Memory</span>
+          <span id="memory-due-badge" class="tb-count tb-count-accent" hidden><span>0</span></span>
+        </a>
         <tb-suite-menu id="suite-menu"></tb-suite-menu>
       </div>
     </header>
@@ -142,15 +155,11 @@
       <main id="workspace-main" class="workspace-main" tabindex="-1">
         <div class="tabs-bar-wrap no-print">
           <div id="main-tablist" class="tabs-bar tabs-bar-fit" role="tablist" aria-label="Language Lab sections">
-            <button type="button" role="tab" id="tab-review" class="tab-btn active" data-tab="review" aria-selected="true">
-              <span>Review</span>
-              <span id="tab-due-badge" class="tb-count tb-count-accent" hidden><span>0</span></span>
+            <button type="button" role="tab" id="tab-speak" class="tab-btn active" data-tab="speak" aria-selected="true">
+              <span>Speak</span>
             </button>
             <button type="button" role="tab" id="tab-watch" class="tab-btn" data-tab="watch" aria-selected="false">
               <span>Watch</span>
-            </button>
-            <button type="button" role="tab" id="tab-speak" class="tab-btn" data-tab="speak" aria-selected="false">
-              <span>Speak</span>
             </button>
             <button type="button" role="tab" id="tab-profile" class="tab-btn" data-tab="profile" aria-selected="false">
               <span>Profile</span>
@@ -159,7 +168,7 @@
         </div>
 
         <div class="main-inner">
-          <!-- Shared Active Language Profile Switcher (shown across Review, Watch, Speak when 2+ profiles exist) -->
+          <!-- Shared Active Language Profile Switcher (shown across Speak and Watch when 2+ profiles exist) -->
           <div id="workspace-profile-bar" class="workspace-profile-bar no-print" hidden>
             <span class="workspace-profile-label muted tiny">Profile</span>
             <div id="workspace-profile-chips" class="tb-chip-bar" role="group" aria-label="Switch active language profile"></div>
@@ -180,183 +189,6 @@
               </span>
             </button>
           </div>
-
-          <!-- TAB 1: REVIEW & DECK (FSRS Daily Queue + Scoped Deck Cards) -->
-          <section id="panel-review" role="tabpanel" aria-labelledby="tab-review" class="tab-panel">
-            <div id="deck-context-card" class="card deck-context-card">
-              <div class="section-head deck-context-head">
-                <div class="min-w-0 deck-context-desktop-copy">
-                  <div class="row-inline wrap">
-                    <h2 id="deck-profile-name" class="deck-profile-title">Language Profile</h2>
-                    <span id="profile-chip" class="badge badge-quiet" title="Active profile language"></span>
-                    <span id="countdown-chip" class="pill pill-accent" hidden></span>
-                  </div>
-                  <p id="deck-profile-dialects" class="muted small-copy"></p>
-                </div>
-                <div class="row-inline wrap deck-context-controls">
-                  <div id="deck-view-toggle" class="tb-segmented" role="group" aria-label="Review view mode">
-                    <button type="button" data-deck-view="study" aria-pressed="true">
-                      <span>Study</span>
-                    </button>
-                    <button type="button" data-deck-view="cards" aria-pressed="false">
-                      <span>Cards</span>
-                      <span id="deck-cards-count-badge" class="tb-count"><span>0</span></span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div id="deck-study-pane" class="deck-pane tb-panel-swap">
-              <div class="kpi-strip">
-                <div class="kpi-card">
-                  <div class="kpi-label">Due Now</div>
-                  <div id="kpi-due" class="kpi-value num">0</div>
-                </div>
-                <div class="kpi-card">
-                  <div class="kpi-label">Today</div>
-                  <div id="kpi-reviewed" class="kpi-value num">0</div>
-                </div>
-                <div class="kpi-card">
-                  <div class="kpi-label">Streak</div>
-                  <div id="kpi-streak" class="kpi-value num">0d</div>
-                </div>
-                <div class="kpi-card">
-                  <div class="kpi-label" id="kpi-goal-label">Goal</div>
-                  <div id="kpi-goal-value" class="kpi-value num">—</div>
-                </div>
-              </div>
-
-              <div class="row-between review-toolbar-row">
-                <div id="review-deck-chips" class="tb-chip-bar" role="group" aria-label="Filter review queue by deck"></div>
-                <button type="button" id="review-undo-btn" class="btn btn-ghost btn-sm" hidden>
-                  <tb-icon name="undo" size="sm"></tb-icon>
-                  <span>Undo last</span>
-                  <kbd class="tb-kbd-hint">Z</kbd>
-                </button>
-              </div>
-
-              <div id="review-card-host" class="flashcard-stage">
-                <article class="card tb-skeleton" aria-busy="true">
-                  <h3>Loading daily review queue</h3>
-                  <p>Preparing due FSRS flashcards and audio cache for your active language profile.</p>
-                  <div class="row-inline"><span class="badge">Speak</span><span class="badge">Deck</span></div>
-                </article>
-              </div>
-
-              <div id="review-empty" class="empty-state" hidden>
-                <h2>All caught up for now</h2>
-                <p class="muted">No due cards left in this deck.</p>
-                <div class="row-inline wrap-center">
-                  <button type="button" id="review-empty-add-card-btn" class="btn btn-primary">
-                    <tb-icon name="plus" size="sm"></tb-icon>
-                    <span>Add Card</span>
-                  </button>
-                  <button type="button" id="review-empty-browse-cards-btn" class="btn btn-secondary"><span>Manage Cards</span></button>
-                  <button type="button" class="btn btn-secondary" data-jump-tab="watch"><span>Open Watch</span></button>
-                  <button type="button" class="btn btn-secondary" data-jump-tab="speak"><span>Practice Speaking</span></button>
-                  <button type="button" id="review-practice-more-btn" class="btn btn-ghost"><span>All Decks</span></button>
-                </div>
-              </div>
-            </div>
-
-            <div id="deck-cards-pane" class="deck-pane tb-panel-swap" hidden>
-              <div class="card cards-manager-card">
-                <div class="section-head cards-manager-head">
-                  <h3>Cards (<span id="cards-total-count" class="num">0</span>)</h3>
-                  <div class="row-inline wrap cards-header-actions">
-                    <button type="button" id="open-print-sheet-btn" class="btn btn-secondary btn-sm cards-icon-collapse-btn" aria-label="Print Study Sheet" title="Print Study Sheet">
-                      <tb-icon name="bookmark" size="sm"></tb-icon>
-                      <span class="cards-btn-label">Print Sheet</span>
-                    </button>
-                    <a id="deck-export-csv-link" href="/api/export?format=csv" class="btn btn-ghost btn-sm cards-icon-collapse-btn" aria-label="Export CSV" title="Export CSV" download>
-                      <tb-icon name="download" size="sm"></tb-icon>
-                      <span class="cards-btn-label">Export CSV</span>
-                    </a>
-                    <button type="button" id="add-card-btn" class="btn btn-primary btn-sm">
-                      <tb-icon name="plus" size="sm"></tb-icon>
-                      <span>Add Card</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div id="leitner-filter-strip" class="leitner-strip" role="group" aria-label="Filter by Leitner mastery box"></div>
-
-                <div class="filter-bar">
-                  <div class="filter-search-row">
-                    <label for="cards-search-input" class="visually-hidden">Search flashcards</label>
-                    <input
-                      id="cards-search-input"
-                      class="tb-input"
-                      type="search"
-                      placeholder="Search cards or notes..."
-                      autocomplete="off"
-                      data-1p-ignore="true"
-                      data-lpignore="true"
-                      data-bwignore="true"
-                      data-form-type="other"
-                    >
-                    <button
-                      type="button"
-                      id="cards-filter-toggle-btn"
-                      class="btn-icon cards-filter-toggle-btn"
-                      aria-expanded="false"
-                      aria-controls="cards-filter-selects"
-                      aria-label="Filter by deck and type"
-                      title="Filter by deck and type"
-                    >
-                      <tb-icon name="filter"></tb-icon>
-                    </button>
-                  </div>
-                  <div id="cards-filter-selects" class="filter-bar-selects">
-                    <select id="cards-deck-filter" class="tb-select" aria-label="Filter by deck">
-                      <option value="">All decks</option>
-                    </select>
-                    <select id="cards-type-filter" class="tb-select" aria-label="Filter by card type">
-                      <option value="">All types</option>
-                      <option value="speak">Speak</option>
-                      <option value="recall">Recall</option>
-                      <option value="listen">Listen</option>
-                      <option value="cloze">Cloze</option>
-                      <option value="sign">Sign</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div class="tb-table-wrapper stackable cards-table-wrapper" tabindex="0" role="region" aria-label="Flashcards table">
-                  <table id="cards-table">
-                    <caption class="visually-hidden">Flashcards in active deck</caption>
-                    <thead>
-                      <tr>
-                        <th scope="col" data-sort-key="front" data-sort-type="text">
-                          <button type="button" class="tb-sort-btn" commandfor="cards-table" command="--sort" data-sort-key="front">
-                            <span>Front / Prompt</span>
-                          </button>
-                        </th>
-                        <th scope="col" data-sort-key="back" data-sort-type="text">
-                          <button type="button" class="tb-sort-btn" commandfor="cards-table" command="--sort" data-sort-key="back">
-                            <span>Target / Back</span>
-                          </button>
-                        </th>
-                        <th scope="col" data-sort-key="deck" data-sort-type="text">
-                          <button type="button" class="tb-sort-btn" commandfor="cards-table" command="--sort" data-sort-key="deck">
-                            <span>Deck &amp; Type</span>
-                          </button>
-                        </th>
-                        <th scope="col" data-sort-key="interval_days" data-sort-type="number">
-                          <button type="button" class="tb-sort-btn" commandfor="cards-table" command="--sort" data-sort-key="interval_days">
-                            <span>FSRS</span>
-                          </button>
-                        </th>
-                        <th scope="col" class="actions-col">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody id="cards-table-body"></tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
-          </section>
 
           <!-- TAB 2: WATCH (Curated YouTube Immersion) -->
           <section id="panel-watch" role="tabpanel" aria-labelledby="tab-watch" class="tab-panel" hidden>
@@ -549,70 +381,80 @@
             <div id="video-grid" class="video-grid"></div>
           </section>
 
-          <!-- TAB 3: SPEAK (Accent & Pronunciation Lab) -->
-          <section id="panel-speak" role="tabpanel" aria-labelledby="tab-speak" class="tab-panel" hidden>
+          <!-- TAB 1: SPEAK (Accent & Pronunciation Lab) -->
+          <section id="panel-speak" role="tabpanel" aria-labelledby="tab-speak" class="tab-panel">
             <div class="card speak-stage">
-              <div class="section-head">
-                <div>
-                  <h2 id="speak-stage-title">Accent &amp; Intelligibility Lab</h2>
-                  <p id="speak-stage-sub" class="muted small-copy">Record 5–45s for blind comprehension and dialect coaching.</p>
-                </div>
-                <div class="row-inline wrap">
-                  <div id="speak-mode-toggle" class="tb-segmented" role="group" aria-label="Accent evaluation mode">
-                    <button type="button" data-accent-mode="deep" data-ai aria-pressed="true">
-                      <tb-icon name="robot" size="sm"></tb-icon>
-                      <span>Detailed 2-Pass</span>
-                    </button>
-                    <button type="button" data-accent-mode="fast" aria-pressed="false">
-                      <span>Fast</span>
-                    </button>
+              <div class="speak-stage-body">
+                <div class="section-head speak-stage-head">
+                  <div class="min-w-0 speak-stage-heading-copy">
+                    <div class="speak-stage-title-row">
+                      <h2 id="speak-stage-title">Accent &amp; Intelligibility Lab</h2>
+                      <span id="speak-timer" class="num rec-timer" hidden>0:00</span>
+                    </div>
+                    <p id="speak-stage-sub" class="muted small-copy">Record 5–45s for blind comprehension and dialect coaching.</p>
                   </div>
-                  <button type="button" id="speak-free-btn" class="btn btn-secondary btn-sm"><span>Free Speak</span></button>
+                  <div class="row-inline wrap speak-stage-controls">
+                    <div id="speak-mode-toggle" class="tb-segmented" role="group" aria-label="Accent evaluation mode">
+                      <button type="button" data-accent-mode="deep" data-ai aria-pressed="true">
+                        <tb-icon name="robot" size="sm"></tb-icon>
+                        <span>Detailed 2-Pass</span>
+                      </button>
+                      <button type="button" data-accent-mode="fast" aria-pressed="false">
+                        <span>Fast</span>
+                      </button>
+                    </div>
+                    <button type="button" id="speak-free-btn" class="btn btn-secondary btn-sm"><span>Free Speak</span></button>
+                  </div>
+                </div>
+
+                <div id="speak-trajectory-wrap" class="row-inline wrap speak-trajectory-row" hidden>
+                  <span id="speak-trajectory-badge" class="pill pill-ok"></span>
+                  <button type="button" id="speak-hear-first-btn" class="btn btn-secondary btn-sm" hidden>
+                    <span>Hear 1st Take</span>
+                  </button>
+                  <span id="speak-first-expired-note" class="muted tiny" hidden>1st take audio expired (30d)</span>
+                </div>
+
+                <div id="speak-prompt-box" class="prompt-box"></div>
+
+                <div id="speak-free-inputs" class="free-speak-inputs" hidden>
+                  <label class="tb-field" for="free-target-input">
+                    <span>Optional intended phrase (leave blank for open speaking)</span>
+                    <input
+                      id="free-target-input"
+                      class="tb-input"
+                      type="text"
+                      placeholder="Intended phrase (optional)"
+                      autocomplete="off"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-bwignore="true"
+                      data-form-type="other"
+                    >
+                  </label>
                 </div>
               </div>
 
-              <div id="speak-trajectory-wrap" class="row-inline wrap speak-trajectory-row" hidden>
-                <span id="speak-trajectory-badge" class="pill pill-ok"></span>
-                <button type="button" id="speak-hear-first-btn" class="btn btn-secondary btn-sm" hidden>
-                  <span>Hear 1st Take</span>
-                </button>
-                <span id="speak-first-expired-note" class="muted tiny" hidden>1st take audio expired (30d)</span>
-              </div>
-
-              <div id="speak-prompt-box" class="prompt-box"></div>
-
-              <div id="speak-free-inputs" class="free-speak-inputs" hidden>
-                <label class="tb-field" for="free-target-input">
-                  <span>Optional intended phrase (leave blank for open speaking)</span>
-                  <input
-                    id="free-target-input"
-                    class="tb-input"
-                    type="text"
-                    placeholder="Intended phrase (optional)"
-                    autocomplete="off"
-                    data-1p-ignore="true"
-                    data-lpignore="true"
-                    data-bwignore="true"
-                    data-form-type="other"
-                  >
-                </label>
-              </div>
-
-              <div class="recorder-controls">
-                <button type="button" id="speak-record-btn" class="btn btn-primary record-btn">
+              <div class="recorder-controls tb-card-actions" role="group" aria-label="Speaking recorder controls">
+                <button type="button" id="speak-record-btn" class="tb-card-act is-primary record-btn">
                   <span class="rec-dot" aria-hidden="true"></span>
-                  <span id="speak-record-label">Tap to Record</span>
+                  <span id="speak-record-label">Record</span>
                 </button>
-                <span id="speak-timer" class="num muted rec-timer">0:00</span>
-                <button type="button" id="speak-model-normal-btn" class="btn btn-secondary btn-sm" hidden><span>Native Model</span></button>
-                <button type="button" id="speak-model-slow-btn" class="btn btn-secondary btn-sm" hidden><span>Slow Audio</span></button>
+                <button type="button" id="speak-model-normal-btn" class="tb-card-act" hidden>
+                  <tb-icon name="play" size="md"></tb-icon>
+                  <span>Native</span>
+                </button>
+                <button type="button" id="speak-model-slow-btn" class="tb-card-act" hidden>
+                  <tb-icon name="play" size="md"></tb-icon>
+                  <span>0.75× Slow</span>
+                </button>
               </div>
 
-              <div id="speak-result-host" class="speak-result-host" hidden></div>
+              <div id="speak-result-host" class="speak-result-host tb-card-drawer" hidden></div>
             </div>
 
             <div class="two-col-grid">
-              <div class="card">
+              <div class="card speak-drills-card">
                 <div class="section-head">
                   <div class="row-inline wrap">
                     <h3>Speaking Drills</h3>
@@ -629,7 +471,7 @@
                 <div id="drills-list" class="stack-list"></div>
               </div>
 
-              <div class="card">
+              <div class="card speak-log-card">
                 <div class="section-head">
                   <div>
                     <h3>Accent Trouble Log</h3>
@@ -719,135 +561,6 @@
   </div>
 
   <!-- MODALS (Canonical D7 <dialog closedby="any"> + Shared attachAutofillPane) -->
-
-  <dialog id="card-dialog" class="tb-dialog" closedby="any" aria-labelledby="card-dialog-title">
-    <form id="card-form" class="tb-dialog-shell" autocomplete="off">
-      <div class="tb-dialog-head">
-        <h2 id="card-dialog-title" class="tb-dialog-title">Add Flashcard</h2>
-        <button type="button" class="btn-icon" commandfor="card-dialog" command="close" aria-label="Close dialog">
-          <tb-icon name="close"></tb-icon>
-        </button>
-      </div>
-      <div class="tb-dialog-body">
-        <input type="hidden" id="card-edit-id" value="">
-
-        <div id="card-mode-toggle" class="tb-segmented tb-segmented-full" role="group" aria-label="Flashcard entry mode">
-          <button type="button" id="card-mode-autofill" data-autofill-mode="autofill" data-ai aria-pressed="true">
-            <tb-icon name="robot"></tb-icon>
-            <span>Autofill</span>
-          </button>
-          <button type="button" id="card-mode-manual" data-autofill-mode="manual" aria-pressed="false">
-            <span>Manual</span>
-          </button>
-        </div>
-
-        <p id="card-autofill-status" class="autofill-status" data-autofill-status="true" role="status" hidden></p>
-        <div id="card-batch-host" class="autofill-batch-host" hidden></div>
-
-        <div id="card-autofill-pane" class="tb-modal-pane" data-pane="autofill">
-          <label class="tb-field" for="card-autofill-text">
-            <span>Paste phrase, vocab list, URL, or context</span>
-            <textarea
-              id="card-autofill-text"
-              class="tb-textarea"
-              rows="3"
-              data-autofill-text="true"
-              placeholder="Paste a phrase, vocab list, or notes..."
-              autocomplete="off"
-              data-1p-ignore="true"
-              data-lpignore="true"
-              data-bwignore="true"
-              data-form-type="other"
-            ></textarea>
-          </label>
-
-          <div id="card-autofill-dropzone" class="autofill-dropzone">
-            <div class="autofill-dropzone-copy">
-              <span class="autofill-dropzone-title">Attach photo or PDF</span>
-              <span id="card-autofill-hint" class="muted tiny">Drag &amp; drop or paste (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>V</kbd>)</span>
-            </div>
-            <button type="button" id="card-autofill-pick-btn" class="btn btn-secondary btn-sm" data-autofill-pick="true" aria-describedby="card-autofill-hint">
-              <tb-icon name="upload" size="sm"></tb-icon>
-              <span>Choose file</span>
-            </button>
-            <input
-              id="card-autofill-file"
-              type="file"
-              accept="image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,application/pdf,.heic,.heif,.pdf"
-              hidden
-              data-autofill-file="true"
-            >
-          </div>
-          <div id="card-autofill-chip" data-autofill-chip-slot="true" hidden></div>
-        </div>
-
-        <div id="card-manual-fields" class="tb-modal-pane" data-pane="manual" hidden>
-          <div class="form-grid-2">
-            <label class="tb-field" for="card-deck-input">
-              <span>Deck</span>
-              <input id="card-deck-input" class="tb-input" type="text" value="Everyday Phrases" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-            </label>
-            <label class="tb-field" for="card-type-input">
-              <span>Card Type</span>
-              <select id="card-type-input" class="tb-select">
-                <option value="speak">Speak (Pronunciation)</option>
-                <option value="recall">Recall</option>
-                <option value="listen">Listen (Ear training)</option>
-                <option value="cloze">Cloze (Fill in blank)</option>
-                <option value="sign">Sign / Menu</option>
-              </select>
-            </label>
-          </div>
-          <label class="tb-field" for="card-front-input">
-            <span>Front / Prompt</span>
-            <textarea id="card-front-input" class="tb-textarea" rows="2" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
-          </label>
-          <label class="tb-field" for="card-back-input">
-            <span>Back / Target Phrase</span>
-            <textarea id="card-back-input" class="tb-textarea" rows="2" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
-          </label>
-          <label class="tb-field" for="card-example-input">
-            <span>Example Sentence (optional)</span>
-            <input id="card-example-input" class="tb-input" type="text" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </label>
-          <div class="form-grid-2">
-            <label class="tb-field" for="card-voice-input">
-              <span>TTS Voice Dialect</span>
-              <select id="card-voice-input" class="tb-select">
-                <option value="es-MX">Mexican / Neutral Latin American Spanish (es-MX)</option>
-                <option value="es-ES">Spain (Castilian) Spanish (es-ES)</option>
-                <option value="es-419">Latin American Spanish (es-419)</option>
-                <option value="ca">Catalan (ca)</option>
-                <option value="fr-FR">Metropolitan French (fr-FR)</option>
-                <option value="ja-JP">Standard Tokyo Japanese (ja-JP)</option>
-                <option value="it-IT">Standard Italian (it-IT)</option>
-                <option value="de-DE">Standard German (de-DE)</option>
-                <option value="pt-BR">Brazilian Portuguese (pt-BR)</option>
-              </select>
-            </label>
-          </div>
-          <label class="tb-field" for="card-notes-input">
-            <span>Dialect / Cultural Note (optional)</span>
-            <textarea id="card-notes-input" class="tb-textarea" rows="2" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
-          </label>
-        </div>
-      </div>
-      <div class="tb-dialog-foot">
-        <button type="button" class="btn btn-ghost" commandfor="card-dialog" command="close"><span>Cancel</span></button>
-        <button type="button" id="card-extract-btn" class="btn btn-primary btn-loadable" data-pane-action="autofill" data-autofill-submit="true" data-loading="false">
-          <span class="btn-content">
-            <tb-icon name="robot"></tb-icon>
-            <span>Autofill Card</span>
-          </span>
-          <progress class="tb-spinner tb-spinner-sm" aria-label="Extracting flashcard"></progress>
-        </button>
-        <button type="submit" id="card-save-btn" class="btn btn-primary btn-loadable" data-pane-action="manual" data-loading="false" hidden>
-          <span class="btn-content"><span>Save Card</span></span>
-          <progress class="tb-spinner tb-spinner-sm" aria-label="Saving flashcard"></progress>
-        </button>
-      </div>
-    </form>
-  </dialog>
 
   <dialog id="profile-dialog" class="tb-dialog" closedby="any" aria-labelledby="profile-dialog-title">
     <form id="profile-form" class="tb-dialog-shell" autocomplete="off">
@@ -1089,52 +802,6 @@
     </form>
   </dialog>
 
-  <dialog id="print-sheet-dialog" class="tb-dialog tb-dialog-lg" closedby="any" aria-labelledby="print-sheet-dialog-title">
-    <div class="tb-dialog-shell">
-      <div class="tb-dialog-head">
-        <h2 id="print-sheet-dialog-title" class="tb-dialog-title">Print Study Sheet</h2>
-        <button type="button" class="btn-icon" commandfor="print-sheet-dialog" command="close" aria-label="Close print sheet dialog">
-          <tb-icon name="close"></tb-icon>
-        </button>
-      </div>
-      <div class="tb-dialog-body">
-        <div class="row-between wrap">
-          <div id="print-format-toggle" class="tb-segmented" role="group" aria-label="Print layout format">
-            <button type="button" data-print-format="fold" aria-pressed="true"><span>Fold-Over Quiz</span></button>
-            <button type="button" data-print-format="pocket" aria-pressed="false"><span>Pocket Phrasebook</span></button>
-          </div>
-          <button type="button" id="print-test-fold-btn" class="btn btn-secondary btn-sm">
-            <span>Test Fold (Hide Answers)</span>
-          </button>
-        </div>
-
-        <div class="print-options-row">
-          <div class="print-switches-grid">
-            <button type="button" id="print-opt-notes" role="switch" aria-checked="true" class="print-switch-btn">
-              <span>Include dialect notes</span>
-              <span class="print-switch-track" aria-hidden="true"></span>
-            </button>
-            <div id="print-opt-ticks-wrap" class="print-switch-wrap">
-              <button type="button" id="print-opt-ticks" role="switch" aria-checked="true" class="print-switch-btn">
-                <span>Include recall boxes</span>
-                <span class="print-switch-track" aria-hidden="true"></span>
-              </button>
-            </div>
-          </div>
-          <span id="print-sheet-meta" class="muted tiny num"></span>
-        </div>
-
-        <div id="print-preview-host" class="paper-sheet-preview"></div>
-      </div>
-      <div class="tb-dialog-foot">
-        <button type="button" class="btn btn-ghost" commandfor="print-sheet-dialog" command="close"><span>Cancel</span></button>
-        <button type="button" id="print-sheet-confirm-btn" class="btn btn-primary">
-          <span>Print / Save PDF</span>
-        </button>
-      </div>
-    </div>
-  </dialog>
-
   <!-- Mobile Language Profile Picker Sheet -->
   <dialog id="profile-picker-dialog" class="tb-dialog" closedby="any" aria-labelledby="profile-picker-dialog-title">
     <div class="tb-dialog-shell">
@@ -1235,9 +902,6 @@
       </div>
     </form>
   </dialog>
-
-  <!-- CORE-1 Isolated Print Sheet Target -->
-  <section id="print-sheet-root" class="tb-print-sheet tb-print-only" aria-label="Printable study sheet"></section>
 
   <!-- Unified Settings Modal -->
   <tb-settings-modal id="settings-modal"></tb-settings-modal>

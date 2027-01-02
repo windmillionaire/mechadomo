@@ -3,6 +3,7 @@ import {
   initChatComposer,
   rafThrottle,
   readSSEStream,
+  renderProposalCard,
   renderTurnFooter,
   tbIcon,
 } from "toolbox-ui";
@@ -398,19 +399,67 @@ export function createTurnElement(turn, { isLatest = false } = {}) {
   mdWrap.className = "md-body chat-md";
   const pendingHost = document.createElement("div");
   pendingHost.className = "pending-proposal-host";
+  const proposalsHost = document.createElement("div");
+  proposalsHost.className = "chat-proposals";
 
   if (turn.response_md) {
     renderAssistantContent(mdWrap, pendingHost, turn.response_md, { isFinal: turn.status !== "RUNNING" });
   } else if (turn.error) {
     mdWrap.textContent = `Error: ${turn.error}`;
   }
+  if (Array.isArray(turn.proposals) && turn.proposals.length) {
+    renderTripProposalsHost(proposalsHost, turn.proposals);
+  }
 
-  asst.append(stepsWrap, mdWrap, pendingHost);
+  asst.append(stepsWrap, mdWrap, pendingHost, proposalsHost);
   if (turn.status !== "RUNNING") {
     renderTurnFooterAndActions(asst, turn, { isLatest });
   }
   wrap.append(asst);
   return wrap;
+}
+
+function renderTripProposalsHost(host, list = []) {
+  if (!host) return;
+  host.replaceChildren();
+  const tripId = state.activeTripId;
+  if (!tripId || !Array.isArray(list) || !list.length) return;
+  for (const prop of list) {
+    if (!prop || typeof prop !== "object") continue;
+    const card = renderProposalCard(prop, {
+      onApply: async (p) => {
+        const selectedDeck = String(p?._selectedDeck || "").trim();
+        const res = await apiJson(`/api/trips/${encodeURIComponent(tripId)}/proposals/apply`, {
+          method: "POST",
+          body: JSON.stringify({
+            proposal_id: p.id || "",
+            proposal: p,
+            ...(selectedDeck ? { payload_overrides: { deck: selectedDeck } } : {}),
+          }),
+        });
+        if (res?.proposal) Object.assign(prop, res.proposal);
+        showToast(res?.summary || "Saved to Memory.");
+      },
+      onDismiss: async (p) => {
+        if (!p?.id) return;
+        const res = await apiJson(`/api/trips/${encodeURIComponent(tripId)}/proposals/dismiss`, {
+          method: "POST",
+          body: JSON.stringify({ proposal_id: p.id }),
+        });
+        if (res?.proposal) Object.assign(prop, res.proposal);
+      },
+      onUndo: async (p) => {
+        if (!p?.id) return;
+        const res = await apiJson(`/api/trips/${encodeURIComponent(tripId)}/proposals/undo`, {
+          method: "POST",
+          body: JSON.stringify({ proposal_id: p.id }),
+        });
+        if (res?.proposal) Object.assign(prop, res.proposal);
+        showToast(res?.summary || "Removed from Memory.");
+      },
+    });
+    host.append(card);
+  }
 }
 
 export async function retryTurn(turn) {
@@ -574,6 +623,7 @@ export function handleTurnDone(payload) {
   if (turnObj) {
     turnObj.status = payload.status;
     turnObj.response_md = payload.response || rec?.buffer || "";
+    turnObj.proposals = Array.isArray(payload.proposals) ? payload.proposals : [];
     turnObj.error = payload.error || "";
     turnObj.steps = payload.steps || rec?.steps || [];
     if (payload.model) turnObj.model = payload.model;
@@ -604,6 +654,10 @@ export function handleTurnDone(payload) {
     } else if (payload.error) {
       rec.pendingHost?.replaceChildren();
       rec.mdEl.textContent = `Error: ${payload.error}`;
+    }
+    const proposalsHost = rec.el.querySelector(".chat-proposals");
+    if (proposalsHost) {
+      renderTripProposalsHost(proposalsHost, Array.isArray(payload.proposals) ? payload.proposals : []);
     }
     // Remove Retry from earlier non-error turns now that a newer turn finished
     for (const prevRetry of turnListEl.querySelectorAll('.chat-retry-btn[data-turn-error="0"]')) {

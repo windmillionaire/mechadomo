@@ -462,9 +462,12 @@ export function renderShareCardHtml(card: ShareCardV1, canonicalUrl: string): st
 		);
 	}
 
-	const badgesHtml: Array<string> = [
-		`<span class="badge badge-accent"><span class="dot" aria-hidden="true"></span>${escapeHtml(card.badge || card.app_name)}</span>`,
-	];
+	const badgesHtml: Array<string> = [];
+	if (card.badge) {
+		badgesHtml.push(
+			`<span class="badge badge-accent"><span class="dot" aria-hidden="true"></span>${escapeHtml(card.badge)}</span>`,
+		);
+	}
 	if (card.rating) {
 		const ratingClass =
 			card.rating === "Great"
@@ -482,8 +485,11 @@ export function renderShareCardHtml(card: ShareCardV1, canonicalUrl: string): st
 					.join("")}</div>`
 			: "";
 
+	const badgesRowHtml =
+		badgesHtml.length > 0 ? `<div class="badges">${badgesHtml.join("")}</div>` : "";
+
 	const headColHtml = `<div class="head-col">
-  <div class="badges">${badgesHtml.join("")}</div>
+  ${badgesRowHtml}
   <h1>${escapeHtml(card.title)}</h1>
   ${card.subtitle ? `<p class="subtitle">${escapeHtml(card.subtitle)}</p>` : ""}
   ${pillsHtml}
@@ -520,6 +526,7 @@ export function renderShareCardHtml(card: ShareCardV1, canonicalUrl: string): st
 		noteOrBylineHtml = `<div class="byline">Shared by ${escapeHtml(card.shared_by)}</div>`;
 	}
 
+	const extIconSvg = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.5h4v4"/><path d="M13.5 2.5L7 9"/><path d="M12 9.2v3.3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1H6.8"/></svg>`;
 	const renderedActions: Array<string> = [];
 	for (const act of card.actions || []) {
 		const href = safeExternalUrl(act.url);
@@ -528,7 +535,7 @@ export function renderShareCardHtml(card: ShareCardV1, canonicalUrl: string): st
 		}
 		const cls = act.primary ? "btn btn-primary" : "btn";
 		renderedActions.push(
-			`<a class="${cls}" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(act.label)}</a>`,
+			`<a class="${cls}" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer"><span>${escapeHtml(act.label)}</span>${extIconSvg}</a>`,
 		);
 	}
 	const actionsHtml =

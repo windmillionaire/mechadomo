@@ -145,6 +145,7 @@ def test_forecast_due_load_timezone_overdue_suspended_and_horizon() -> None:
     assert la[0] == {
         "date": "2026-06-14",
         "day_offset": 0,
+        "day_label": "Today",
         "count": 3,
         "overdue": 1,
         "new": 1,
@@ -153,15 +154,18 @@ def test_forecast_due_load_timezone_overdue_suspended_and_horizon() -> None:
     assert la[1] == {
         "date": "2026-06-15",
         "day_offset": 1,
+        "day_label": "Mon",
         "count": 1,
         "overdue": 0,
         "new": 0,
         "review": 1,
     }
     assert la[2]["count"] == 0
+    assert la[2]["day_label"] == "Tue"
     assert la[3] == {
         "date": "2026-06-17",
         "day_offset": 3,
+        "day_label": "Wed",
         "count": 1,
         "overdue": 0,
         "new": 0,

@@ -20,25 +20,24 @@ let _activeSendCtx = null;
 function applyLearnProposalSideEffects(res) {
   if (!res) return;
   const action = res.action || res.proposal?.action || "";
-  if (action === "add_card") {
-    state.dueCount += 1;
-    state.totalCards += 1;
-    const card = res.card;
-    const matchesFilter =
-      !state.reviewDomainFilter || (card && card.domain_key === state.reviewDomainFilter);
-    if (matchesFilter) {
-      state.filteredDueCount += 1;
-      state.filteredTotalCards += 1;
-    }
-    if (card && state.cardsLoaded && !state.allCards.some((c) => c.id === card.id)) {
-      state.allCards = [card, ...state.allCards];
-    }
-    if (card && state.activeLesson && card.lesson_id === state.activeLesson.id) {
-      state.activeLesson.cards = state.activeLesson.cards || [];
-      if (!state.activeLesson.cards.some((c) => c.id === card.id)) {
-        state.activeLesson.cards.push(card);
+  if (action === "add_card" || action === "save_memory_card") {
+    const addedCards = Array.isArray(res.cards) ? res.cards : res.card ? [res.card] : [];
+    const addedCount = addedCards.length || 1;
+    state.dueCount += addedCount;
+    state.totalCards += addedCount;
+    for (const card of addedCards) {
+      const cardLessonId = card?.lesson_id || card?.source_id || "";
+      if (card && state.activeLesson && cardLessonId === state.activeLesson.id) {
+        state.activeLesson.cards = state.activeLesson.cards || [];
+        if (!state.activeLesson.cards.some((c) => c.id === card.id)) {
+          state.activeLesson.cards.push({
+            ...card,
+            lesson_id: cardLessonId,
+            memory_origin: state.memoryOrigin,
+          });
+        }
+        appHooks.refreshActiveLessonCues();
       }
-      appHooks.refreshActiveLessonCues();
     }
     updateDueBadges();
   } else if (action === "branch_lesson" && res.lesson) {
@@ -79,27 +78,21 @@ function applyLearnProposalSideEffects(res) {
 function applyLearnProposalUndoEffects(prop, res) {
   const action = prop?.action || res?.proposal?.action || "";
   const data = res?.data || {};
-  if (action === "add_card" && data.deleted) {
-    state.dueCount = Math.max(0, state.dueCount - 1);
-    state.totalCards = Math.max(0, state.totalCards - 1);
-    const removedCard = state.allCards.find((c) => c.id === data.card_id);
-    if (
-      !state.reviewDomainFilter ||
-      !removedCard ||
-      removedCard.domain_key === state.reviewDomainFilter
-    ) {
-      state.filteredDueCount = Math.max(0, state.filteredDueCount - 1);
-      state.filteredTotalCards = Math.max(0, state.filteredTotalCards - 1);
-    }
-    if (data.card_id && state.cardsLoaded) {
-      state.allCards = state.allCards.filter((c) => c.id !== data.card_id);
-    }
-    if (data.card_id && state.activeLesson && Array.isArray(state.activeLesson.cards)) {
-      state.activeLesson.cards = state.activeLesson.cards.filter((c) => c.id !== data.card_id);
+  if ((action === "add_card" || action === "save_memory_card") && data.deleted) {
+    const removedIds = Array.isArray(data.memory_card_ids)
+      ? data.memory_card_ids
+      : data.card_id
+        ? [data.card_id]
+        : [];
+    const removedCount = typeof data.deleted === "number" ? data.deleted : removedIds.length || 1;
+    state.dueCount = Math.max(0, state.dueCount - removedCount);
+    state.totalCards = Math.max(0, state.totalCards - removedCount);
+    if (removedIds.length && state.activeLesson && Array.isArray(state.activeLesson.cards)) {
+      const idSet = new Set(removedIds);
+      state.activeLesson.cards = state.activeLesson.cards.filter((c) => !idSet.has(c.id));
       appHooks.refreshActiveLessonCues();
     }
     updateDueBadges();
-    if (state.activeTab === "review") appHooks.loadReviewData();
   } else if (action === "generate_illustration" && state.activeLesson) {
     if (Array.isArray(data.all_media)) {
       state.activeLesson.media = data.all_media;
@@ -121,6 +114,7 @@ function buildProposalActionLabel(prop) {
   /** @type {Record<string, string>} */
   const map = {
     add_card: "Flashcard",
+    save_memory_card: "Memory Card",
     save_shelf_item: "Shelf",
     branch_lesson: "Branch Topic",
     generate_illustration: prop?.payload?.replace_media_id ? "Replace Visual" : "Illustration",

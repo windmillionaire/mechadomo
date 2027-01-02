@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -484,6 +485,98 @@ assert.deepEqual(foodPartition.visibleOptions.map((o) => o.id), ["f1"]);
 assert.deepEqual(foodPartition.handledShortlist.map((h) => h.opt.id), ["f2"]);
 const foodMap = boards.buildMapPointsForArtifact(foodBoard, foodPartition.visibleOptions);
 assert.deepEqual(foodMap.points.map((p) => p.label), ["Nishiki Market"]);
+
+// ── Wave 3 Polish: Board Header & Locked Decision Card Actions (<= 3 rule) ─
+const noopCallbacks = {{
+  openGenerateArtifact: () => {{}},
+  openManualOptionDialog: () => {{}},
+  sendQuickPrompt: () => {{}},
+  deleteArtifact: () => {{}},
+  openDecisionDialog: () => {{}},
+  deleteDecision: () => {{}},
+}};
+
+// 4-action route board (admin/creator): 2 primary (Refine, Option) + 2 overflow (Apply Votes, Delete)
+const routeAdmin = boards.buildBoardHeaderActions(
+  {{ id: "a1", slug: "routes", title: "Barcelona & Madrid 9-Night Route Options", template_type: "route_options" }},
+  {{ canDelete: true, callbacks: noopCallbacks }},
+);
+assert.deepEqual(routeAdmin.primary.map((a) => [a.label, a.icon, a.variant || "default"]), [
+  ["Refine", "robot", "ai"],
+  ["Option", "plus", "default"],
+]);
+assert.deepEqual(
+  routeAdmin.overflow.filter((i) => !i.divider).map((i) => [i.label, i.icon, i.tone || "default"]),
+  [
+    ["Apply Votes", "robot", "accent"],
+    ["Delete", "trash", "danger"],
+  ],
+);
+
+// 3-action board (non-creator member): all 3 directly in primary, ZERO 1-item overflow menu
+const routeMember = boards.buildBoardHeaderActions(
+  {{ id: "a1", slug: "routes", title: "Routes", template_type: "route_options" }},
+  {{ canDelete: false, callbacks: noopCallbacks }},
+);
+assert.deepEqual(routeMember.primary.map((a) => a.label), ["Refine", "Option", "Apply Votes"]);
+assert.equal(routeMember.overflow.length, 0);
+
+// prep_checklist (admin): 3 actions total (Refine, Item, Delete) -> ZERO 1-item overflow menu
+const checklistAdmin = boards.buildBoardHeaderActions(
+  {{ id: "a2", slug: "prep", title: "Prep", template_type: "prep_checklist" }},
+  {{ canDelete: true, callbacks: noopCallbacks }},
+);
+assert.deepEqual(checklistAdmin.primary.map((a) => [a.label, a.icon]), [
+  ["Refine", "robot"],
+  ["Item", "plus"],
+  ["Delete", "trash"],
+]);
+assert.equal(checklistAdmin.overflow.length, 0);
+
+// Flight locked decision with attachment + admin (3 total): all 3 inline, ZERO overflow
+const flightDec = boards.buildDecisionCardActions(
+  {{ id: "d1", title: "UA 672 SFO → BCN", attachment_filename: "barcelona.png" }},
+  {{ tripId: "trp1", mapUrl: "", isAdmin: true, callbacks: noopCallbacks }},
+);
+assert.deepEqual(flightDec.primary.map((a) => [a.label, a.icon, a.variant || "default"]), [
+  ["barcelona.png", "download", "default"],
+  ["Edit", "edit", "default"],
+  ["Unlock", "undo", "danger"],
+]);
+assert.equal(flightDec.overflow.length, 0);
+
+// Locked decision with no links + admin (2 total): [Edit | Unlock], ZERO overflow
+const plainDec = boards.buildDecisionCardActions(
+  {{ id: "d2", title: "Spain Route" }},
+  {{ tripId: "trp1", mapUrl: "", isAdmin: true, callbacks: noopCallbacks }},
+);
+assert.deepEqual(plainDec.primary.map((a) => a.label), ["Edit", "Unlock"]);
+assert.equal(plainDec.overflow.length, 0);
+
+// Stay locked decision with Maps + Booking + admin (4 total): 2 left links + overflow (Edit, Unlock)
+const stayDec = boards.buildDecisionCardActions(
+  {{ id: "d3", title: "H10 Casa Mimosa", booking_url: "https://example.com/book" }},
+  {{ tripId: "trp1", mapUrl: "https://maps.google.com/?q=H10", isAdmin: true, callbacks: noopCallbacks }},
+);
+assert.deepEqual(stayDec.primary.map((a) => [a.label, a.icon]), [
+  ["Google Maps", "external"],
+  ["Booking", "external"],
+]);
+assert.deepEqual(
+  stayDec.overflow.filter((i) => !i.divider).map((i) => [i.label, i.icon, i.tone || "default"]),
+  [
+    ["Edit", "edit", "default"],
+    ["Unlock", "undo", "danger"],
+  ],
+);
+
+// Non-admin with no links -> 0 actions
+const memberEmptyDec = boards.buildDecisionCardActions(
+  {{ id: "d4", title: "Spain Route" }},
+  {{ tripId: "trp1", mapUrl: "", isAdmin: false, callbacks: noopCallbacks }},
+);
+assert.equal(memberEmptyDec.primary.length, 0);
+assert.equal(memberEmptyDec.overflow.length, 0);
 """
     _run_node_module_test(script)
 
@@ -521,3 +614,25 @@ def test_travel_upgrades_core_primitives_and_mobile_fallbacks_contract() -> None
     assert 'id="sched-local-addr-input"' in index_html
     assert 'id="dec-local-addr-input"' in index_html
     assert 'id="dec-addr-input"' in index_html
+
+    # Wave 3: Card Action Footer (.tb-card-actions), .tb-card-drawer & Shared Overflow Menu
+    for src in (boards_js, schedule_js):
+        assert "createCardActions" in src
+        assert "createOverflowButton" in src
+        assert "tb-card-drawer" in src
+    for dead_tok in ("sched-item-more-popover", "sched-more-popover", "sched-popover-"):
+        assert dead_tok not in schedule_js
+        assert dead_tok not in styles_css
+    assert "--tb-card-pad-t:" in styles_css
+    assert "--tb-card-pad-x:" in styles_css
+    assert "--tb-card-pad-b:" in styles_css
+    assert "--tb-card-radius:" in styles_css
+    assert ".board-header-card" in styles_css
+    assert ".board-header-body" in styles_css
+    assert ".legs-strip-board" in styles_css
+    assert ".decision-badges" in styles_css
+    assert "board-header-card" in boards_js
+    assert "board-header-body" in boards_js
+    assert "legs-strip-board" in boards_js
+    assert not re.search(r"\.sched-item-card\s*\{[^}]*border-left:", styles_css)
+    assert not re.search(r"\.option-card\s*\{[^}]*border-left:", styles_css)

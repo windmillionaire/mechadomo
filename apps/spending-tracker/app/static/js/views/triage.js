@@ -1,4 +1,4 @@
-import { disableAutofill, preserveViewportState } from "toolbox-ui";
+import { closeActionMenu, createCardActions, disableAutofill, preserveViewportState } from "toolbox-ui";
 import { fmtExactUsd, fmtUsd } from "../../charts.js";
 import { api, buildOverviewParams } from "../api.js";
 import { $, confirmAction, showToast } from "../dom.js";
@@ -78,6 +78,7 @@ export function scheduleDupScanPoll() {
 }
 
 export function renderTriageCard() {
+  closeActionMenu();
   preserveViewportState($("workspace-main"), _renderTriageCardBody, { focusContainer: $("triage-card") });
 }
 
@@ -181,110 +182,119 @@ function _renderTriageCardBody() {
         info.append(aiNote);
       }
 
-      const dupActions = document.createElement("div");
-      dupActions.className = "triage-dup-actions";
+      const dupBody = document.createElement("div");
+      dupBody.className = "triage-dup-body";
+      dupBody.append(info);
+
+      /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+      const dupPrimary = [];
 
       if (dup.kind === "manual_vs_csv" && dup.manual_tx && dup.imported_tx) {
-        const mergeBtn = document.createElement("button");
-        mergeBtn.type = "button";
-        mergeBtn.className = "btn btn-primary btn-sm";
-        mergeBtn.textContent = "Merge Memo & Remove Manual Dupe";
-        mergeBtn.addEventListener("click", async () => {
-          const mTx = dup.manual_tx;
-          const iTx = dup.imported_tx;
-          const prevImported = {
-            memo: iTx.memo || "",
-            category_id: iTx.category_id || null,
-            is_one_off: Boolean(iTx.is_one_off),
-            triage_reviewed: Boolean(iTx.triage_reviewed),
-          };
-          const mMemo = (mTx.memo || "").trim();
-          const iMemo = (iTx.memo || "").trim();
-          let mergedMemo = iMemo;
-          if (mMemo && !iMemo.toLowerCase().includes(mMemo.toLowerCase())) {
-            mergedMemo = iMemo ? `${iMemo} · ${mMemo}` : mMemo;
-          }
-          const patch = {
-            memo: mergedMemo,
-            triage_reviewed: true,
-          };
-          if (!iTx.category_id && mTx.category_id) patch.category_id = mTx.category_id;
-          if (mTx.is_one_off && !iTx.is_one_off) patch.is_one_off = true;
-          try {
-            await api(`/api/transactions/${iTx.id}`, { method: "PATCH", body: patch });
-            await api(`/api/transactions/${mTx.id}`, { method: "DELETE" });
-            await actions.refreshAll({ preserveTxScroll: true });
-            showToast("Merged note into imported row and removed manual duplicate.", {
-              tone: "ok",
-              onUndo: async () => {
-                await api(`/api/transactions/${iTx.id}`, { method: "PATCH", body: prevImported });
-                await api("/api/transactions", {
-                  method: "POST",
-                  body: {
-                    account_id: mTx.account_id,
-                    tx_date: mTx.tx_date,
-                    merchant_name: mTx.merchant_name,
-                    raw_description: mTx.raw_description || mTx.merchant_name,
-                    amount_usd: mTx.amount_usd,
-                    flow_kind: mTx.flow_kind || "expense",
-                    entity_scope: mTx.entity_scope || "personal",
-                    category_id: mTx.category_id || null,
-                    is_one_off: Boolean(mTx.is_one_off),
-                    memo: mTx.memo || "",
-                  },
-                });
-                await actions.refreshAll({ preserveTxScroll: true });
-                showToast("Restored manual transaction.");
-              },
-            });
-          } catch (err) {
-            showToast(err.message, { tone: "danger" });
-          }
+        dupPrimary.push({
+          label: "Merge & Remove Dupe",
+          icon: "check",
+          variant: "primary",
+          title: "Merge manual memo into imported row and remove manual duplicate",
+          onClick: async () => {
+            const mTx = dup.manual_tx;
+            const iTx = dup.imported_tx;
+            const prevImported = {
+              memo: iTx.memo || "",
+              category_id: iTx.category_id || null,
+              is_one_off: Boolean(iTx.is_one_off),
+              triage_reviewed: Boolean(iTx.triage_reviewed),
+            };
+            const mMemo = (mTx.memo || "").trim();
+            const iMemo = (iTx.memo || "").trim();
+            let mergedMemo = iMemo;
+            if (mMemo && !iMemo.toLowerCase().includes(mMemo.toLowerCase())) {
+              mergedMemo = iMemo ? `${iMemo} · ${mMemo}` : mMemo;
+            }
+            const patch = {
+              memo: mergedMemo,
+              triage_reviewed: true,
+            };
+            if (!iTx.category_id && mTx.category_id) patch.category_id = mTx.category_id;
+            if (mTx.is_one_off && !iTx.is_one_off) patch.is_one_off = true;
+            try {
+              await api(`/api/transactions/${iTx.id}`, { method: "PATCH", body: patch });
+              await api(`/api/transactions/${mTx.id}`, { method: "DELETE" });
+              await actions.refreshAll({ preserveTxScroll: true });
+              showToast("Merged note into imported row and removed manual duplicate.", {
+                tone: "ok",
+                onUndo: async () => {
+                  await api(`/api/transactions/${iTx.id}`, { method: "PATCH", body: prevImported });
+                  await api("/api/transactions", {
+                    method: "POST",
+                    body: {
+                      account_id: mTx.account_id,
+                      tx_date: mTx.tx_date,
+                      merchant_name: mTx.merchant_name,
+                      raw_description: mTx.raw_description || mTx.merchant_name,
+                      amount_usd: mTx.amount_usd,
+                      flow_kind: mTx.flow_kind || "expense",
+                      entity_scope: mTx.entity_scope || "personal",
+                      category_id: mTx.category_id || null,
+                      is_one_off: Boolean(mTx.is_one_off),
+                      memo: mTx.memo || "",
+                    },
+                  });
+                  await actions.refreshAll({ preserveTxScroll: true });
+                  showToast("Restored manual transaction.");
+                },
+              });
+            } catch (err) {
+              showToast(err.message, { tone: "danger" });
+            }
+          },
         });
-        dupActions.append(mergeBtn);
       } else if (dup.kind === "double_charge" && dup.second_tx) {
-        const removeBtn = document.createElement("button");
-        removeBtn.type = "button";
-        removeBtn.className = "btn btn-danger-ghost btn-sm";
-        removeBtn.textContent = "Remove Duplicate";
-        removeBtn.addEventListener("click", async () => {
-          const ok = await confirmAction({
-            title: "Remove duplicate charge?",
-            body: `Delete the second charge for ${dup.merchant_name} (${fmtExactUsd(dup.second_tx.amount_usd)} on ${dup.second_tx.tx_date})?`,
-            confirmLabel: "Delete Duplicate",
-            danger: true,
-          });
-          if (!ok) return;
-          try {
-            await api(`/api/transactions/${dup.second_tx.id}`, { method: "DELETE" });
-            await actions.refreshAll({ preserveTxScroll: true });
-            showToast("Removed duplicate transaction.", { tone: "ok" });
-          } catch (err) {
-            showToast(err.message, { tone: "danger" });
-          }
+        dupPrimary.push({
+          label: "Remove Duplicate",
+          icon: "trash",
+          variant: "danger",
+          onClick: async () => {
+            const ok = await confirmAction({
+              title: "Remove duplicate charge?",
+              body: `Delete the second charge for ${dup.merchant_name} (${fmtExactUsd(dup.second_tx.amount_usd)} on ${dup.second_tx.tx_date})?`,
+              confirmLabel: "Delete Duplicate",
+              danger: true,
+            });
+            if (!ok) return;
+            try {
+              await api(`/api/transactions/${dup.second_tx.id}`, { method: "DELETE" });
+              await actions.refreshAll({ preserveTxScroll: true });
+              showToast("Removed duplicate transaction.", { tone: "ok" });
+            } catch (err) {
+              showToast(err.message, { tone: "danger" });
+            }
+          },
         });
-        dupActions.append(removeBtn);
       }
 
-      const dismissBtn = document.createElement("button");
-      dismissBtn.type = "button";
-      dismissBtn.className = "btn btn-ghost btn-sm";
-      dismissBtn.textContent = "Dismiss";
-      dismissBtn.addEventListener("click", async () => {
-        try {
-          await api("/api/triage/dismiss", {
-            method: "POST",
-            body: { tx_ids: dup.tx_ids, pair_key: dup.id, kind: dup.kind },
-          });
-          await actions.refreshAll({ preserveTxScroll: true });
-          showToast("Dismissed duplicate alert.");
-        } catch (err) {
-          showToast(err.message, { tone: "danger" });
-        }
+      dupPrimary.push({
+        label: "Dismiss",
+        icon: "close",
+        onClick: async () => {
+          try {
+            await api("/api/triage/dismiss", {
+              method: "POST",
+              body: { tx_ids: dup.tx_ids, pair_key: dup.id, kind: dup.kind },
+            });
+            await actions.refreshAll({ preserveTxScroll: true });
+            showToast("Dismissed duplicate alert.");
+          } catch (err) {
+            showToast(err.message, { tone: "danger" });
+          }
+        },
       });
-      dupActions.append(dismissBtn);
 
-      row.append(info, dupActions);
+      const dupActions = createCardActions({
+        ariaLabel: `Actions for ${dup.merchant_name || "duplicate candidate"}`,
+        primary: dupPrimary,
+      });
+
+      row.append(dupBody, dupActions);
       dupList.append(row);
     }
   }
@@ -336,39 +346,49 @@ function _renderTriageCardBody() {
         ? `${uncatLegs} uncategorized split leg${uncatLegs === 1 ? "" : "s"} — categorize in Split modal`
         : `Split across ${txSplits.length} allocation lines`;
 
-      const rowActions = document.createElement("div");
-      rowActions.className = "row-inline";
-      const editSplitBtn = document.createElement("button");
-      editSplitBtn.type = "button";
-      editSplitBtn.className = "btn btn-primary btn-sm";
-      editSplitBtn.textContent = "Edit Split";
-      editSplitBtn.addEventListener("click", () => actions.openSplitDialog(tx));
-      rowActions.append(editSplitBtn);
+      const rowBody = document.createElement("div");
+      rowBody.className = "triage-row-body";
+      rowBody.append(info, amt, splitNote);
+
+      /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+      const splitPrimary = [
+        {
+          label: "Edit Split",
+          icon: "edit",
+          variant: "primary",
+          onClick: () => actions.openSplitDialog(tx),
+        },
+      ];
 
       if (uncatLegs === 0) {
-        const dismissBtn = document.createElement("button");
-        dismissBtn.type = "button";
-        dismissBtn.className = "btn btn-ghost btn-sm";
-        dismissBtn.textContent = "OK";
-        dismissBtn.title = "Mark reviewed";
-        dismissBtn.addEventListener("click", async () => {
-          try {
-            await api("/api/triage/dismiss", { method: "POST", body: { tx_ids: [tx.id] } });
-            await actions.refreshAll();
-            showToast("Marked item reviewed.", {
-              onUndo: async () => {
-                await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { triage_reviewed: false } });
-                await actions.refreshAll();
-              },
-            });
-          } catch (err) {
-            showToast(err.message, { tone: "danger" });
-          }
+        splitPrimary.push({
+          label: "Dismiss",
+          icon: "close",
+          title: "Mark reviewed",
+          onClick: async () => {
+            try {
+              await api("/api/triage/dismiss", { method: "POST", body: { tx_ids: [tx.id] } });
+              await actions.refreshAll();
+              showToast("Marked item reviewed.", {
+                onUndo: async () => {
+                  await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { triage_reviewed: false } });
+                  await actions.refreshAll();
+                },
+              });
+            } catch (err) {
+              showToast(err.message, { tone: "danger" });
+            }
+          },
         });
-        rowActions.append(dismissBtn);
       }
 
-      row.append(info, amt, splitNote, rowActions);
+      row.append(
+        rowBody,
+        createCardActions({
+          ariaLabel: `Actions for ${tx.merchant_name || tx.raw_description}`,
+          primary: splitPrimary,
+        }),
+      );
       list.append(row);
       continue;
     }
@@ -385,12 +405,6 @@ function _renderTriageCardBody() {
     memoIn.placeholder = tx.is_opaque ? "Add note…" : "Optional memo…";
     memoIn.setAttribute("aria-label", `Memo for ${tx.merchant_name}`);
 
-    const rowActions = document.createElement("div");
-    rowActions.className = "row-inline";
-    const saveBtn = document.createElement("button");
-    saveBtn.type = "button";
-    saveBtn.className = "btn btn-primary btn-sm";
-    saveBtn.textContent = "Save";
     const doSave = async () => {
       try {
         const prevSnap = {
@@ -419,7 +433,6 @@ function _renderTriageCardBody() {
         showToast(err.message, { tone: "danger" });
       }
     };
-    saveBtn.addEventListener("click", doSave);
     memoIn.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault();
@@ -427,51 +440,68 @@ function _renderTriageCardBody() {
       }
     });
 
-    const ruleBtn = document.createElement("button");
-    ruleBtn.type = "button";
-    ruleBtn.className = "btn btn-sm";
-    ruleBtn.title = "Save category and create a reusable merchant rule";
-    ruleBtn.textContent = "+ Rule";
-    ruleBtn.addEventListener("click", async () => {
-      try {
-        const res = await api(`/api/transactions/${tx.id}`, {
-          method: "PATCH",
-          body: {
-            category_id: catPicker.getValue() || null,
-            memo: memoIn.value,
-            triage_reviewed: true,
-            save_as_rule: true,
-          },
-        });
-        showToast(`Saved rule (updated ${res.reapplied_count || 0} matching rows).`, { tone: "ok" });
-        await actions.refreshAll();
-      } catch (err) {
-        showToast(err.message, { tone: "danger" });
-      }
-    });
+    const rowBody = document.createElement("div");
+    rowBody.className = "triage-row-body";
+    rowBody.append(info, amt, catPicker, memoIn);
 
-    const dismissBtn = document.createElement("button");
-    dismissBtn.type = "button";
-    dismissBtn.className = "btn btn-ghost btn-sm";
-    dismissBtn.textContent = "OK";
-    dismissBtn.title = "Mark reviewed";
-    dismissBtn.addEventListener("click", async () => {
-      try {
-        await api("/api/triage/dismiss", { method: "POST", body: { tx_ids: [tx.id] } });
-        await actions.refreshAll();
-        showToast("Marked item reviewed.", {
-          onUndo: async () => {
-            await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { triage_reviewed: false } });
+    /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+    const triagePrimary = [
+      {
+        label: "Save",
+        icon: "check",
+        variant: "primary",
+        onClick: doSave,
+      },
+      {
+        label: "Rule",
+        icon: "plus",
+        title: "Save category and create a reusable merchant rule",
+        onClick: async () => {
+          try {
+            const res = await api(`/api/transactions/${tx.id}`, {
+              method: "PATCH",
+              body: {
+                category_id: catPicker.getValue() || null,
+                memo: memoIn.value,
+                triage_reviewed: true,
+                save_as_rule: true,
+              },
+            });
+            showToast(`Saved rule (updated ${res.reapplied_count || 0} matching rows).`, { tone: "ok" });
             await actions.refreshAll();
-          },
-        });
-      } catch (err) {
-        showToast(err.message, { tone: "danger" });
-      }
-    });
+          } catch (err) {
+            showToast(err.message, { tone: "danger" });
+          }
+        },
+      },
+      {
+        label: "Dismiss",
+        icon: "close",
+        title: "Mark reviewed",
+        onClick: async () => {
+          try {
+            await api("/api/triage/dismiss", { method: "POST", body: { tx_ids: [tx.id] } });
+            await actions.refreshAll();
+            showToast("Marked item reviewed.", {
+              onUndo: async () => {
+                await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { triage_reviewed: false } });
+                await actions.refreshAll();
+              },
+            });
+          } catch (err) {
+            showToast(err.message, { tone: "danger" });
+          }
+        },
+      },
+    ];
 
-    rowActions.append(saveBtn, ruleBtn, dismissBtn);
-    row.append(info, amt, catPicker, memoIn, rowActions);
+    row.append(
+      rowBody,
+      createCardActions({
+        ariaLabel: `Actions for ${tx.merchant_name || tx.raw_description}`,
+        primary: triagePrimary,
+      }),
+    );
     list.append(row);
   }
 

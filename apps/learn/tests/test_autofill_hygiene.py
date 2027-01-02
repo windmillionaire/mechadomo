@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import APP_DIR, STATIC_DIR, make_settings
+from conftest import APP_DIR, STATIC_DIR, attach_fake_memory, make_settings
 from fastapi.testclient import TestClient
 
 from app.agent_runner import LearnAgentRunner
@@ -229,6 +229,7 @@ def test_learn_persisted_proposals_batch_dismiss_and_10s_undo(
             }
 
     app = create_learn_app(cfg, proposal_undo_window_seconds=10.0, agent_runner=_FakeRunner(cfg))
+    fake_mem = attach_fake_memory(app)
     client = TestClient(app, base_url="http://127.0.0.1:8190")
     assert client.post("/api/auth/dev").status_code == 200
 
@@ -269,14 +270,14 @@ def test_learn_persisted_proposals_batch_dismiss_and_10s_undo(
     )
     assert batch_res.status_code == 200
     assert batch_res.json()["count"] == 2
-    assert len(client.get("/api/cards").json()["cards"]) == 1
+    assert len(fake_mem.list_source_cards("admin@example.com", source_app="learn")) == 1
     assert len(client.get("/api/atlas").json()["shelf"]) == 1
 
     # 3. Compensating Undo within 10s deletes both the created card and shelf item
     undo_card = client.post("/api/advisor/proposals/undo", json={"proposal_id": p_card["id"]})
     assert undo_card.status_code == 200
     assert undo_card.json()["proposal"]["status"] == "undone"
-    assert client.get("/api/cards").json()["cards"] == []
+    assert fake_mem.list_source_cards("admin@example.com", source_app="learn") == []
 
     undo_shelf = client.post("/api/advisor/proposals/undo", json={"proposal_id": p_shelf["id"]})
     assert undo_shelf.status_code == 200
@@ -322,6 +323,7 @@ def test_learn_persisted_proposals_batch_dismiss_and_10s_undo(
 
     # 6. Expired Undo window returns 409
     short_app = create_learn_app(cfg, proposal_undo_window_seconds=0.05)
+    attach_fake_memory(short_app, fake_mem)
     short_client = TestClient(short_app, base_url="http://127.0.0.1:8190")
     assert short_client.post("/api/auth/dev").status_code == 200
     applied_short = short_client.post(

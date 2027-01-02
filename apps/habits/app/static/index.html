@@ -301,19 +301,11 @@
                 <button type="button" data-habits-layout="cards" aria-pressed="true"><span>Cards</span></button>
                 <button type="button" data-habits-layout="ledger" aria-pressed="false"><span>Weekly Ledger</span></button>
               </div>
-              <div class="habits-toolbar-right">
+              <div id="habits-toolbar-right" class="habits-toolbar-right">
                 <span id="habits-weekly-summary" class="tiny muted num"></span>
                 <button type="button" id="habits-print-ledger-btn" class="btn btn-secondary btn-sm habits-print-desktop-btn">
                   <span>Print Pocket Card</span>
                 </button>
-                <details id="habits-toolbar-overflow" class="habit-overflow habits-toolbar-overflow">
-                  <summary class="btn-icon" aria-label="More habits options">
-                    <tb-icon name="more" size="sm"></tb-icon>
-                  </summary>
-                  <div class="habit-overflow-menu">
-                    <button type="button" id="habits-mobile-print-btn">Print Pocket Card</button>
-                  </div>
-                </details>
               </div>
             </div>
             <div id="habits-list" class="stack-sm"></div>

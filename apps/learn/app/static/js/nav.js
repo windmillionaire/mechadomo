@@ -100,7 +100,7 @@ export function wireScrollJumpControls() {
   window.addEventListener("resize", scheduleScrollJumpSync, { passive: true });
   if (typeof ResizeObserver !== "undefined") {
     const ro = new ResizeObserver(scheduleScrollJumpSync);
-    [els.workspaceMain, els.panelExplore, els.panelReview, els.panelAtlas].forEach((node) => {
+    [els.workspaceMain, els.panelExplore, els.panelAtlas].forEach((node) => {
       if (node) ro.observe(node);
     });
   }
@@ -123,16 +123,6 @@ export function syncTopbarShareVisibility() {
 }
 
 export function updateDueBadges() {
-  const n = Math.max(0, Number(state.dueCount || 0));
-  const txt = n > 99 ? "99+" : String(n);
-  const deskSpan = els.desktopDueBadge.querySelector("span");
-  if (deskSpan) deskSpan.textContent = txt;
-  else els.desktopDueBadge.textContent = txt;
-  els.desktopDueBadge.hidden = n === 0;
-  const mobSpan = els.mobileDueBadge.querySelector("span");
-  if (mobSpan) mobSpan.textContent = txt;
-  else els.mobileDueBadge.textContent = txt;
-  els.mobileDueBadge.hidden = n === 0;
   appHooks.renderHomeQuickBanners();
 }
 
@@ -155,9 +145,6 @@ export function updateHash({ push = false } = {}) {
       if (q) params.set("q", q);
     }
   }
-  if (state.activeTab === "review" && state.reviewView !== "session") {
-    params.set("review", state.reviewView);
-  }
   const next = params.toString() ? `#${params.toString()}` : "";
   if (window.location.hash !== next) {
     const url = `${window.location.pathname}${next}`;
@@ -170,20 +157,20 @@ export function updateHash({ push = false } = {}) {
 }
 
 export async function switchTab(tab, { skipHash = false, pushHistory = true } = {}) {
-  const changed = state.activeTab !== tab;
-  state.activeTab = tab;
+  const safeTab = tab === "atlas" ? "atlas" : "explore";
+  const changed = state.activeTab !== safeTab;
+  state.activeTab = safeTab;
   swapPanel(
     els.workspaceMain,
     () => {
-      els.panelExplore.hidden = tab !== "explore";
-      els.panelReview.hidden = tab !== "review";
-      els.panelAtlas.hidden = tab !== "atlas";
+      els.panelExplore.hidden = safeTab !== "explore";
+      els.panelAtlas.hidden = safeTab !== "atlas";
     },
     { revealSelector: ".tab-panel" },
   );
 
   /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".tab-btn, .bottom-nav-btn")).forEach((btn) => {
-    const active = btn.dataset.tab === tab;
+    const active = btn.dataset.tab === safeTab;
     btn.classList.toggle("active", active);
     if (btn.getAttribute("role") === "tab") {
       btn.setAttribute("aria-selected", String(active));
@@ -200,11 +187,9 @@ export async function switchTab(tab, { skipHash = false, pushHistory = true } = 
   appHooks.syncAdvisorContext();
   els.workspaceMain.scrollTo({ top: 0, behavior: "instant" });
 
-  if (tab === "review") {
-    await appHooks.loadReviewData();
-  } else if (tab === "atlas") {
+  if (safeTab === "atlas") {
     await appHooks.loadAtlasData();
-  } else if (tab === "explore" && !state.activeLesson) {
+  } else if (safeTab === "explore" && !state.activeLesson) {
     appHooks.renderHomeQuickBanners();
     appHooks.loadSharedInbox();
   }
@@ -224,6 +209,7 @@ export async function applyHashState({ resetDefaults = false } = {}) {
     }
     const tab = params.get("tab") || (resetDefaults ? "explore" : state.activeTab);
     const lessonId = params.get("lesson");
+    const sectionId = params.get("section") || "";
     const atlasTopicId = params.get("topic");
     const atlasView = params.get("atlas") || (resetDefaults ? "trails" : state.atlasView);
     const atlasLayout = params.get("layout") || (resetDefaults ? "trails" : state.atlasLayout);
@@ -242,7 +228,6 @@ export async function applyHashState({ resetDefaults = false } = {}) {
       : resetDefaults
         ? ""
         : els.atlasSearchInput?.value || "";
-    const reviewView = params.get("review") || (resetDefaults ? "session" : state.reviewView);
 
     if (["trails", "shelf"].includes(atlasView)) {
       state.atlasView = atlasView;
@@ -255,20 +240,19 @@ export async function applyHashState({ resetDefaults = false } = {}) {
     if (els.atlasSearchInput && els.atlasSearchInput.value !== atlasQuery) {
       els.atlasSearchInput.value = atlasQuery;
     }
-    if (["session", "browse"].includes(reviewView)) {
-      state.reviewView = reviewView;
-    }
 
-    const resolvedTab = ["explore", "review", "atlas"].includes(tab) ? tab : "explore";
+    const resolvedTab = tab === "atlas" ? "atlas" : "explore";
 
     if (atlasTopicId) {
-      await appHooks.openLesson(atlasTopicId, { skipHash: true, fromTab: "atlas" });
+      await appHooks.openLesson(atlasTopicId, { skipHash: true, fromTab: "atlas", sectionId });
       return;
     }
 
     await switchTab(resolvedTab, { skipHash: true });
     if (lessonId && (!state.activeLesson || state.activeLesson.id !== lessonId)) {
-      await appHooks.openLesson(lessonId, { skipHash: true });
+      await appHooks.openLesson(lessonId, { skipHash: true, sectionId });
+    } else if (lessonId && sectionId && state.activeLesson?.id === lessonId) {
+      await appHooks.openLesson(lessonId, { skipHash: true, sectionId });
     } else if (!lessonId && resetDefaults && state.activeTab === "explore") {
       appHooks.showExploreHome({ skipHash: true });
     }

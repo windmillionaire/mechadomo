@@ -1,5 +1,6 @@
 import {
   attachAutofillPane,
+  closeActionMenu,
   closeDialog,
   confirmDialog,
   createQueryEpoch,
@@ -664,8 +665,7 @@ export async function selectTopic(topicId, { force = false, initialPreview = "",
   hideSelectionPopover();
   closePopover(els.newArtifactPopover);
   closePopover(els.practicePrintPopover);
-  closePopover(els.topicActionsMenu);
-  closePopover(els.artifactMorePopover);
+  closeActionMenu();
   resetMistakesViewState();
   resetTopicNotesEditor({ hasNotes: false });
   state.activeTopicId = topicId;
@@ -985,7 +985,12 @@ export async function loadInitialTopics() {
       ? hash.topic
       : state.topics[0].id;
     const initialPreview = initialTopic === hash.topic ? (hash.preview || "") : "";
-    await selectTopic(initialTopic, { force: true, initialPreview, pushHistory: false });
+    const initialTurn = initialTopic === hash.topic ? (hash.turn || "") : "";
+    const switched = await selectTopic(initialTopic, { force: true, initialPreview, pushHistory: false });
+    if (switched && initialTurn) {
+      setMobileView("chat");
+      scrollToAndHighlightTurn(initialTurn);
+    }
   } else {
     els.activeTopicTitle.textContent = "";
     els.appShell.classList.remove("has-active-topic");

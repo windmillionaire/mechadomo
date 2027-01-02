@@ -25,7 +25,7 @@ logger = logging.getLogger("learn.config")
 
 APP_KEY = "learn"
 APP_NAME = "Learn"
-APP_TAGLINE = "Structured lessons, related topics, flashcards, and curated book & video recommendations."
+APP_TAGLINE = "Structured lessons, related topics, and curated books & videos."
 ENV_PREFIX = "LEARN"
 
 __all__ = [

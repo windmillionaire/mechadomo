@@ -618,56 +618,77 @@
               <div id="ws-summary-strip" class="worksheet-summary-strip"></div>
               <div id="ws-orders-container" class="worksheet-orders"></div>
 
-              <div class="row-between worksheet-footer">
-                <span id="ws-policy-meta" class="muted" style="font-size:0.78rem;"></span>
-                <div class="row-inline">
-                  <button type="button" id="ws-critique-btn" class="btn btn-ai btn-sm"><tb-icon name="robot"></tb-icon><span class="label-desktop">Critique Draft</span><span class="label-mobile">Critique</span></button>
-                  <button type="button" id="ws-stage-btn" class="btn btn-primary btn-sm" disabled><span class="label-desktop">Stage Draft to Checklist</span><span class="label-mobile">Stage to Checklist</span></button>
-                </div>
+              <p id="ws-policy-meta" class="muted worksheet-policy-meta"></p>
+
+              <div class="tb-card-actions worksheet-card-actions" role="group" aria-label="Rebalance worksheet actions">
+                <button type="button" id="ws-critique-btn" class="tb-card-act is-ai">
+                  <tb-icon name="robot" size="md"></tb-icon>
+                  <span class="label-desktop">Critique Draft</span>
+                  <span class="label-mobile">Critique</span>
+                </button>
+                <button type="button" id="ws-stage-btn" class="tb-card-act is-primary" disabled>
+                  <span class="label-desktop">Stage Draft to Checklist</span>
+                  <span class="label-mobile">Stage to Checklist</span>
+                </button>
               </div>
             </div>
           </details>
 
-          <div class="card">
+          <div id="execution-checklists-card" class="card execution-checklists-card">
             <div class="card-header">
               <div>
                 <h2>Execution To-Do Checklists</h2>
                 <p class="muted">Check off executed trades and optionally apply them as an interim snapshot.</p>
               </div>
-              <div class="row-inline">
-                <button type="button" id="plan-with-ai-btn" class="btn btn-ai btn-sm" title="Generate tax-aware trades with AI Advisor"><tb-icon name="robot"></tb-icon><span>Plan Trades</span></button>
-                <button type="button" id="new-empty-plan-btn" class="btn btn-sm">+ New Checklist</button>
-                <button type="button" id="print-rebalance-btn" class="btn btn-sm">Print Checklist</button>
-              </div>
             </div>
 
-            <div class="row-between" style="padding-top:0.25rem;">
-              <select id="saved-plan-select" style="width:auto; min-width:220px; max-width:100%;" aria-label="Select saved rebalance checklist"></select>
-              <div class="row-inline">
-                <button type="button" id="add-trade-btn" class="btn btn-sm" hidden>+ Add Trade</button>
-                <button type="button" id="apply-interim-btn" class="btn btn-primary btn-sm" hidden>Apply Completed as Interim Snapshot</button>
-                <button type="button" id="delete-plan-btn" class="btn btn-danger-ghost btn-sm" hidden>Delete Plan</button>
+            <div id="saved-plan-toolbar" class="saved-plan-toolbar tb-no-print" hidden>
+              <select id="saved-plan-select" class="saved-plan-select" aria-label="Select saved rebalance checklist" hidden></select>
+              <div class="saved-plan-actions">
+                <button type="button" id="add-trade-btn" class="btn btn-sm" hidden>
+                  <tb-icon name="plus" size="sm"></tb-icon>
+                  <span class="label-desktop">Add Trade</span>
+                  <span class="label-mobile">Add</span>
+                </button>
+                <button type="button" id="apply-interim-btn" class="btn btn-primary btn-sm" hidden>
+                  <span class="label-desktop">Apply Completed as Interim Snapshot</span>
+                  <span class="label-mobile">Apply Interim</span>
+                </button>
+                <button type="button" id="delete-plan-btn" class="btn btn-danger-ghost btn-sm" hidden>
+                  <span class="label-desktop">Delete Plan</span>
+                  <span class="label-mobile">Delete</span>
+                </button>
               </div>
             </div>
 
             <div id="active-plan-checklist"></div>
+
+            <div class="tb-card-actions checklists-card-actions tb-no-print" role="group" aria-label="Execution checklist actions">
+              <button type="button" id="plan-with-ai-btn" class="tb-card-act is-ai" title="Generate tax-aware trades with AI Advisor">
+                <tb-icon name="robot" size="md"></tb-icon>
+                <span>Plan Trades</span>
+              </button>
+              <button type="button" id="new-empty-plan-btn" class="tb-card-act">
+                <tb-icon name="plus" size="md"></tb-icon>
+                <span class="label-desktop">New Checklist</span>
+                <span class="label-mobile">New</span>
+              </button>
+              <button type="button" id="print-rebalance-btn" class="tb-card-act" hidden>
+                <span>Print</span>
+              </button>
+            </div>
           </div>
         </section>
 
         <!-- TAB 5: WHAT-IF -->
         <section id="panel-whatif" role="tabpanel" aria-labelledby="tab-whatif" class="panel-body" hidden>
-          <div class="card">
+          <div class="card whatif-lab-card">
             <div class="card-header">
               <div>
                 <h2>What-If / Flyer Sizing Lab</h2>
                 <p class="muted">
                   Size a position, check ETF/sector overlap, and test drawdown impact.
                 </p>
-              </div>
-              <div class="row-inline">
-                <button type="button" id="whatif-discuss-btn" class="btn btn-ai btn-sm" title="Discuss this scenario with AI Advisor"><tb-icon name="robot"></tb-icon><span>Discuss</span></button>
-                <button type="button" id="whatif-save-btn" class="btn btn-sm">Save Scenario</button>
-                <button type="button" id="whatif-promote-btn" class="btn btn-primary btn-sm">Add to Action To-Do List</button>
               </div>
             </div>
 
@@ -724,6 +745,23 @@
                 <label for="wif-notes">Scenario Notes (optional)</label>
                 <input id="wif-notes" type="text" maxlength="500" placeholder="Thesis, trigger, exit plan…" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
               </div>
+            </div>
+
+            <div class="tb-card-actions whatif-card-actions tb-no-print" role="group" aria-label="What-If scenario actions">
+              <button type="button" id="whatif-discuss-btn" class="tb-card-act is-ai" title="Discuss this scenario with AI Advisor">
+                <tb-icon name="robot" size="md"></tb-icon>
+                <span>Discuss</span>
+              </button>
+              <button type="button" id="whatif-save-btn" class="tb-card-act" title="Save this scenario for comparison">
+                <tb-icon name="bookmark" size="md"></tb-icon>
+                <span class="label-desktop">Save Scenario</span>
+                <span class="label-mobile">Save</span>
+              </button>
+              <button type="button" id="whatif-promote-btn" class="tb-card-act is-primary" title="Add this scenario to your Execution To-Do List">
+                <tb-icon name="plus" size="md"></tb-icon>
+                <span class="label-desktop">Add to To-Do</span>
+                <span class="label-mobile">To-Do</span>
+              </button>
             </div>
           </div>
 

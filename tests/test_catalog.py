@@ -59,7 +59,7 @@ _PLACEHOLDER_EMAIL_LOCALS = frozenset(
 
 def _sample_custom_app(
     *,
-    port: int = 8220,
+    port: int = 8230,
     subdomain: str = "notes",
     service_name: str = "notes-lab",
     runtime_dir: str = "notes-lab",
@@ -114,6 +114,7 @@ def test_catalog_loads_all_twelve_apps_and_paths_exist() -> None:
         "learn",
         "picks",
         "radar",
+        "memory",
     }
     assert set(raw["apps"].keys()) == bundled_keys
 
@@ -148,7 +149,11 @@ def test_catalog_loads_all_twelve_apps_and_paths_exist() -> None:
     assert "PUSH_WORKER_URL" in radar.optional_envs
     assert radar.provides_bridge is not None and radar.provides_bridge.name == "radar_context"
 
-    for push_key in ("health", "habits", "decisions", "radar"):
+    memory = cat.get("memory")
+    assert memory.ports == {"main": 8220}
+    assert memory.provides_bridge is not None and memory.provides_bridge.name == "memory_context"
+
+    for push_key in ("health", "habits", "decisions", "radar", "memory"):
         spec = cat.get(push_key)
         assert "PUSH_API_TOKEN" in spec.optional_secrets
         assert "VAPID_PUBLIC_KEY" in spec.optional_envs
@@ -163,7 +168,7 @@ def test_catalog_loads_all_twelve_apps_and_paths_exist() -> None:
     health = cat.get("health")
     assert health.provides_bridge is not None and health.provides_bridge.name == "health_context"
     focus = cat.get("habits")
-    assert [b.from_app for b in focus.consumes_bridges] == ["health"]
+    assert [b.from_app for b in focus.consumes_bridges] == ["health", "memory"]
     assert focus.consumes_bridges[0].url_env == "HEALTH_BRIDGE_URL"
     assert focus.consumes_bridges[0].token_env == "HEALTH_BRIDGE_TOKEN"
 
@@ -208,18 +213,18 @@ def test_catalog_report_lists_modules_and_bridges(tmp_path: Path) -> None:
     report = build_catalog_report(tmp_path, check_runtime=False)
     assert catalog_summary is build_catalog_report
     assert report["status"] == "ok"
-    assert len(report["apps"]) == 13
+    assert len(report["apps"]) == 14
     spending = next(a for a in report["apps"] if a["key"] == "spending")
-    assert spending["optional_bridges_from"] == ["portfolio"]
+    assert spending["optional_bridges_from"] == ["portfolio", "memory"]
     assert "optional_bridge_from" not in spending
     giving = next(a for a in report["apps"] if a["key"] == "giving")
-    assert giving["optional_bridges_from"] == ["portfolio"]
+    assert giving["optional_bridges_from"] == ["portfolio", "memory"]
     assert "optional_bridge_from" not in giving
     health = next(a for a in report["apps"] if a["key"] == "health")
     assert "PUSH_API_TOKEN" in health["optional_secrets"]
     assert "VAPID_PUBLIC_KEY" in health["optional_envs"]
     focus = next(a for a in report["apps"] if a["key"] == "habits")
-    assert focus["optional_bridges_from"] == ["health"]
+    assert focus["optional_bridges_from"] == ["health", "memory"]
 
 
 def test_catalog_local_overlay_merges_overrides_and_supports_legacy_singular_bridge(

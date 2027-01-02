@@ -1260,6 +1260,16 @@ _CORE_HELPER_ROUTES: dict[str, tuple[str, ...]] = {
         "/api/push/preferences",
         "/api/push/test",
     ),
+    "register_memory_routes": (
+        "/api/memory/status",
+        "/api/memory/decks",
+        "/api/memory/summary",
+        "/api/memory/refs",
+        "/api/memory/cards",
+        "/api/memory/cards/bulk",
+        "/api/memory/cards/{card_id}",
+        "/api/memory/draft",
+    ),
 }
 
 
@@ -1376,6 +1386,8 @@ def _extract_core_helper_routes_from_text(text: str) -> set[str]:
             routes.update(_CORE_HELPER_ROUTES["register_settings_routes"])
         elif helper == "register_push_routes":
             routes.update(_CORE_HELPER_ROUTES["register_push_routes"])
+        elif helper == "register_memory_routes":
+            routes.update(_CORE_HELPER_ROUTES["register_memory_routes"])
 
     return routes
 

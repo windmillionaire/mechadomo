@@ -2,6 +2,20 @@
 
 @layer toolbox.components {
   /* ===== App Shell & Group A Left AI Advisor Split-Pane ===== */
+  /* Keep top sibling banners (e.g. <tb-sample-banner>) from pushing .app-shell below 100dvh */
+  body:has(> .app-shell:not([hidden])) {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    height: 100dvh;
+    height: var(--tb-vv-height, 100dvh);
+    overflow: hidden;
+  }
+
+  body:has(> .app-shell:not([hidden])) > tb-sample-banner {
+    flex: 0 0 auto;
+  }
+
   .app-shell {
     height: 100vh;
     height: 100dvh;
@@ -10,6 +24,12 @@
     flex-direction: column;
     overflow: hidden;
     background: var(--bg);
+  }
+
+  body:has(> .app-shell:not([hidden])) > .app-shell {
+    flex: 1 1 0;
+    height: auto;
+    min-block-size: 0;
   }
 
   .workspace-layout {
@@ -566,6 +586,63 @@
     margin: 0;
     font-size: 0.82rem;
     color: var(--muted);
+  }
+
+  .tb-memory-proposal-preview {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    padding: 0.5rem 0.65rem;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    font-size: 0.82rem;
+  }
+
+  .tb-memory-proposal-item {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+  }
+
+  .tb-memory-proposal-item + .tb-memory-proposal-item {
+    padding-top: 0.4rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .tb-memory-proposal-front {
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .tb-memory-proposal-back {
+    color: var(--muted);
+  }
+
+  .tb-memory-proposal-hint {
+    font-size: 0.76rem;
+    color: var(--muted);
+  }
+
+  .tb-memory-deck-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .tb-memory-deck-label {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+
+  .tb-memory-deck-select {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    min-block-size: max(30px, var(--target-size));
+    padding: 0.25rem 0.5rem;
+    font-size: 0.84rem;
   }
 
   .tb-proposal-actions {

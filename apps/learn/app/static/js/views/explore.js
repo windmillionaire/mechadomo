@@ -1,6 +1,14 @@
 /* Learn — Explore Home, Topic Suggestions, Shared Inbox & Active Lesson Reader */
 
-import { disableAutofill, focusIfFinePointer, printSection, scrollIntoViewSafe, showToast } from "toolbox-ui";
+import {
+  createCardActions,
+  disableAutofill,
+  focusIfFinePointer,
+  openRememberDialog,
+  printSection,
+  scrollIntoViewSafe,
+  showToast,
+} from "toolbox-ui";
 import { apiJson } from "../api.js";
 import {
   els,
@@ -13,14 +21,18 @@ import {
   safeExternalUrl,
   setTileLabel,
 } from "../dom.js";
-import { openCardEditDialog } from "../modals/card_edit.js";
 import { openArtifactDialog, openIllustrationDialog, openLightbox } from "../modals/media_artifact.js";
 import { openDomainsDialog, openShareDialog } from "../modals/share_domains.js";
-import { scheduleScrollJumpSync, switchTab, syncTopbarShareVisibility, updateHash } from "../nav.js";
+import {
+  scheduleScrollJumpSync,
+  switchTab,
+  syncTopbarShareVisibility,
+  updateDueBadges,
+  updateHash,
+} from "../nav.js";
 import { appHooks, state } from "../state.js";
 import {
   generateLessonCardsPanel,
-  openInlineCardDraft,
   renderQuizPanel,
   startLessonQuiz,
 } from "./lesson_panels.js";
@@ -114,9 +126,9 @@ export function renderHomeQuickBanners() {
     els.continueBanner.hidden = true;
   }
 
-  if (state.dueCount > 0 && showHome) {
+  if (state.memoryEnabled && state.dueCount > 0 && showHome) {
     els.dueBanner.hidden = false;
-    els.dueBannerText.textContent = `${state.dueCount} flashcard${state.dueCount === 1 ? "" : "s"} due for review`;
+    els.dueBannerText.textContent = `${state.dueCount} flashcard${state.dueCount === 1 ? "" : "s"} due in Memory`;
   } else {
     els.dueBanner.hidden = true;
   }
@@ -224,15 +236,20 @@ function buildCueCardElement(card, { sectionHeading = "" } = {}) {
   revealSpan.textContent = "Reveal";
   revealBtn.append(revealSpan);
 
-  const editBtn = document.createElement("button");
-  editBtn.type = "button";
-  editBtn.className = "btn btn-ghost btn-sm";
-  const editSpan = document.createElement("span");
-  editSpan.textContent = "Edit";
-  editBtn.append(editSpan);
-  editBtn.addEventListener("click", () => openCardEditDialog(card));
-
-  headActions.append(revealBtn, editBtn);
+  const memOrigin = state.memoryOrigin || card.memory_origin || "";
+  if (memOrigin && card.id) {
+    const openMemLink = document.createElement("a");
+    openMemLink.className = "btn btn-ghost btn-sm";
+    openMemLink.href = `${memOrigin}/#tab=decks&card=${encodeURIComponent(card.id)}`;
+    openMemLink.target = "_blank";
+    openMemLink.rel = "noopener noreferrer";
+    const openSpan = document.createElement("span");
+    openSpan.textContent = "Open in Memory";
+    openMemLink.append(openSpan, makeUiIcon("external"));
+    headActions.append(revealBtn, openMemLink);
+  } else {
+    headActions.append(revealBtn);
+  }
   head.append(qWrap, headActions);
 
   const ansEl = document.createElement("div");
@@ -703,6 +720,7 @@ export function renderActiveLesson() {
   renderMarkdown(els.lessonHook, lsn.hook || "");
 
   syncTopbarShareVisibility();
+  els.genCardsBtn.hidden = !state.memoryEnabled;
   renderFinishButton(lsn.status === "completed");
   appHooks.syncAdvisorContext();
 
@@ -894,6 +912,9 @@ function renderLessonSections(lsn) {
     card.className = `lesson-section-card${sec.is_deep_addition ? " is-deep" : ""}`;
     card.dataset.sectionId = sec.id;
 
+    const body = document.createElement("div");
+    body.className = "lesson-section-body";
+
     const headRow = document.createElement("div");
     headRow.className = "section-heading-row";
     const h2 = document.createElement("h2");
@@ -905,7 +926,7 @@ function renderLessonSections(lsn) {
       tag.textContent = "In Depth";
       headRow.append(tag);
     }
-    card.append(headRow);
+    body.append(headRow);
 
     const contentGrid = document.createElement("div");
     contentGrid.className = "section-content-grid";
@@ -921,7 +942,7 @@ function renderLessonSections(lsn) {
     mediaHost.hidden = true;
 
     contentGrid.append(prose, mediaHost);
-    card.append(contentGrid);
+    body.append(contentGrid);
 
     if (sec.svg_markup) {
       const svgBox = document.createElement("div");
@@ -935,7 +956,7 @@ function renderLessonSections(lsn) {
           cap.textContent = sec.svg_caption;
           svgBox.append(cap);
         }
-        card.append(svgBox);
+        body.append(svgBox);
       }
     }
 
@@ -947,63 +968,25 @@ function renderLessonSections(lsn) {
     for (const exp of expansions) {
       expStack.append(buildExpansionNode(exp));
     }
-    card.append(expStack);
+    body.append(expStack);
 
     // Per-Section Cornell Cue Strip (bundle.cards anchored to sec.id)
     const cueHost = document.createElement("div");
     cueHost.className = "section-cue-host";
     cueHost.dataset.sectionId = sec.id;
     renderSectionCueStrip(cueHost, lsn, sec);
-    card.append(cueHost);
+    body.append(cueHost);
 
     // Unified Related Topics Table (merges section + expansion related topics)
     const relatedHost = document.createElement("div");
     relatedHost.className = "section-related-host";
     renderSectionRelatedTable(relatedHost, lsn, sec);
-    card.append(relatedHost);
+    body.append(relatedHost);
 
-    // Quiet Section Study Margin Bar (Expand with focus, Remember inline draft, Share section)
-    const studyBar = document.createElement("div");
-    studyBar.className = "section-study-bar no-print";
-
-    const barLeft = document.createElement("div");
-    barLeft.className = "section-study-bar-left";
-
-    const expandToggleBtn = document.createElement("button");
-    expandToggleBtn.type = "button";
-    expandToggleBtn.className = "btn btn-secondary btn-sm";
-    expandToggleBtn.setAttribute("aria-expanded", "false");
-    const expandLbl = document.createElement("span");
-    expandLbl.textContent = "Expand";
-    expandToggleBtn.append(makeUiIcon("plus"), expandLbl);
-
-    const rememberBtn = document.createElement("button");
-    rememberBtn.type = "button";
-    rememberBtn.className = "btn btn-ai btn-sm";
-    rememberBtn.setAttribute("aria-expanded", "false");
-    const rememberLbl = document.createElement("span");
-    rememberLbl.textContent = "Remember";
-    rememberBtn.append(makeUiIcon("bookmark"), rememberLbl);
-
-    barLeft.append(expandToggleBtn, rememberBtn);
-
-    const shareSecBtn = document.createElement("button");
-    shareSecBtn.type = "button";
-    shareSecBtn.className = "btn-icon section-share-btn";
-    shareSecBtn.setAttribute("aria-label", `Share section: ${sec.heading}`);
-    shareSecBtn.title = "Share link anchored to this section";
-    shareSecBtn.append(makeUiIcon("share"));
-    shareSecBtn.addEventListener("click", () => {
-      openShareDialog({ lesson: lsn, section: sec });
-    });
-
-    studyBar.append(barLeft, shareSecBtn);
-    card.append(studyBar);
-
-    // Focused Expand Drawer (inline question + 1-tap General zoom-in when unexpanded)
-    const focusBox = document.createElement("div");
-    focusBox.className = "focus-expand-box no-print";
-    focusBox.hidden = true;
+    // Focused Expand Drawer (optional question; submitting blank triggers general zoom-in)
+    const focusDrawer = document.createElement("div");
+    focusDrawer.className = "tb-card-drawer focus-expand-drawer no-print";
+    focusDrawer.hidden = true;
 
     const focusForm = document.createElement("form");
     focusForm.className = "focus-expand-form";
@@ -1019,7 +1002,7 @@ function renderLessonSections(lsn) {
     focusInput.id = focusInputId;
     focusInput.type = "text";
     focusInput.maxLength = 240;
-    focusInput.placeholder = "Ask about this section...";
+    focusInput.placeholder = "Ask a question (or leave blank)...";
 
     const focusSubmit = document.createElement("button");
     focusSubmit.type = "submit";
@@ -1030,39 +1013,150 @@ function renderLessonSections(lsn) {
 
     focusForm.append(focusLabel, focusInput, focusSubmit);
 
-    const focusMetaRow = document.createElement("div");
-    focusMetaRow.className = "focus-expand-chips";
-    const generalChip = document.createElement("button");
-    generalChip.type = "button";
-    generalChip.className = "tb-chip";
-    const generalSpan = document.createElement("span");
-    generalSpan.textContent = "General zoom-in";
-    generalChip.append(generalSpan);
-    const limitNote = document.createElement("span");
-    limitNote.className = "muted tiny num";
-    focusMetaRow.append(generalChip, limitNote);
+    const limitNote = document.createElement("p");
+    limitNote.className = "focus-expand-meta muted tiny num";
+    limitNote.hidden = true;
 
-    focusBox.append(focusForm, focusMetaRow);
-    card.append(focusBox);
+    focusDrawer.append(focusForm, limitNote);
+
+    // Canonical Flush Section Action Footer (<= 3 actions directly in .tb-card-actions, zero overflow)
+    /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+    const sectionActions = [
+      {
+        label: "Expand",
+        icon: "plus",
+        className: "section-expand-btn",
+        title: "Expand this section or ask a specific question",
+        onClick: (_ev, btn) => {
+          const opening = Boolean(focusDrawer.hidden);
+          focusDrawer.hidden = !opening;
+          btn.setAttribute("aria-expanded", String(opening));
+          btn.classList.toggle("is-active", opening);
+          if (opening) {
+            focusIfFinePointer(focusInput);
+          }
+          scheduleScrollJumpSync();
+        },
+      },
+    ];
+
+    if (state.memoryEnabled) {
+      sectionActions.push({
+        label: "Remember",
+        icon: "memory",
+        variant: "ai",
+        onClick: () => {
+          const anchoredMedia = (lsn.media || []).find((m) => m.section_id === sec.id);
+          const sourceUrl = `${window.location.origin}/#lesson=${encodeURIComponent(lsn.id)}&section=${encodeURIComponent(sec.id)}`;
+          void openRememberDialog({
+            defaultDeck: lsn.domain_name || "General",
+            sourceHeading: sec.heading,
+            sourceText: sec.body_md,
+            sourceId: lsn.id,
+            sourceRef: { section_id: sec.id },
+            sourceLabel: `${lsn.title} — ${sec.heading}`,
+            sourceUrl,
+            sourceMediaId: anchoredMedia?.id || "",
+            svgMarkup: sec.svg_markup || "",
+            autoDraft: true,
+            apiFetch: apiJson,
+            draftFn: async ({ sourceText, sourceHeading }) => {
+              const res = await apiJson("/api/cards/draft", {
+                method: "POST",
+                body: {
+                  lesson_id: lsn.id,
+                  section_id: sec.id,
+                  source_heading: sourceHeading,
+                  source_text: sourceText,
+                },
+              });
+              return res?.draft || null;
+            },
+            onSaved: (createdCard) => {
+              if (createdCard) {
+                const normalized = {
+                  ...createdCard,
+                  lesson_id: lsn.id,
+                  section_id: sec.id,
+                  memory_origin: state.memoryOrigin,
+                };
+                lsn.cards = lsn.cards || [];
+                if (!lsn.cards.some((c) => c.id === normalized.id)) {
+                  lsn.cards.push(normalized);
+                }
+              }
+              state.dueCount += 1;
+              state.totalCards += 1;
+              updateDueBadges();
+              renderSectionCueStrip(cueHost, lsn, sec, { autoOpen: true });
+              updateLessonCuesBadge(lsn);
+            },
+            onUndone: (cardId) => {
+              if (Array.isArray(lsn.cards)) {
+                lsn.cards = lsn.cards.filter((c) => c.id !== cardId);
+              }
+              state.dueCount = Math.max(0, state.dueCount - 1);
+              state.totalCards = Math.max(0, state.totalCards - 1);
+              updateDueBadges();
+              renderSectionCueStrip(cueHost, lsn, sec);
+              updateLessonCuesBadge(lsn);
+            },
+          });
+        },
+      });
+    }
+
+    sectionActions.push({
+      label: "Share",
+      icon: "share",
+      ariaLabel: `Share section: ${sec.heading}`,
+      title: "Share link anchored to this section",
+      onClick: () => {
+        openShareDialog({ lesson: lsn, section: sec });
+      },
+    });
+
+    const studyBar = createCardActions({
+      primary: sectionActions,
+      ariaLabel: `Actions for ${sec.heading}`,
+      className: "section-actions-footer no-print",
+    });
+
+    const expandToggleBtn = /** @type {HTMLButtonElement | null} */ (
+      studyBar.querySelector(".section-expand-btn")
+    );
+    if (expandToggleBtn) {
+      expandToggleBtn.setAttribute("aria-expanded", "false");
+    }
+
+    card.append(body, studyBar, focusDrawer);
 
     const syncExpandControls = () => {
       const exps = sec.expansions || [];
       const focusedCount = exps.filter((e) => String(e.prompt_focus || "").trim()).length;
       const atLimit = focusedCount >= 3;
-      generalChip.hidden = exps.length > 0;
+      focusInput.placeholder =
+        exps.length > 0 ? "Ask a follow-up question..." : "Ask a question (or leave blank)...";
       if (atLimit) {
-        expandToggleBtn.disabled = true;
-        expandToggleBtn.title = "Limit of 3 focused questions reached for this section";
-        focusBox.hidden = true;
-        expandToggleBtn.setAttribute("aria-expanded", "false");
+        if (expandToggleBtn) {
+          expandToggleBtn.disabled = true;
+          expandToggleBtn.setAttribute("aria-disabled", "true");
+          expandToggleBtn.title = "Limit of 3 focused questions reached for this section";
+          expandToggleBtn.setAttribute("aria-expanded", "false");
+          expandToggleBtn.classList.remove("is-active");
+        }
+        focusDrawer.hidden = true;
         limitNote.textContent = "3 of 3 questions used";
       } else {
-        expandToggleBtn.disabled = false;
-        expandToggleBtn.title = "Expand this section or ask a specific question";
+        if (expandToggleBtn) {
+          expandToggleBtn.disabled = false;
+          expandToggleBtn.removeAttribute("aria-disabled");
+          expandToggleBtn.title = "Expand this section or ask a specific question";
+        }
         const left = 3 - focusedCount;
         limitNote.textContent = focusedCount > 0 ? `${left} of 3 questions left` : "";
       }
-      focusMetaRow.hidden = generalChip.hidden && !limitNote.textContent;
+      limitNote.hidden = !limitNote.textContent;
     };
     syncExpandControls();
 
@@ -1074,7 +1168,6 @@ function renderLessonSections(lsn) {
         return;
       }
       focusSubmit.disabled = true;
-      generalChip.disabled = true;
       focusSubmitLbl.textContent = "Expanding...";
       try {
         const res = await apiJson(
@@ -1091,8 +1184,11 @@ function renderLessonSections(lsn) {
         }
         expStack.hidden = false;
         focusInput.value = "";
-        focusBox.hidden = true;
-        expandToggleBtn.setAttribute("aria-expanded", "false");
+        focusDrawer.hidden = true;
+        if (expandToggleBtn) {
+          expandToggleBtn.setAttribute("aria-expanded", "false");
+          expandToggleBtn.classList.remove("is-active");
+        }
         renderSectionRelatedTable(relatedHost, lsn, sec);
         syncExpandControls();
         scheduleScrollJumpSync();
@@ -1100,60 +1196,13 @@ function renderLessonSections(lsn) {
         showToast(err.message, { tone: "danger" });
       } finally {
         focusSubmit.disabled = false;
-        generalChip.disabled = false;
         focusSubmitLbl.textContent = "Expand";
       }
     };
 
-    expandToggleBtn.addEventListener("click", () => {
-      const opening = focusBox.hidden;
-      focusBox.hidden = !opening;
-      expandToggleBtn.setAttribute("aria-expanded", String(opening));
-      if (opening) {
-        focusIfFinePointer(focusInput);
-      }
-      scheduleScrollJumpSync();
-    });
-
     focusForm.addEventListener("submit", (ev) => {
       ev.preventDefault();
       submitSectionExpand(focusInput.value);
-    });
-
-    generalChip.addEventListener("click", () => {
-      submitSectionExpand("");
-    });
-
-    // Inline Flashcard Draft Host (wired to dormant POST /api/cards/draft)
-    const draftHost = document.createElement("div");
-    draftHost.className = "section-draft-host no-print";
-    draftHost.hidden = true;
-    card.append(draftHost);
-
-    rememberBtn.addEventListener("click", () => {
-      openInlineCardDraft(draftHost, {
-        lessonId: lsn.id,
-        sectionId: sec.id,
-        domainKey: lsn.domain_key,
-        domainName: lsn.domain_name,
-        lessonTitle: lsn.title,
-        sourceHeading: sec.heading,
-        sourceText: sec.body_md,
-        svgMarkup: sec.svg_markup || "",
-        onToggle: (isOpen) => {
-          rememberBtn.setAttribute("aria-expanded", String(Boolean(isOpen)));
-        },
-        onSaved: (createdCard) => {
-          if (createdCard) {
-            lsn.cards = lsn.cards || [];
-            if (!lsn.cards.some((c) => c.id === createdCard.id)) {
-              lsn.cards.push(createdCard);
-            }
-          }
-          renderSectionCueStrip(cueHost, lsn, sec, { autoOpen: true });
-          updateLessonCuesBadge(lsn);
-        },
-      });
     });
 
     els.lessonSections.append(card);
@@ -1271,7 +1320,11 @@ export function wireExploreEvents() {
   els.continueBanner.addEventListener("click", () => {
     if (state.continueLesson?.id) openLesson(state.continueLesson.id);
   });
-  els.dueBanner.addEventListener("click", () => switchTab("review"));
+  els.dueBanner.addEventListener("click", () => {
+    if (state.memoryOrigin) {
+      window.open(`${state.memoryOrigin}/#tab=review&source=learn`, "_blank", "noopener,noreferrer");
+    }
+  });
 
   els.customTopicForm.addEventListener("submit", (ev) => {
     ev.preventDefault();
@@ -1322,7 +1375,7 @@ export function wireExploreEvents() {
     if (!lsn) return;
     const ok = await openConfirmDialog({
       title: "Delete lesson?",
-      message: `Remove “${lsn.title}” and its cached media? Flashcards you saved will remain in your Review deck.`,
+      message: `Remove “${lsn.title}” and its cached media? Flashcards you saved will remain in Memory.`,
       confirmLabel: "Delete",
     });
     if (!ok) return;

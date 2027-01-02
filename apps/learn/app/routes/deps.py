@@ -24,6 +24,7 @@ from app.wikimedia import fetch_and_cache_wikimedia_media
 from toolbox_core.app_routes import check_usage_budget
 from toolbox_core.auth import is_dev_bypass_allowed
 from toolbox_core.gemini_extract import DEFAULT_MAX_MEDIA_BYTES
+from toolbox_core.memory import MemoryBridgeClient
 from toolbox_core.preferences import SuitePrefsDB
 from toolbox_core.proposals import ProposalRegistry
 from toolbox_core.uploads import parse_multipart_or_json
@@ -53,6 +54,45 @@ def get_proposal_registry(request: Request) -> ProposalRegistry:
 
 def get_suite_prefs_db(request: Request) -> SuitePrefsDB:
     return request.app.state.suite_prefs_db
+
+
+def get_memory_client(request: Request) -> MemoryBridgeClient:
+    return request.app.state.memory_bridge_client
+
+
+def overlay_lesson_memory_cards(
+    mem_client: MemoryBridgeClient,
+    user: dict[str, Any],
+    bundle: dict[str, Any],
+) -> dict[str, Any]:
+    """Overlay Memory-backed flashcards onto a lesson bundle for inline saved-cue rendering."""
+    if not mem_client.is_configured:
+        bundle["cards"] = []
+        return bundle
+    origin = mem_client.resolve_public_origin()
+    raw_cards = mem_client.list_source_cards(
+        str(user["email"]),
+        source_app="learn",
+        source_id=str(bundle.get("id") or ""),
+    )
+    normalized: list[dict[str, Any]] = []
+    for c in raw_cards:
+        raw_ref = c.get("source_ref")
+        sref = raw_ref if isinstance(raw_ref, dict) else {}
+        media_url = str(c.get("front_media_url") or "")
+        if media_url.startswith("/") and origin:
+            media_url = f"{origin}{media_url}"
+        normalized.append(
+            {
+                **c,
+                "lesson_id": str(c.get("source_id") or bundle.get("id") or ""),
+                "section_id": str(sref.get("section_id") or ""),
+                "media_url": media_url,
+                "memory_origin": origin,
+            }
+        )
+    bundle["cards"] = normalized
+    return bundle
 
 
 def require_user(request: Request, response: Response) -> dict[str, Any]:
@@ -400,12 +440,14 @@ def make_proposal_ctx(
     signer: LearnTokenSigner,
     user: dict[str, Any],
     lesson_id: str | None = None,
+    memory_client: MemoryBridgeClient | None = None,
 ) -> LearnProposalContext:
     return LearnProposalContext(
         user=user,
         db=db,
         cfg=cfg,
         lesson_id=lesson_id,
+        memory_client=memory_client,
         generate_media_sync=lambda u, lid, **kw: generate_lesson_media_sync(cfg, db, u, lid, **kw),
         create_lesson_sync=lambda u, **kw: create_lesson_sync(cfg, db, signer, u, **kw),
         unlink_media_file=lambda uid, lid, fname: unlink_media_file(cfg, uid, lid, fname),

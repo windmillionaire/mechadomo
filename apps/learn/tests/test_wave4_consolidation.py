@@ -203,86 +203,27 @@ assert.equal(getContextLesson()?.id, "lsn_2");
         assert res.returncode == 0, f"JS getContextLesson test failed:\n{res.stderr}\n{res.stdout}"
 
 
-def test_learn2_review_domain_filter_preserves_global_counts_and_filters_reviewed_today(tmp_path: Path) -> None:
-    """LEARN-2: /api/review/queue returns global_due_count + domain-filtered reviewed_today; Deck(N) matches domain."""
+def test_learn2_review_tab_retired_and_memory_deep_links_wired(tmp_path: Path) -> None:
+    """Learn retires local Review tab and routes due cards & deep-links through Memory."""
     client, _ = authed_client(tmp_path)
+    assert client.get("/api/review/queue").status_code == 404
+    assert client.get("/api/cards").status_code == 404
 
-    p1 = client.post(
-        "/api/cards",
-        json={"front": "Physics Q1", "back": "Physics A1", "domain_key": "physics", "domain_name": "Physics"},
-    ).json()["card"]
-    client.post(
-        "/api/cards",
-        json={"front": "Physics Q2", "back": "Physics A2", "domain_key": "physics", "domain_name": "Physics"},
-    )
-    client.post(
-        "/api/cards",
-        json={"front": "Art Q1", "back": "Art A1", "domain_key": "art", "domain_name": "Art"},
-    )
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    sw_extra = (STATIC_DIR / "sw-extra.js").read_text(encoding="utf-8")
+    nav_js = (STATIC_DIR / "js" / "nav.js").read_text(encoding="utf-8")
+    explore_js = (STATIC_DIR / "js" / "views" / "explore.js").read_text(encoding="utf-8")
 
-    # Review 1 physics card today -> physics has 1 due & 1 reviewed_today; art has 1 due & 0 reviewed_today
-    assert client.post("/api/review/grade", json={"card_id": p1["id"], "grade": 3}).status_code == 200
-
-    all_q = client.get("/api/review/queue").json()
-    assert all_q["due_count"] == 2
-    assert all_q["global_due_count"] == 2
-    assert all_q["total_cards"] == 3
-    assert all_q["global_total_cards"] == 3
-    assert all_q["reviewed_today"] == 1
-
-    art_q = client.get("/api/review/queue?domain_key=art").json()
-    assert art_q["due_count"] == 1
-    assert art_q["total_cards"] == 1
-    assert art_q["global_due_count"] == 2
-    assert art_q["global_total_cards"] == 3
-    assert art_q["reviewed_today"] == 0
-
-    phys_q = client.get("/api/review/queue?domain_key=physics").json()
-    assert phys_q["due_count"] == 1
-    assert phys_q["total_cards"] == 2
-    assert phys_q["global_due_count"] == 2
-    assert phys_q["global_total_cards"] == 3
-    assert phys_q["reviewed_today"] == 1
-
-    empty_dom_q = client.get("/api/review/queue?domain_key=history").json()
-    assert empty_dom_q["due_count"] == 0
-    assert empty_dom_q["total_cards"] == 0
-    assert empty_dom_q["global_due_count"] == 2
-    assert empty_dom_q["global_total_cards"] == 3
-    assert empty_dom_q["reviewed_today"] == 0
-
-    # Verify JS Deck(N) calculation uses domain-filtered card set
-    if shutil.which("node"):
-        repo_root = APP_DIR.parents[1]
-        review_uri = (STATIC_DIR / "js" / "views" / "review.js").as_uri()
-        ui_entry_uri = (
-            repo_root / "packages" / "toolbox-core" / "toolbox_core" / "ui" / "static" / "ui.js"
-        ).as_uri()
-        loader_src = (
-            "export async function resolve(specifier, context, nextResolve) {"
-            f'  if (specifier === "toolbox-ui") return {{ shortCircuit: true, url: {json.dumps(ui_entry_uri)} }};'
-            "  return nextResolve(specifier, context);"
-            "}"
-        )
-        loader_url = "data:text/javascript," + loader_src.replace("%", "%25").replace("#", "%23")
-        script = f"""
-import assert from "node:assert/strict";
-import {{ register }} from "node:module";
-register({json.dumps(loader_url)});
-globalThis.document = {{ getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {{}}, removeEventListener: () => {{}} }};
-globalThis.window = {{ location: {{ hash: "", pathname: "/", origin: "http://127.0.0.1:8190" }}, history: {{ pushState() {{}}, replaceState() {{}} }}, matchMedia: () => ({{ matches: false, addEventListener() {{}}, removeEventListener() {{}} }}), addEventListener: () => {{}}, removeEventListener: () => {{}} }};
-const {{ getDomainFilteredCards }} = await import({json.dumps(review_uri)});
-const allCards = [
-  {{ id: "1", domain_key: "physics", suspended: false }},
-  {{ id: "2", domain_key: "physics", suspended: true }},
-  {{ id: "3", domain_key: "art", suspended: false }},
-];
-assert.equal(getDomainFilteredCards(allCards, "").length, 3);
-assert.equal(getDomainFilteredCards(allCards, "physics").length, 2);
-assert.equal(getDomainFilteredCards(allCards, "art").length, 1);
-"""
-        res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
-        assert res.returncode == 0, f"JS review filter test failed:\n{res.stderr}\n{res.stdout}"
+    assert 'data-tab="review"' not in html
+    assert 'id="panel-review"' not in html
+    assert 'id="card-edit-dialog"' not in html
+    assert not (STATIC_DIR / "js" / "views" / "review.js").exists()
+    assert not (STATIC_DIR / "js" / "modals" / "card_edit.js").exists()
+    assert not (STATIC_DIR / "js" / "offline.js").exists()
+    assert "/api/review/queue" not in sw_extra
+    assert "/api/cards" not in sw_extra
+    assert 'params.get("section")' in nav_js
+    assert "#tab=review&source=learn" in explore_js
 
 
 def test_learn3_and_learn4_pruned_routes_schemas_helpers_and_youtube_search_label(tmp_path: Path) -> None:
@@ -372,8 +313,8 @@ assert.deepEqual(
         assert res.returncode == 0, f"JS recommendations meta test failed:\n{res.stderr}\n{res.stdout}"
 
 
-def test_learn5_and_learn6_direct_atlas_open_saved_cues_and_clear_visual(tmp_path: Path) -> None:
-    """LEARN-5 & LEARN-6: Atlas rows expose visuals directly, #atlas-topic-detail removed, and card clear_visual works."""
+def test_learn5_and_learn6_direct_atlas_open_saved_cues_and_memory_overlay(tmp_path: Path) -> None:
+    """LEARN-5 & LEARN-6: Atlas rows expose visuals directly, #atlas-topic-detail removed, and Memory cues overlay cleanly."""
     client, settings = authed_client(tmp_path)
     user_id = client.get("/api/bootstrap").json()["user"]["id"]
     lsn = client.post("/api/lessons", json={"topic": "Kepler Orbits", "domain_key": "science"}).json()["lesson"]
@@ -384,55 +325,29 @@ def test_learn5_and_learn6_direct_atlas_open_saved_cues_and_clear_visual(tmp_pat
     (art_dir / "index.html").write_text("<html><body><h1>Kepler</h1></body></html>", encoding="utf-8")
     (art_dir / "meta.json").write_text(json.dumps({"title": "Kepler Sim", "summary": "Areas law"}), encoding="utf-8")
 
+    # Save a Memory card linked to this lesson & verify overlay on both Atlas and Lesson bundle
+    card = client.post(
+        "/api/memory/cards",
+        json={
+            "deck": "Science",
+            "front": "What does Kepler's second law state?",
+            "back": "Equal areas in equal times.",
+            "source_id": lsn["id"],
+            "source_ref": {"section_id": lsn["sections"][0]["id"]},
+        },
+    ).json()["card"]
+
     atlas = client.get("/api/atlas").json()
     row = next(item for item in atlas["lessons"] if item["id"] == lsn["id"])
     assert row["artifact_count"] == 1
     assert row["artifacts"][0]["slug"] == "kepler-sim"
     assert row["artifact_token"]
     assert row["artifact_origin"] == settings.artifact_origin
+    assert row["card_count"] == 1
 
-    # LEARN-6: PATCH /api/cards/{id} with clear_visual=True clears both media_id and svg_markup
-    media_dir = settings.lesson_dir(user_id, lsn["id"]) / "media"
-    (media_dir / "diag.png").write_bytes(b"\x89PNG\r\n\x1a\nfake")
-    db = Database(settings.db_path)
-    med = db.add_lesson_media(
-        user_id,
-        lsn["id"],
-        source="gemini_image",
-        title="Orbit Diagram",
-        filename="diag.png",
-        mime_type="image/png",
-    )
-    card = client.post(
-        "/api/cards",
-        json={
-            "front": "What does Kepler's second law state?",
-            "back": "Equal areas in equal times.",
-            "lesson_id": lsn["id"],
-            "media_id": med["id"],
-            "svg_markup": '<svg viewBox="0 0 100 50"><circle cx="50" cy="25" r="20"/></svg>',
-        },
-    ).json()["card"]
-    assert card["media_id"] == med["id"]
-    assert card["media_url"]
-    assert "<circle" in card["svg_markup"]
-
-    # Normal text edit preserves attached visual
-    edited_keep = client.patch(
-        f"/api/cards/{card['id']}",
-        json={"front": "State Kepler's 2nd law."},
-    ).json()["card"]
-    assert edited_keep["media_id"] == med["id"]
-    assert "<circle" in edited_keep["svg_markup"]
-
-    # clear_visual=True removes both media_id and svg_markup cleanly
-    edited_clear = client.patch(
-        f"/api/cards/{card['id']}",
-        json={"front": "State Kepler's 2nd law.", "clear_visual": True},
-    ).json()["card"]
-    assert edited_clear["media_id"] == ""
-    assert edited_clear["media_url"] == ""
-    assert edited_clear["svg_markup"] == ""
+    bundle = client.get(f"/api/lessons/{lsn['id']}").json()["lesson"]
+    assert [c["id"] for c in bundle["cards"]] == [card["id"]]
+    assert bundle["cards"][0]["section_id"] == lsn["sections"][0]["id"]
 
     # Static UI invariants for LEARN-5 & LEARN-6
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
@@ -449,10 +364,426 @@ def test_learn5_and_learn6_direct_atlas_open_saved_cues_and_clear_visual(tmp_pat
     assert "Back to Atlas" in js
     assert "atlas-visual-pill" in js and "atlas-visual-pill" in css
 
-    # LEARN-6: interactive #lesson-cues-badge button, lesson-level Saved Cues disclosure, no blind media[0] attach, remove visual UI
+    # LEARN-6: interactive #lesson-cues-badge button, lesson-level Saved Cues disclosure, no blind media[0] attach
     assert '<button\n                    type="button"\n                    id="lesson-cues-badge"' in html
     assert 'id="lesson-saved-cues-panel"' in html
-    assert 'id="card-remove-visual-btn"' in html
+    assert "Open in Memory" in js
     assert "firstMediaId" not in lesson_panels_js
     assert "saved === 0" not in lesson_panels_js
-    assert "clear_visual" in js
+
+
+def test_wave4_card_actions_shared_overflow_and_surface_polish() -> None:
+    """Wave 4: Canonical .tb-card-actions, .tb-card-drawer, createOverflowButton & openActionMenu in Learn."""
+    import re
+
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    css = (STATIC_DIR / "styles.css").read_text(encoding="utf-8")
+    atlas_js = (STATIC_DIR / "js" / "views" / "atlas.js").read_text(encoding="utf-8")
+    explore_js = (STATIC_DIR / "js" / "views" / "explore.js").read_text(encoding="utf-8")
+    media_art_js = (STATIC_DIR / "js" / "modals" / "media_artifact.js").read_text(encoding="utf-8")
+
+    # 1. Hand-rolled #artifact-more-popover removed in favor of shared openActionMenu / closeActionMenu
+    assert "artifact-more-popover" not in html
+    assert "artifact-more-popover" not in css
+    assert "artifact-menu-share-btn" not in html
+    assert "openActionMenu(" in media_art_js
+    assert "closeActionMenu(" in media_art_js
+
+    # 2. Trail cards, Lesson sections, Shelf cards & Atlas topic rows use createCardActions; Trail nodes use createOverflowButton
+    assert "createCardActions(" in atlas_js
+    assert "createOverflowButton(" in atlas_js
+    assert "createCardActions(" in explore_js
+    assert "tb-card-drawer trail-recs-panel" in atlas_js
+    assert "tb-card-drawer shelf-note-drawer" in atlas_js
+    assert "tb-card-drawer focus-expand-drawer" in explore_js
+    assert "trail-footer" not in atlas_js and ".trail-footer" not in css
+    assert "section-study-bar" not in explore_js and ".section-study-bar" not in css
+    assert "focus-expand-box" not in explore_js and ".focus-expand-box" not in css
+    assert "shelf-row-actions" not in atlas_js and ".shelf-row-actions" not in css
+    assert "shelf-check-btn" not in atlas_js and ".shelf-check-btn" not in css
+    assert "General zoom-in" not in explore_js
+    assert ".focus-expand-chips" not in css
+
+    # 3. Single-source --tb-card-pad-* / --tb-card-radius, squircle & gap: 0 on card containers; no 3px card fingernail
+    for selector in (r"\.lesson-section-card", r"\.trail-card", r"\.shelf-row"):
+        pattern = (
+            selector
+            + r"\s*\{[^}]*--tb-card-pad-t:[^}]*--tb-card-pad-x:[^}]*--tb-card-pad-b:"
+            + r"[^}]*--tb-card-radius:[^}]*corner-shape:\s*squircle;[^}]*gap:\s*0;"
+        )
+        assert re.search(pattern, css, re.DOTALL), f"Missing canonical single-source tokens on {selector}"
+
+    deep_block = re.search(r"\.lesson-section-card\.is-deep\s*\{[^}]*\}", css)
+    assert deep_block is not None
+    assert "border-left: 3px" not in deep_block.group(0)
+    assert "border-inline-start: 2px" not in css
+    assert not re.findall(r"[^{]*tb-card-actions[^{]*\{[^}]*margin-block-start\s*:", css)
+
+    # 3b. Only valid toolbox-ui icon names are used across migrated Wave 4 action menus/footers
+    valid_icons = {
+        "robot", "close", "grid", "sidebar", "plus", "check", "copy", "retry", "trash", "edit",
+        "upload", "download", "pin", "bookmark", "chevron-down", "chevron-right", "arrow-left",
+        "arrow-right", "external", "info", "alert", "keyboard", "logout", "more", "search",
+        "filter", "undo", "settings", "bell", "share", "flask", "memory", "pause", "play",
+        "archive", "ban",
+    }
+    for src in (atlas_js, explore_js, media_art_js):
+        for icon_name in re.findall(r'\bicon:\s*"([^"]+)"', src):
+            assert icon_name in valid_icons, f"Invalid toolbox-ui icon name: {icon_name!r}"
+
+    # 4. Mobile strips outer .atlas-topics-table border so standalone topic cards have zero double-nested borders
+    assert re.search(
+        r"@container\s+main-pane\s*\(max-width:\s*640px\)\s*\{[\s\S]*\.atlas-topics-table\s*\{[^}]*border:\s*0;",
+        css,
+    )
+
+    # 5. Runtime DOM verification of zero unnecessary overflow & drawer placement in Node
+    if shutil.which("node"):
+        repo_root = APP_DIR.parents[1]
+        atlas_uri = (STATIC_DIR / "js" / "views" / "atlas.js").as_uri()
+        explore_uri = (STATIC_DIR / "js" / "views" / "explore.js").as_uri()
+        state_uri = (STATIC_DIR / "js" / "state.js").as_uri()
+        dom_uri = (STATIC_DIR / "js" / "dom.js").as_uri()
+        ui_entry_uri = (
+            repo_root / "packages" / "toolbox-core" / "toolbox_core" / "ui" / "static" / "ui.js"
+        ).as_uri()
+        loader_src = (
+            "export async function resolve(specifier, context, nextResolve) {"
+            f'  if (specifier === "toolbox-ui") return {{ shortCircuit: true, url: {json.dumps(ui_entry_uri)} }};'
+            "  return nextResolve(specifier, context);"
+            "}"
+        )
+        loader_url = "data:text/javascript," + loader_src.replace("%", "%25").replace("#", "%23")
+        script = f"""
+import assert from "node:assert/strict";
+import {{ register }} from "node:module";
+register({json.dumps(loader_url)});
+
+function makeEl(tagName) {{
+  const attrs = new Map();
+  const listeners = new Map();
+  const childNodes = [];
+  let cls = "";
+  let textVal = "";
+  const el = {{
+    nodeType: 1,
+    tagName: String(tagName).toUpperCase(),
+    childNodes,
+    dataset: {{}},
+    style: {{ setProperty() {{}} }},
+    hidden: false,
+    disabled: false,
+    value: "",
+    get children() {{ return childNodes.filter((c) => c && c.nodeType === 1); }},
+    get className() {{ return cls; }},
+    set className(v) {{ cls = String(v || ""); }},
+    get textContent() {{
+      if (!childNodes.length) return textVal;
+      return childNodes.map((c) => (typeof c === "string" ? c : c.textContent || "")).join("");
+    }},
+    set textContent(v) {{
+      childNodes.length = 0;
+      textVal = String(v ?? "");
+    }},
+    classList: {{
+      add(...names) {{
+        const s = new Set(cls.split(/\\s+/).filter(Boolean));
+        for (const n of names) if (n) s.add(n);
+        cls = Array.from(s).join(" ");
+      }},
+      remove(...names) {{
+        const s = new Set(cls.split(/\\s+/).filter(Boolean));
+        for (const n of names) s.delete(n);
+        cls = Array.from(s).join(" ");
+      }},
+      toggle(name, force) {{
+        const s = new Set(cls.split(/\\s+/).filter(Boolean));
+        const next = force === undefined ? !s.has(name) : Boolean(force);
+        if (next) s.add(name);
+        else s.delete(name);
+        cls = Array.from(s).join(" ");
+        return next;
+      }},
+      contains(name) {{ return cls.split(/\\s+/).includes(name); }},
+    }},
+    setAttribute(k, v) {{ attrs.set(k, String(v)); }},
+    setAttributeNS(_ns, k, v) {{ attrs.set(k, String(v)); }},
+    getAttribute(k) {{ return attrs.has(k) ? attrs.get(k) : null; }},
+    removeAttribute(k) {{ attrs.delete(k); }},
+    hasAttribute(k) {{ return attrs.has(k); }},
+    append(...nodes) {{
+      for (const n of nodes) {{
+        if (n === null || n === undefined) continue;
+        if (typeof n === "string") childNodes.push({{ nodeType: 3, textContent: n }});
+        else {{ n.parentNode = el; childNodes.push(n); }}
+      }}
+    }},
+    replaceChildren(...nodes) {{
+      childNodes.length = 0;
+      textVal = "";
+      el.append(...nodes);
+    }},
+    addEventListener(type, fn) {{
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    }},
+    removeEventListener() {{}},
+    click() {{
+      for (const fn of listeners.get("click") || []) fn({{ stopPropagation() {{}}, preventDefault() {{}}, detail: 1 }});
+    }},
+    dispatchSubmit() {{
+      for (const fn of listeners.get("submit") || []) fn({{ stopPropagation() {{}}, preventDefault() {{}} }});
+    }},
+    querySelector(sel) {{ return el.querySelectorAll(sel)[0] || null; }},
+    querySelectorAll(sel) {{
+      const out = [];
+      const clsMatch = sel.startsWith(".") ? sel.slice(1) : null;
+      const walk = (node) => {{
+        for (const c of node.children || []) {{
+          if ((clsMatch && c.classList.contains(clsMatch)) || (!clsMatch && c.tagName === sel.toUpperCase())) {{
+            out.push(c);
+          }}
+          walk(c);
+        }}
+      }};
+      walk(el);
+      return out;
+    }},
+    scrollTo() {{}},
+    focus() {{}},
+  }};
+  return el;
+}}
+
+const byId = new Map();
+for (const id of [
+  "workspace-main", "panel-atlas", "atlas-search-input", "atlas-topics-list", "shelf-list",
+  "atlas-summary-sub", "atlas-shelf-toggle-btn", "atlas-panel-heading", "shelf-add-toggle-btn",
+  "shelf-status-filters", "atlas-layout-trails", "atlas-layout-recent", "atlas-status-filters",
+  "atlas-domain-filters", "atlas-domain-rec-bar", "atlas-domain-rec-label", "atlas-domain-rec-btn",
+  "atlas-domain-rec-panel", "atlas-filter-drawer", "atlas-filter-toggle-btn", "atlas-filter-badge",
+  "explore-home", "lesson-loading", "lesson-reader", "back-to-explore-btn", "lesson-breadcrumbs",
+  "lesson-domain-badge", "lesson-cues-badge", "lesson-depth-badge", "lesson-status-badge",
+  "lesson-shared-badge", "lesson-title", "lesson-subtitle", "lesson-shared-note", "lesson-hook",
+  "lesson-media-strip", "lesson-sections", "lesson-saved-cues-panel", "lesson-artifacts-box",
+  "lesson-artifacts-list", "lesson-synthesis", "lesson-connections-wrap", "lesson-connections-body",
+  "lesson-takeaways-wrap", "lesson-takeaways-list", "lesson-threads-section", "lesson-threads-list",
+  "lesson-quiz-panel", "lesson-cards-panel", "lesson-recs-panel", "topbar-share-btn",
+  "gen-cards-btn", "finish-lesson-btn", "start-quiz-btn", "lesson-recs-btn",
+]) {{
+  byId.set(id, makeEl("div"));
+}}
+byId.get("back-to-explore-btn").append(makeEl("span"));
+
+globalThis.document = {{
+  getElementById: (id) => byId.get(id) || null,
+  createElement: (tag) => makeEl(tag),
+  createElementNS: (_ns, tag) => makeEl(tag),
+  createTextNode: (t) => ({{ nodeType: 3, textContent: String(t) }}),
+  createDocumentFragment: () => makeEl("fragment"),
+  createTreeWalker: () => ({{ nextNode: () => null }}),
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  body: makeEl("body"),
+  documentElement: makeEl("html"),
+  addEventListener: () => {{}},
+  removeEventListener: () => {{}},
+}};
+globalThis.window = {{
+  location: {{ hash: "", pathname: "/", origin: "http://127.0.0.1:8190" }},
+  history: {{ pushState() {{}}, replaceState() {{}} }},
+  matchMedia: () => ({{ matches: false, addEventListener() {{}}, removeEventListener() {{}} }}),
+  addEventListener: () => {{}},
+  removeEventListener: () => {{}},
+}};
+globalThis.requestAnimationFrame = () => 0;
+globalThis.CSS = {{ supports: () => false, escape: (s) => String(s) }};
+
+const {{ state }} = await import({json.dumps(state_uri)});
+await import({json.dumps(dom_uri)});
+const {{ renderAtlasTopicsList, renderShelfList }} = await import({json.dumps(atlas_uri)});
+const {{ renderActiveLesson }} = await import({json.dumps(explore_uri)});
+
+// A. Atlas Trail card + Trail node overflow + Standalone topic card
+state.atlasLayout = "trails";
+state.atlas = {{
+  stats: {{ total_lessons: 3, total_cards: 0, shelf_saved: 1, shelf_done: 0 }},
+  domains: [{{ domain_key: "art", domain_name: "Art", lesson_count: 3 }}],
+  lessons: [
+    {{
+      id: "lsn_r", root_lesson_id: "lsn_r", parent_lesson_id: null, depth_level: 0,
+      title: "Mannerism", domain_key: "art", domain_name: "Art", status: "completed",
+      created_at: "2026-01-01", last_opened_at: "2026-01-03", artifacts: [],
+    }},
+    {{
+      id: "lsn_c", root_lesson_id: "lsn_r", parent_lesson_id: "lsn_r", depth_level: 1,
+      title: "El Greco", domain_key: "art", domain_name: "Art", status: "reading",
+      created_at: "2026-01-02", last_opened_at: "2026-01-04",
+      artifacts: [{{ slug: "light-sim", title: "Light Sim" }}],
+    }},
+    {{
+      id: "lsn_s", root_lesson_id: "lsn_s", parent_lesson_id: null, depth_level: 0,
+      title: "Entropy", domain_key: "art", domain_name: "Art", status: "reading",
+      created_at: "2026-01-01", last_opened_at: "2026-01-02",
+      artifacts: [{{ slug: "heat-sim", title: "Heat Sim" }}],
+    }},
+  ],
+  shelf: [
+    {{ id: "sh_1", kind: "book", title: "Ways of Seeing", creator: "John Berger", status: "saved", note: "Sharp framing." }},
+    {{
+      id: "sh_2", kind: "video", title: "El Greco Light", creator: "Smarthistory",
+      status: "done", lesson_id: "lsn_r", lesson_title: "Mannerism",
+    }},
+  ],
+}};
+
+renderAtlasTopicsList();
+const atlasHost = byId.get("atlas-topics-list");
+const trailCard = atlasHost.querySelector(".trail-card");
+assert.ok(trailCard, "Expected .trail-card");
+const trailKids = trailCard.children;
+const trailFooterIdx = trailKids.findIndex((c) => c.classList.contains("tb-card-actions"));
+assert.ok(trailFooterIdx >= 0, "Trail card must have .tb-card-actions");
+const trailFooter = trailKids[trailFooterIdx];
+assert.equal(trailFooter.querySelectorAll(".tb-card-act").length, 2, "Trail card has 2 primary actions");
+assert.equal(trailFooter.querySelectorAll(".tb-card-act-more").length, 0, "No overflow for <= 3 actions");
+assert.ok(
+  trailKids[trailFooterIdx + 1]?.classList.contains("tb-card-drawer"),
+  "Trail recs drawer must sit directly below .tb-card-actions",
+);
+
+const trailNodes = trailCard.querySelectorAll(".trail-node-row");
+assert.equal(trailNodes.length, 2);
+assert.ok(trailNodes[1].querySelector(".trail-node-body")?.querySelector(".atlas-visual-pill"), "Visual pill in trail node body");
+assert.equal(trailNodes[1].querySelectorAll(".tb-row-more-btn").length, 1, "Trail node uses createOverflowButton");
+
+const singleRow = atlasHost.querySelector(".atlas-topic-row");
+assert.ok(singleRow, "Expected standalone .atlas-topic-row");
+assert.ok(singleRow.querySelector(".atlas-row-main")?.querySelector(".atlas-visual-pill"), "Visual pill in topic body");
+const topicFooter = singleRow.querySelector(".tb-card-actions");
+assert.ok(topicFooter, "Topic row has .tb-card-actions");
+assert.equal(topicFooter.querySelectorAll(".tb-card-act").length, 2, "Topic row has Share + Delete");
+assert.equal(topicFooter.querySelectorAll(".tb-card-act-more").length, 0, "No overflow for 2 actions");
+
+// B. Shelf cards: no giant checkbox, 3-action footer (Read/Watched + Add/Edit note + icon-only danger trash), inline drawer
+state.shelfEditingNoteId = "sh_1";
+renderShelfList();
+const shelfCards = byId.get("shelf-list").querySelectorAll(".shelf-row");
+assert.equal(shelfCards.length, 2, "Expected 2 .shelf-row cards");
+const shelfCard = shelfCards[0];
+assert.equal(shelfCard.querySelectorAll(".shelf-check-btn").length, 0, "Shelf checkbox removed");
+const shelfKids = shelfCard.children;
+const shelfFooterIdx = shelfKids.findIndex((c) => c.classList.contains("tb-card-actions"));
+assert.ok(shelfFooterIdx >= 0, "Shelf card has .tb-card-actions");
+const bookActs = shelfKids[shelfFooterIdx].querySelectorAll(".tb-card-act");
+assert.equal(bookActs.length, 3, "Shelf card has Read, Edit note, and icon-only Trash");
+assert.equal(bookActs[0].textContent.trim(), "Read");
+assert.equal(bookActs[0].getAttribute("aria-pressed"), "false");
+assert.equal(bookActs[1].textContent.trim(), "Edit note");
+assert.ok(bookActs[2].classList.contains("is-icon-only"), "Trash button is icon-only");
+assert.ok(bookActs[2].classList.contains("is-danger"), "Trash button is danger variant");
+assert.equal(bookActs[2].querySelectorAll("span").length, 0, "Icon-only trash button has no empty span");
+assert.equal(shelfKids[shelfFooterIdx].querySelectorAll(".tb-card-act-more").length, 0);
+const shelfDrawer = shelfKids[shelfFooterIdx + 1];
+assert.ok(shelfDrawer?.classList.contains("tb-card-drawer"), "Shelf note drawer directly below .tb-card-actions");
+const shelfTa = shelfDrawer.querySelector("textarea");
+assert.equal(shelfTa?.getAttribute("autocomplete"), "off");
+assert.equal(shelfTa?.getAttribute("data-1p-ignore"), "true");
+
+const videoCard = shelfCards[1];
+const videoActs = videoCard.querySelector(".tb-card-actions").querySelectorAll(".tb-card-act");
+assert.equal(videoActs.length, 3, "Video shelf card has Watched, Add note, and icon-only Trash");
+assert.equal(videoActs[0].textContent.trim(), "Watched");
+assert.equal(videoActs[0].getAttribute("aria-pressed"), "true");
+assert.ok(videoActs[0].classList.contains("is-active"));
+assert.equal(videoActs[1].textContent.trim(), "Add note");
+assert.ok(videoCard.querySelector(".shelf-source-link"), "Compact inline source link rendered");
+
+// C. Lesson section card + .tb-card-actions (3 actions, zero overflow) + .tb-card-drawer toggle
+state.memoryEnabled = true;
+state.activeLesson = {{
+  id: "lsn_1",
+  title: "Mannerism",
+  domain_name: "Art",
+  hook: "Style as artifice.",
+  status: "reading",
+  sections: [
+    {{ id: "sec_1", heading: "Elongation", body_md: "Proportional tension.", expansions: [], threads: [] }},
+  ],
+  media: [],
+  cards: [],
+  artifacts: [],
+  threads: [],
+}};
+renderActiveLesson();
+const secCard = byId.get("lesson-sections").querySelector(".lesson-section-card");
+assert.ok(secCard, "Expected .lesson-section-card");
+const secKids = secCard.children;
+assert.ok(secKids[0].classList.contains("lesson-section-body"));
+assert.ok(secKids[1].classList.contains("tb-card-actions"));
+assert.equal(secKids[1].querySelectorAll(".tb-card-act").length, 3, "Expand, Remember, Share");
+assert.equal(secKids[1].querySelectorAll(".tb-card-act-more").length, 0, "No overflow for 3 actions");
+assert.ok(secKids[2].classList.contains("tb-card-drawer"), "Expand drawer directly below .tb-card-actions");
+assert.equal(secKids[2].hidden, true);
+assert.equal(secKids[2].querySelectorAll(".tb-chip").length, 0, "General zoom-in chip removed");
+const expandBtn = secKids[1].querySelector(".section-expand-btn");
+expandBtn.click();
+assert.equal(secKids[2].hidden, false, "Clicking Expand reveals .tb-card-drawer");
+assert.equal(expandBtn.getAttribute("aria-expanded"), "true");
+const focusInput = secKids[2].querySelector("input");
+assert.equal(focusInput?.getAttribute("autocomplete"), "off");
+assert.equal(focusInput?.getAttribute("data-1p-ignore"), "true");
+assert.ok(
+  focusInput?.placeholder && focusInput.placeholder.length <= 45,
+  "Expand placeholder should be concise (<= 45 chars)",
+);
+
+// Submitting empty input triggers general zoom-in POST with {{ focus: "" }}
+let expandReq = null;
+globalThis.fetch = async (url, init) => {{
+  expandReq = {{ url: String(url), method: init?.method || "GET", body: JSON.parse(init?.body || "{{}}") }};
+  return {{
+    ok: true,
+    status: 200,
+    headers: {{ get: () => "application/json" }},
+    text: async () => JSON.stringify({{
+      expansion: {{ id: "exp_1", prompt_focus: "", title: "Zoom-in", body_md: "Deeper view.", threads: [] }},
+      reused: false,
+    }}),
+    json: async () => ({{
+      expansion: {{ id: "exp_1", prompt_focus: "", title: "Zoom-in", body_md: "Deeper view.", threads: [] }},
+      reused: false,
+    }}),
+  }};
+}};
+const focusForm = secKids[2].querySelector("form");
+focusForm.dispatchSubmit();
+await new Promise((r) => setTimeout(r, 20));
+assert.equal(expandReq?.url, "/api/lessons/lsn_1/sections/sec_1/expand");
+assert.equal(expandReq?.method, "POST");
+assert.deepEqual(expandReq?.body, {{ focus: "" }});
+assert.equal(secKids[2].hidden, true, "Drawer closes after general zoom-in completes");
+assert.equal(state.activeLesson.sections[0].expansions.length, 1);
+
+// Toggling Read button in Shelf footer PATCHes /api/shelf/:id with status "done"
+let shelfPatchReq = null;
+globalThis.fetch = async (url, init) => {{
+  shelfPatchReq = {{ url: String(url), method: init?.method || "GET", body: JSON.parse(init?.body || "{{}}") }};
+  return {{
+    ok: true,
+    status: 200,
+    headers: {{ get: () => "application/json" }},
+    text: async () => JSON.stringify({{ item: {{ id: "sh_1", status: "done" }} }}),
+    json: async () => ({{ item: {{ id: "sh_1", status: "done" }} }}),
+  }};
+}};
+bookActs[0].click();
+await new Promise((r) => setTimeout(r, 20));
+assert.equal(shelfPatchReq?.url, "/api/shelf/sh_1");
+assert.equal(shelfPatchReq?.method, "PATCH");
+assert.deepEqual(shelfPatchReq?.body, {{ status: "done" }});
+const updatedBookAct = byId.get("shelf-list").querySelectorAll(".shelf-row")[0].querySelector(".shelf-done-btn");
+assert.equal(updatedBookAct?.getAttribute("aria-pressed"), "true");
+"""
+        res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+        assert res.returncode == 0, f"Wave 4 Learn DOM test failed:\n{res.stderr}\n{res.stdout}"

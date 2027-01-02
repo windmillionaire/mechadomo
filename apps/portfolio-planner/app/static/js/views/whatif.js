@@ -1,9 +1,9 @@
 /* What-If / Flyer Sizing Lab controls, impact analytics, stress tests, and saved scenario matrix. */
 
-import { createQueryEpoch, focusIfFinePointer } from "toolbox-ui";
+import { createCardActions, createQueryEpoch, focusIfFinePointer } from "toolbox-ui";
 import { fmtPct, fmtUsd, renderStressTornado } from "../../charts.js";
 import { api } from "../api.js";
-import { $, el, guardrailStatusLabel, makeUiIcon, promptAction, showToast, taxBucketLabel } from "../dom.js";
+import { $, el, guardrailStatusLabel, promptAction, showToast, taxBucketLabel } from "../dom.js";
 import { actions, state } from "../state.js";
 
 const _whatifEpoch = createQueryEpoch();
@@ -592,6 +592,99 @@ export async function refreshWhatIfScenarios() {
     const acctObj = res.target_account || accountsById.get(sc.target_account_id) || null;
     const acctTag = acctObj ? `${acctObj.name} (${taxBucketLabel(acctObj.tax_bucket)})` : "";
 
+    /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+    const scenarioPrimary = [
+      {
+        label: "Load",
+        variant: "primary",
+        ariaLabel: `Load scenario ${sc.name}`,
+        onClick: () => {
+          $("wif-ticker").value = sc.ticker;
+          $("wif-funding").value = sc.funding_source;
+          $("wif-trim-wrap").hidden = sc.funding_source !== "trim_holding";
+          if (sc.target_account_id) $("wif-account").value = sc.target_account_id;
+          if (sc.trim_holding_id) $("wif-trim-holding").value = sc.trim_holding_id;
+          $("wif-sizing-mode").value = sc.sizing_mode;
+          updateWhatIfSliderBounds();
+          $("wif-slider").value = String(sc.sizing_value);
+          $("wif-size-input").value = String(sc.sizing_value);
+          if ($("wif-notes")) $("wif-notes").value = sc.notes || "";
+          updateWhatIfReadout();
+          runWhatIfAnalysis(false);
+        },
+      },
+    ];
+    /** @type {import("toolbox-ui").ActionMenuItem[]} */
+    const scenarioOverflow = [
+      {
+        label: sc.notes ? "Edit Note" : "Add Note",
+        icon: "edit",
+        onSelect: async () => {
+          const nextNote = await promptAction({
+            title: `Note — ${sc.name}`,
+            label: "Scenario Thesis / Notes",
+            placeholder: "Thesis, trigger, exit plan…",
+            defaultValue: sc.notes || "",
+            confirmLabel: "Save Note",
+          });
+          if (nextNote === null) return;
+          try {
+            const trimmed = nextNote.trim();
+            await api(`/api/whatif/scenarios/${sc.id}`, {
+              method: "PATCH",
+              body: { notes: trimmed },
+            });
+            const wifNotesEl = $("wif-notes");
+            if (
+              wifNotesEl &&
+              $("wif-ticker")?.value.trim().toUpperCase() === sc.ticker &&
+              wifNotesEl.value.trim() === String(sc.notes || "").trim()
+            ) {
+              wifNotesEl.value = trimmed;
+            }
+            await refreshWhatIfScenarios();
+            showToast(trimmed ? "Saved scenario note." : "Cleared scenario note.");
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        },
+      },
+      { divider: true },
+      {
+        label: "Delete",
+        icon: "trash",
+        tone: "danger",
+        onSelect: async () => {
+          const backup = {
+            name: sc.name,
+            ticker: sc.ticker,
+            funding_source: sc.funding_source,
+            target_account_id: sc.target_account_id || "",
+            trim_holding_id: sc.trim_holding_id || "",
+            sizing_mode: sc.sizing_mode || "pct_portfolio",
+            sizing_value: Number(sc.sizing_value || 1.5),
+            notes: sc.notes || "",
+            last_result: sc.last_result || {},
+          };
+          try {
+            await api(`/api/whatif/scenarios/${sc.id}`, { method: "DELETE" });
+            await refreshWhatIfScenarios();
+            showToast(`Deleted scenario "${sc.name}"`, {
+              tone: "warm",
+              durationMs: 5000,
+              onUndo: async () => {
+                await api("/api/whatif/scenarios", { method: "POST", body: backup });
+                await refreshWhatIfScenarios();
+                showToast(`Restored scenario "${sc.name}".`, { tone: "ok" });
+              },
+            });
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        },
+      },
+    ];
+
     tbody.append(
       el(
         "tr",
@@ -660,101 +753,13 @@ export async function refreshWhatIfScenarios() {
         el(
           "td",
           { className: "actions-cell", "data-label": "Actions" },
-          el(
-            "div",
-            { className: "row-inline", style: { justifyContent: "flex-end", flexWrap: "nowrap" } },
-            el("button", {
-              type: "button",
-              className: "btn btn-sm",
-              textContent: "Load",
-              onClick: () => {
-                $("wif-ticker").value = sc.ticker;
-                $("wif-funding").value = sc.funding_source;
-                $("wif-trim-wrap").hidden = sc.funding_source !== "trim_holding";
-                if (sc.target_account_id) $("wif-account").value = sc.target_account_id;
-                if (sc.trim_holding_id) $("wif-trim-holding").value = sc.trim_holding_id;
-                $("wif-sizing-mode").value = sc.sizing_mode;
-                updateWhatIfSliderBounds();
-                $("wif-slider").value = String(sc.sizing_value);
-                $("wif-size-input").value = String(sc.sizing_value);
-                if ($("wif-notes")) $("wif-notes").value = sc.notes || "";
-                updateWhatIfReadout();
-                runWhatIfAnalysis(false);
-              },
-            }),
-            el("button", {
-              type: "button",
-              className: "btn btn-ghost btn-sm",
-              textContent: sc.notes ? "Edit Note" : "Note",
-              "aria-label": `Edit note for ${sc.name}`,
-              onClick: async () => {
-                const nextNote = await promptAction({
-                  title: `Note — ${sc.name}`,
-                  label: "Scenario Thesis / Notes",
-                  placeholder: "Thesis, trigger, exit plan…",
-                  defaultValue: sc.notes || "",
-                  confirmLabel: "Save Note",
-                });
-                if (nextNote === null) return;
-                try {
-                  const trimmed = nextNote.trim();
-                  await api(`/api/whatif/scenarios/${sc.id}`, {
-                    method: "PATCH",
-                    body: { notes: trimmed },
-                  });
-                  const wifNotesEl = $("wif-notes");
-                  if (
-                    wifNotesEl &&
-                    $("wif-ticker")?.value.trim().toUpperCase() === sc.ticker &&
-                    wifNotesEl.value.trim() === String(sc.notes || "").trim()
-                  ) {
-                    wifNotesEl.value = trimmed;
-                  }
-                  await refreshWhatIfScenarios();
-                  showToast(trimmed ? "Saved scenario note." : "Cleared scenario note.");
-                } catch (err) {
-                  showToast(err.message, true);
-                }
-              },
-            }),
-            el(
-              "button",
-              {
-                type: "button",
-                className: "btn-icon btn-icon-danger",
-                "aria-label": `Delete scenario ${sc.name}`,
-                onClick: async () => {
-                  const backup = {
-                    name: sc.name,
-                    ticker: sc.ticker,
-                    funding_source: sc.funding_source,
-                    target_account_id: sc.target_account_id || "",
-                    trim_holding_id: sc.trim_holding_id || "",
-                    sizing_mode: sc.sizing_mode || "pct_portfolio",
-                    sizing_value: Number(sc.sizing_value || 1.5),
-                    notes: sc.notes || "",
-                    last_result: sc.last_result || {},
-                  };
-                  try {
-                    await api(`/api/whatif/scenarios/${sc.id}`, { method: "DELETE" });
-                    await refreshWhatIfScenarios();
-                    showToast(`Deleted scenario "${sc.name}"`, {
-                      tone: "warm",
-                      durationMs: 5000,
-                      onUndo: async () => {
-                        await api("/api/whatif/scenarios", { method: "POST", body: backup });
-                        await refreshWhatIfScenarios();
-                        showToast(`Restored scenario "${sc.name}".`, { tone: "ok" });
-                      },
-                    });
-                  } catch (err) {
-                    showToast(err.message, true);
-                  }
-                },
-              },
-              makeUiIcon("close"),
-            ),
-          ),
+          createCardActions({
+            primary: scenarioPrimary,
+            overflow: scenarioOverflow,
+            ariaLabel: `Actions for scenario ${sc.name}`,
+            moreLabel: `More actions for scenario ${sc.name}`,
+            className: "holding-card-actions whatif-scenario-actions",
+          }),
         ),
       ),
     );
@@ -763,7 +768,7 @@ export async function refreshWhatIfScenarios() {
   list.append(
     el(
       "div",
-      { className: "table-wrapper stackable compact-table", tabIndex: 0, role: "region", "aria-label": "Saved What-If scenarios comparison matrix" },
+      { className: "table-wrapper stackable compact-table whatif-saved-table", tabIndex: 0, role: "region", "aria-label": "Saved What-If scenarios comparison matrix" },
       el(
         "table",
         {},

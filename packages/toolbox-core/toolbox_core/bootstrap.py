@@ -7,8 +7,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 
 from toolbox_core.config import build_suite_switcher_payload, get_catalog_app_meta
 from toolbox_core.preferences import (
@@ -226,7 +225,7 @@ def register_bootstrap_routes(
     Unauthenticated callers ALWAYS receive ``HTTP 401`` and NEVER receive ``suite`` or ``user`` data.
     """
 
-    def _build_response(request: Request, user: Any) -> JSONResponse:
+    def _build_payload(request: Request, user: Any) -> dict[str, Any]:
         email, name, role, is_admin, user_extra = _extract_user_identity(user)
 
         if callable(capabilities):
@@ -257,6 +256,18 @@ def register_bootstrap_routes(
             if callable(sample_workspace_builder)
             else None
         )
+        resolved_extra_map = dict(resolved_extra) if isinstance(resolved_extra, Mapping) else {}
+        mem_client = getattr(app.state, "memory_bridge_client", None)
+        if mem_client is not None:
+            mem_configured = bool(getattr(mem_client, "is_configured", False))
+            resolved_caps = dict(resolved_caps)
+            resolved_caps.setdefault("memory", mem_configured)
+            if mem_configured and "memory_origin" not in resolved_extra_map:
+                origin_resolver = getattr(app.state, "memory_origin_resolver", None)
+                mem_origin = str(origin_resolver() if callable(origin_resolver) else "").strip()
+                if mem_origin:
+                    resolved_extra_map["memory_origin"] = mem_origin
+
         state_prefs_db = getattr(app.state, "suite_prefs_db", None)
         if isinstance(suite_prefs_db, SuitePrefsDB):
             effective_prefs_db: SuitePrefsDB | Path | str | None = suite_prefs_db
@@ -265,7 +276,7 @@ def register_bootstrap_routes(
         else:
             effective_prefs_db = suite_prefs_db
 
-        payload = build_bootstrap_payload(
+        return build_bootstrap_payload(
             app_key,
             email,
             is_admin=is_admin,
@@ -279,18 +290,19 @@ def register_bootstrap_routes(
             base_domain=base_domain,
             root_dir=root_dir,
             capabilities=resolved_caps,
-            extra=resolved_extra,
+            extra=resolved_extra_map or None,
             suite_prefs_db=effective_prefs_db,
             sample_workspace=resolved_sample,
         )
-        return JSONResponse(content=payload, headers={"Cache-Control": "no-store"})
 
     user_dep = Depends(get_current_user)
 
     @app.get("/api/bootstrap")
-    def api_bootstrap(request: Request, user: Any = user_dep) -> JSONResponse:
-        return _build_response(request, user)
+    def api_bootstrap(request: Request, response: Response, user: Any = user_dep) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "no-store"
+        return _build_payload(request, user)
 
     @app.get("/api/me")
-    def api_me(request: Request, user: Any = user_dep) -> JSONResponse:
-        return _build_response(request, user)
+    def api_me(request: Request, response: Response, user: Any = user_dep) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "no-store"
+        return _build_payload(request, user)

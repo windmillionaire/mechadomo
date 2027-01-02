@@ -1,4 +1,13 @@
-import { disableAutofill, makeUiIcon, printSection, scrollIntoViewSafe, tbIcon } from "toolbox-ui";
+import {
+  closeActionMenu,
+  createCardActions,
+  createOverflowButton,
+  disableAutofill,
+  makeUiIcon,
+  printSection,
+  scrollIntoViewSafe,
+  tbIcon,
+} from "toolbox-ui";
 import {
   renderContinuousChart,
   renderScaleTrendChart,
@@ -1110,6 +1119,7 @@ function renderEmptyExperimentsStarter(grid) {
 // ── VIEW 1: EXPERIMENTS LIST (with Inline Capture & Zero Confounding Spam) ───
 
 export function renderExperimentsView() {
+  closeActionMenu();
   renderQueuedReady();
   renderRotateReady();
   renderTodayCheckinStrip();
@@ -1196,9 +1206,7 @@ export function renderExperimentsView() {
         ? "badge badge-warn num"
         : "badge badge-accent num";
       dayB.textContent = `Day ${exp.elapsed_days}/${exp.target_days}`;
-      const chev = tbIcon("chevron-right", "sm");
-      chev.classList.add("exp-card-chevron");
-      headerAside.append(dayB, chev);
+      headerAside.append(dayB);
 
       headerBtn.append(headerMain, headerAside);
 
@@ -1262,7 +1270,10 @@ export function renderExperimentsView() {
     } else {
       // Queued / Paused / Archived experiment card
       const card = document.createElement("article");
-      card.className = "card stack-xs";
+      card.className = "card exp-list-card";
+
+      const cardBody = document.createElement("div");
+      cardBody.className = "exp-list-card-body";
 
       const headerBtn = document.createElement("button");
       headerBtn.type = "button";
@@ -1281,16 +1292,14 @@ export function renderExperimentsView() {
       const sb = document.createElement("span");
       sb.className = experimentStatusBadgeClass(exp.status);
       sb.textContent = experimentStatusLabel(exp.status);
-      const chev = tbIcon("chevron-right", "sm");
-      chev.classList.add("exp-card-chevron");
-      headerAside.append(sb, chev);
+      headerAside.append(sb);
 
       headerBtn.append(headerMain, headerAside);
 
       const rule = document.createElement("p");
       rule.className = "muted tiny";
       rule.textContent = exp.rule_text;
-      card.append(headerBtn, rule);
+      cardBody.append(headerBtn, rule);
 
       if (exp.status === "queued") {
         const waitRow = document.createElement("div");
@@ -1300,79 +1309,79 @@ export function renderExperimentsView() {
         } else {
           waitRow.textContent = `Ready to start testing on ${exp.target_metric_label}.`;
         }
-        card.append(waitRow);
+        cardBody.append(waitRow);
       } else if (exp.verdict_note) {
         const vn = document.createElement("div");
         vn.className = "tiny";
         vn.textContent = `Takeaway: ${exp.verdict_note}`;
-        card.append(vn);
+        cardBody.append(vn);
       }
 
-      const rowActions = document.createElement("div");
-      rowActions.className = "playbook-actions";
-
-      const reBtn = document.createElement("button");
-      reBtn.type = "button";
-      reBtn.className = exp.queue_ready ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
-      setBtnLabel(
-        reBtn,
-        exp.status === "queued"
-          ? `Start now (${exp.target_days || 7}d)`
-          : `Run again (${exp.target_days || 7}d)`,
-      );
-      reBtn.addEventListener("click", () =>
-        quickUpdateExperiment(
-          exp.id,
-          { status: "active", start_date: localDateIso(), waiting_on_experiment_id: "" },
+      const cardActions = createCardActions({
+        ariaLabel: `Actions for ${exp.title}`,
+        moreLabel: `More actions for ${exp.title}`,
+        primary: [
           {
-            toastMessage: `Started "${exp.title}"`,
-            onSuccess: () => actions.openExperimentDetail(exp.id),
+            label:
+              exp.status === "queued"
+                ? `Start (${exp.target_days || 7}d)`
+                : `Run again (${exp.target_days || 7}d)`,
+            icon: "play",
+            variant: "primary",
+            onClick: () =>
+              quickUpdateExperiment(
+                exp.id,
+                { status: "active", start_date: localDateIso(), waiting_on_experiment_id: "" },
+                {
+                  toastMessage: `Started "${exp.title}"`,
+                  onSuccess: () => actions.openExperimentDetail(exp.id),
+                },
+              ),
           },
-        ),
-      );
-      rowActions.append(reBtn);
-
-      if (exp.status !== "queued") {
-        const keepBtn = document.createElement("button");
-        keepBtn.type = "button";
-        keepBtn.className = "btn btn-ghost btn-sm";
-        setBtnLabel(keepBtn, "Move to Habits");
-        keepBtn.addEventListener("click", () =>
-          quickUpdateExperiment(exp.id, { status: "playbook" }, { toastMessage: `Moved "${exp.title}" to Habits` }),
-        );
-        rowActions.append(keepBtn);
-      }
-
-      const editBtn = document.createElement("button");
-      editBtn.type = "button";
-      editBtn.className = "btn btn-ghost btn-sm";
-      setBtnLabel(editBtn, "Edit");
-      editBtn.addEventListener("click", () => actions.openEditExperimentDialog(exp));
-      rowActions.append(editBtn);
-
-      const delBtn = document.createElement("button");
-      delBtn.type = "button";
-      delBtn.className = "btn btn-danger-ghost btn-sm";
-      setBtnLabel(delBtn, "Delete");
-      delBtn.addEventListener("click", async () => {
-        const ok = await confirmAction({
-          title: "Delete experiment?",
-          body: `Permanently delete "${exp.title}" and its logs?`,
-          confirmLabel: "Delete",
-          danger: true,
-        });
-        if (!ok) return;
-        try {
-          await apiJson(`/api/experiments/${encodeURIComponent(exp.id)}`, { method: "DELETE" });
-          showToast(`Deleted "${exp.title}"`, { tone: "warm" });
-          await actions.loadDashboard();
-        } catch (err) {
-          showToast(err.message, { tone: "danger" });
-        }
+        ],
+        overflow: [
+          {
+            label: "Move to Habits",
+            icon: "check",
+            hidden: exp.status === "queued",
+            onSelect: () =>
+              quickUpdateExperiment(
+                exp.id,
+                { status: "playbook" },
+                { toastMessage: `Moved "${exp.title}" to Habits` },
+              ),
+          },
+          {
+            label: "Edit",
+            icon: "edit",
+            onSelect: () => actions.openEditExperimentDialog(exp),
+          },
+          { divider: true },
+          {
+            label: "Delete",
+            icon: "trash",
+            tone: "danger",
+            onSelect: async () => {
+              const ok = await confirmAction({
+                title: "Delete experiment?",
+                body: `Permanently delete "${exp.title}" and its logs?`,
+                confirmLabel: "Delete",
+                danger: true,
+              });
+              if (!ok) return;
+              try {
+                await apiJson(`/api/experiments/${encodeURIComponent(exp.id)}`, { method: "DELETE" });
+                showToast(`Deleted "${exp.title}"`, { tone: "warm" });
+                await actions.loadDashboard();
+              } catch (err) {
+                showToast(err.message, { tone: "danger" });
+              }
+            },
+          },
+        ],
       });
-      rowActions.append(delBtn);
 
-      card.append(rowActions);
+      card.append(cardBody, cardActions);
       grid.append(card);
     }
   }
@@ -1674,6 +1683,7 @@ function renderComparisonStrip(exp, metric) {
 }
 
 export function renderDetailView() {
+  closeActionMenu();
   const exp = experimentById(state.activeExperimentId);
   if (!exp) return;
 
@@ -1795,51 +1805,49 @@ export function renderDetailView() {
     actsBox.append(delBtn);
 
     // Mobile overflow menu (<=640px) — keeps Remind, Backfill, Edit, and destructive Delete safely tucked
-    const overflow = document.createElement("details");
-    overflow.className = "habit-overflow detail-mobile-overflow";
-    const summary = document.createElement("summary");
-    summary.className = "btn-icon";
-    summary.setAttribute("aria-label", `More actions for ${exp.title}`);
-    summary.append(tbIcon("more", "sm"));
-
-    const menu = document.createElement("div");
-    menu.className = "habit-overflow-menu";
-    const addOverflowItem = (label, onClick, { danger = false } = {}) => {
-      const b = document.createElement("button");
-      b.type = "button";
-      if (danger) b.className = "is-danger";
-      b.textContent = label;
-      b.addEventListener("click", () => {
-        overflow.open = false;
-        onClick();
-      });
-      menu.append(b);
-    };
-    addOverflowItem(
-      linkedRem
-        ? `Reminder (${formatReminderSchedule(linkedRem, { compact: true })})`
-        : "Set reminder",
-      openReminderForExp,
-    );
-    addOverflowItem(isSession ? "Backfill session" : "Backfill missed day", () => {
-      const todayIso = localDateIso();
-      if (isSession) {
-        actions.openSessionInspector(exp.id, null, shiftDate(todayIso, -1));
-      } else {
-        const recent = [...(exp.recent_dates || [])].reverse();
-        const missed = recent.find((d) => d.date < todayIso && !d.status);
-        actions.openDayInspector(exp.id, missed ? missed.date : shiftDate(todayIso, -1), {
-          forceOverride: true,
-        });
-      }
+    const overflowBtn = createOverflowButton({
+      ariaLabel: `More actions for ${exp.title}`,
+      title: `More actions for ${exp.title}`,
+      className: "detail-mobile-overflow",
+      items: [
+        {
+          label: linkedRem
+            ? `Reminder (${formatReminderSchedule(linkedRem, { compact: true })})`
+            : "Set reminder",
+          icon: "bell",
+          onSelect: openReminderForExp,
+        },
+        {
+          label: isSession ? "Backfill session" : "Backfill missed day",
+          icon: "plus",
+          onSelect: () => {
+            const todayIso = localDateIso();
+            if (isSession) {
+              actions.openSessionInspector(exp.id, null, shiftDate(todayIso, -1));
+            } else {
+              const recent = [...(exp.recent_dates || [])].reverse();
+              const missed = recent.find((d) => d.date < todayIso && !d.status);
+              actions.openDayInspector(exp.id, missed ? missed.date : shiftDate(todayIso, -1), {
+                forceOverride: true,
+              });
+            }
+          },
+        },
+        {
+          label: exp.status === "playbook" ? "Edit habit" : "Edit experiment",
+          icon: "edit",
+          onSelect: () => actions.openEditExperimentDialog(exp),
+        },
+        { divider: true },
+        {
+          label: "Delete",
+          icon: "trash",
+          tone: "danger",
+          onSelect: confirmDeleteExp,
+        },
+      ],
     });
-    addOverflowItem(
-      exp.status === "playbook" ? "Edit habit" : "Edit experiment",
-      () => actions.openEditExperimentDialog(exp),
-    );
-    addOverflowItem("Delete", confirmDeleteExp, { danger: true });
-    overflow.append(summary, menu);
-    actsBox.append(overflow);
+    actsBox.append(overflowBtn);
   }
 
   // 2) Summary Card
@@ -2482,68 +2490,9 @@ function renderHabitCard(habit, todayIso, pendingCheckinByKey) {
   const card = document.createElement("article");
   card.className = "card habit-card";
 
-  // Build overflow menu to sit cleanly in card header beside title
-  const overflow = document.createElement("details");
-  overflow.className = "habit-overflow";
-  const summary = document.createElement("summary");
-  summary.className = "btn-icon";
-  summary.setAttribute("aria-label", `More actions for ${habit.title}`);
-  summary.append(tbIcon("more", "sm"));
+  const body = document.createElement("div");
+  body.className = "habit-card-body";
 
-  const menu = document.createElement("div");
-  menu.className = "habit-overflow-menu";
-
-  const addMenuAction = (label, onClick, { danger = false } = {}) => {
-    const b = document.createElement("button");
-    b.type = "button";
-    if (danger) b.className = "is-danger";
-    b.textContent = label;
-    b.addEventListener("click", () => {
-      overflow.open = false;
-      onClick();
-    });
-    menu.append(b);
-  };
-
-  addMenuAction(
-    habit.active_retest_id ? "View re-test" : habit.has_trial_evidence ? "Re-test impact" : "Test impact",
-    () => {
-      if (habit.active_retest_id) {
-        actions.openExperimentDetail(habit.active_retest_id, { returnTo: "habits" });
-      } else {
-        startHabitRetest(habit);
-      }
-    },
-  );
-  addMenuAction("Inspect & backfill", () => actions.openDayInspector(habit.id, todayIso));
-  addMenuAction("Edit habit", () => actions.openEditHabitDialog(habit));
-  addMenuAction("Pause", () =>
-    quickUpdateExperiment(habit.id, { status: "shelved" }, { toastMessage: `Paused "${habit.title}"` }),
-  );
-  addMenuAction(
-    "Delete",
-    async () => {
-      const ok = await confirmAction({
-        title: "Delete habit?",
-        body: `Permanently delete "${habit.title}" and its logs?`,
-        confirmLabel: "Delete",
-        danger: true,
-      });
-      if (!ok) return;
-      try {
-        await apiJson(`/api/experiments/${encodeURIComponent(habit.id)}`, { method: "DELETE" });
-        showToast(`Deleted "${habit.title}"`, { tone: "warm" });
-        await actions.loadDashboard();
-      } catch (err) {
-        showToast(err.message, { tone: "danger" });
-      }
-    },
-    { danger: true },
-  );
-  overflow.append(summary, menu);
-
-  const head = document.createElement("div");
-  head.className = "exp-card-head habit-card-head";
   const headMain = document.createElement("div");
   headMain.className = "habit-head-main";
   const title = document.createElement("h2");
@@ -2563,8 +2512,7 @@ function renderHabitCard(habit, todayIso, pendingCheckinByKey) {
   eb.textContent = effortDisplay(habit.effort || habit.lift);
   badges.append(eb);
   headMain.append(title, badges);
-  head.append(headMain, overflow);
-  card.append(head);
+  body.append(headMain);
 
   if (habit.has_trial_evidence && habit.evidence_badge) {
     const evRow = document.createElement("div");
@@ -2579,7 +2527,7 @@ function renderHabitCard(habit, todayIso, pendingCheckinByKey) {
       actions.openExperimentDetail(habit.id, { returnTo: "habits" }),
     );
     evRow.append(evBtn);
-    card.append(evRow);
+    body.append(evRow);
   }
 
   const cleanRule = String(habit.rule_text || "").trim();
@@ -2587,14 +2535,14 @@ function renderHabitCard(habit, todayIso, pendingCheckinByKey) {
     const rule = document.createElement("p");
     rule.className = "exp-rule";
     rule.textContent = cleanRule;
-    card.append(rule);
+    body.append(rule);
   }
 
   if (habit.verdict_note) {
     const vn = document.createElement("div");
     vn.className = "tiny muted";
     vn.textContent = `Takeaway: ${habit.verdict_note}`;
-    card.append(vn);
+    body.append(vn);
   }
 
   if (habit.quiet_drift) {
@@ -2614,32 +2562,31 @@ function renderHabitCard(habit, todayIso, pendingCheckinByKey) {
       }
     });
     nudge.append(msg, cta);
-    card.append(nudge);
+    body.append(nudge);
   }
 
-  const strip = document.createElement("div");
-  strip.className = "habit-action-strip";
+  const weekStrip = document.createElement("div");
+  weekStrip.className = "habit-week-strip";
 
-  const left = document.createElement("div");
-  left.className = "habit-strip-left";
+  const weekMeta = document.createElement("div");
+  weekMeta.className = "habit-week-meta";
 
-  const renderManualTodayToggle = () => {
-    const didBtn = document.createElement("button");
-    didBtn.type = "button";
-    didBtn.className =
-      effectiveStatus === "done" ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
-    didBtn.setAttribute("aria-pressed", String(effectiveStatus === "done"));
-    setBtnLabel(didBtn, effectiveStatus === "done" ? "Done today" : "Did today", {
-      icon: effectiveStatus === "done" ? "check" : "",
-    });
-    didBtn.addEventListener("click", () =>
-      actions.toggleExperimentCheckin(habit.id, effectiveStatus === "done" ? "clear" : "done", {
-        dateOverride: todayIso,
-        loggedTime: habit.track_time ? habit.today_time || localTimeHHMM() : "",
-      }),
-    );
-    left.append(didBtn);
-
+  if (isHealthVar && !habit.today_manual_override) {
+    const pill = document.createElement("span");
+    const isMissed = effectiveStatus === "skipped";
+    const isGood = effectiveStatus === "done" || effectiveStatus === "on_track";
+    pill.className = isMissed
+      ? "health-var-pill is-missed num"
+      : isGood
+        ? "health-var-pill is-ok num"
+        : "health-var-pill num";
+    pill.textContent = habit.today_display
+      ? `From Health: ${habit.today_display}`
+      : isGood
+        ? "From Health: On track"
+        : "From Health: Waiting for log";
+    weekMeta.append(pill);
+  } else {
     if (habit.track_time && effectiveStatus === "done") {
       const timeWrap = document.createElement("label");
       timeWrap.className = "time-pill-wrap";
@@ -2658,7 +2605,7 @@ function renderHabitCard(habit, todayIso, pendingCheckinByKey) {
         });
       });
       timeWrap.append(tLbl, tInp);
-      left.append(timeWrap);
+      weekMeta.append(timeWrap);
     }
 
     if (isHealthVar && habit.today_manual_override) {
@@ -2669,67 +2616,9 @@ function renderHabitCard(habit, todayIso, pendingCheckinByKey) {
       revertBtn.addEventListener("click", () =>
         actions.toggleExperimentCheckin(habit.id, "clear", { dateOverride: todayIso }),
       );
-      left.append(revertBtn);
+      weekMeta.append(revertBtn);
     }
-  };
-
-  if (isHealthVar && !habit.today_manual_override) {
-    const pill = document.createElement("span");
-    const isMissed = effectiveStatus === "skipped";
-    const isGood = effectiveStatus === "done" || effectiveStatus === "on_track";
-    pill.className = isMissed
-      ? "health-var-pill is-missed num"
-      : isGood
-        ? "health-var-pill is-ok num"
-        : "health-var-pill num";
-    pill.textContent = habit.today_display
-      ? `From Health: ${habit.today_display}`
-      : isGood
-        ? "From Health: On track"
-        : "From Health: Waiting for log";
-    left.append(pill);
-
-    const ovBtn = document.createElement("button");
-    ovBtn.type = "button";
-    ovBtn.className = "inline-link-btn";
-    ovBtn.textContent = "Override";
-    ovBtn.addEventListener("click", () =>
-      actions.openDayInspector(habit.id, todayIso, { forceOverride: true }),
-    );
-    left.append(ovBtn);
-  } else {
-    renderManualTodayToggle();
   }
-
-  const remBtn = document.createElement("button");
-  remBtn.type = "button";
-  if (linkedRem) {
-    remBtn.className = linkedRem.enabled
-      ? "btn btn-reminder-active btn-sm"
-      : "btn btn-secondary btn-sm";
-    const schedLbl = linkedRem.enabled
-      ? formatReminderSchedule(linkedRem, { compact: true })
-      : `${formatClock(linkedRem.time_hhmm)} (paused)`;
-    setBtnLabel(remBtn, schedLbl, { icon: "bell" });
-  } else {
-    remBtn.className = "btn btn-ghost btn-sm";
-    setBtnLabel(remBtn, "Remind", { icon: "bell" });
-  }
-  remBtn.addEventListener("click", () =>
-    actions.openReminderDialog({
-      targetType: "habit",
-      targetId: habit.id,
-      title: habit.title,
-      body: habit.rule_text || "",
-      url: "/#tab=habits",
-      existingReminder: linkedRem,
-    }),
-  );
-  left.append(remBtn);
-
-  // Right: 7-day recent_dates dot strip + calm <details> overflow menu
-  const right = document.createElement("div");
-  right.className = "habit-strip-right";
 
   const dots = document.createElement("div");
   dots.className = "dot-strip";
@@ -2762,13 +2651,138 @@ function renderHabitCard(habit, todayIso, pendingCheckinByKey) {
     dots.append(dotBtn);
   }
 
-  right.append(dots);
-  strip.append(left, right);
-  card.append(strip);
+  if (weekMeta.childElementCount > 0) {
+    weekStrip.append(weekMeta, dots);
+  } else {
+    weekStrip.append(dots);
+  }
+  body.append(weekStrip);
+
+  /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+  const primaryActions = [];
+  if (isHealthVar && !habit.today_manual_override) {
+    primaryActions.push({
+      label: "Override",
+      icon: "edit",
+      ariaLabel: `Override today for ${habit.title}`,
+      onClick: () => actions.openDayInspector(habit.id, todayIso, { forceOverride: true }),
+    });
+  } else {
+    primaryActions.push({
+      label:
+        effectiveStatus === "done"
+          ? "Done today"
+          : effectiveStatus === "partial"
+            ? "Partial today"
+            : "Did today",
+      icon: effectiveStatus === "done" ? "check" : "",
+      active: effectiveStatus === "done",
+      pressed: effectiveStatus === "done",
+      className: effectiveStatus === "partial" ? "btn-partial-active" : "",
+      ariaLabel: `${effectiveStatus === "done" ? "Clear" : "Mark"} ${habit.title} done today`,
+      onClick: () =>
+        actions.toggleExperimentCheckin(habit.id, effectiveStatus === "done" ? "clear" : "done", {
+          dateOverride: todayIso,
+          loggedTime: habit.track_time ? habit.today_time || localTimeHHMM() : "",
+        }),
+    });
+  }
+
+  const remLabel = linkedRem
+    ? linkedRem.enabled
+      ? formatReminderSchedule(linkedRem, { compact: true })
+      : `${formatClock(linkedRem.time_hhmm)} (paused)`
+    : "Remind";
+  primaryActions.push({
+    label: remLabel,
+    icon: "bell",
+    active: Boolean(linkedRem && linkedRem.enabled),
+    ariaLabel: linkedRem ? `Edit reminder for ${habit.title}` : `Set reminder for ${habit.title}`,
+    onClick: () =>
+      actions.openReminderDialog({
+        targetType: "habit",
+        targetId: habit.id,
+        title: habit.title,
+        body: habit.rule_text || "",
+        url: "/#tab=habits",
+        existingReminder: linkedRem,
+      }),
+  });
+
+  const isPaused = habit.status === "shelved";
+  const cardActions = createCardActions({
+    ariaLabel: `Actions for ${habit.title}`,
+    moreLabel: `More actions for ${habit.title}`,
+    primary: primaryActions,
+    overflow: [
+      {
+        label: habit.active_retest_id
+          ? "View re-test"
+          : habit.has_trial_evidence
+            ? "Re-test impact"
+            : "Test impact",
+        icon: "flask",
+        onSelect: () => {
+          if (habit.active_retest_id) {
+            actions.openExperimentDetail(habit.active_retest_id, { returnTo: "habits" });
+          } else {
+            startHabitRetest(habit);
+          }
+        },
+      },
+      {
+        label: "Inspect & backfill",
+        icon: "search",
+        onSelect: () => actions.openDayInspector(habit.id, todayIso),
+      },
+      {
+        label: "Edit",
+        icon: "edit",
+        onSelect: () => actions.openEditHabitDialog(habit),
+      },
+      {
+        label: isPaused ? "Resume" : "Pause",
+        icon: isPaused ? "play" : "pause",
+        onSelect: () =>
+          quickUpdateExperiment(
+            habit.id,
+            { status: isPaused ? "playbook" : "shelved" },
+            {
+              toastMessage: isPaused ? `Resumed "${habit.title}"` : `Paused "${habit.title}"`,
+            },
+          ),
+      },
+      { divider: true },
+      {
+        label: "Delete",
+        icon: "trash",
+        tone: "danger",
+        onSelect: async () => {
+          const ok = await confirmAction({
+            title: "Delete habit?",
+            body: `Permanently delete "${habit.title}" and its logs?`,
+            confirmLabel: "Delete",
+            danger: true,
+          });
+          if (!ok) return;
+          try {
+            await apiJson(`/api/experiments/${encodeURIComponent(habit.id)}`, { method: "DELETE" });
+            showToast(`Deleted "${habit.title}"`, { tone: "warm" });
+            await actions.loadDashboard();
+          } catch (err) {
+            showToast(err.message, { tone: "danger" });
+          }
+        },
+      },
+    ],
+  });
+
+  card.append(body, cardActions);
   return card;
 }
 
 export function renderHabitsView() {
+  closeActionMenu();
   const listBox = $("habits-list");
   const toolbar = $("habits-toolbar");
   const summaryEl = $("habits-weekly-summary");
@@ -2954,29 +2968,19 @@ export function wireExperimentsEvents() {
     printSection(sheet, { title: "Habits — Weekly Pocket Ledger" });
   });
 
-  $("habits-mobile-print-btn")?.addEventListener("click", () => {
-    const det = /** @type {HTMLDetailsElement | null} */ ($("habits-toolbar-overflow"));
-    if (det) det.open = false;
-    $("habits-print-ledger-btn")?.click();
-  });
-
-  // Close open Habit overflow <details> menus on outside click or Escape
-  document.addEventListener("click", (ev) => {
-    const target = ev.target instanceof Element ? ev.target : null;
-    for (const det of /** @type {NodeListOf<HTMLDetailsElement>} */ (
-      document.querySelectorAll("details.habit-overflow[open]")
-    )) {
-      if (!target || !det.contains(target)) {
-        det.open = false;
-      }
-    }
-  });
-  document.addEventListener("keydown", (ev) => {
-    if (ev.key !== "Escape") return;
-    for (const det of /** @type {NodeListOf<HTMLDetailsElement>} */ (
-      document.querySelectorAll("details.habit-overflow[open]")
-    )) {
-      det.open = false;
-    }
-  });
+  const toolbarRight = $("habits-toolbar-right");
+  if (toolbarRight && !toolbarRight.querySelector(".habits-toolbar-overflow")) {
+    const moreBtn = createOverflowButton({
+      ariaLabel: "More habits options",
+      title: "More habits options",
+      className: "habits-toolbar-overflow",
+      items: [
+        {
+          label: "Print Pocket Card",
+          onSelect: () => $("habits-print-ledger-btn")?.click(),
+        },
+      ],
+    });
+    toolbarRight.append(moreBtn);
+  }
 }

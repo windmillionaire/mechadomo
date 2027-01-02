@@ -29,10 +29,11 @@ def test_travel_db_pragmas_version_and_downgrade_refusal(tmp_path: Path) -> None
         assert int(conn.execute("PRAGMA synchronous;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA foreign_keys;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA busy_timeout;").fetchone()[0]) > 0
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 3
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 4
         tables = {str(r["name"]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         assert "api_usage" in tables
     assert "local_address" in _table_cols(db, "schedule_items")
+    assert "proposals_json" in _table_cols(db, "turns")
 
     with db.connect() as conn:
         conn.execute("PRAGMA user_version = 99;")
@@ -132,15 +133,16 @@ def test_travel_legacy_user_version_zero_upgrade_and_idempotency(tmp_path: Path)
     assert "vote" in _table_cols(db, "schedule_item_approvals")
     assert "timezone" in _table_cols(db, "trip_legs")
     assert "local_address" in _table_cols(db, "schedule_items")
+    assert "proposals_json" in _table_cols(db, "turns")
     assert {"id", "user_id", "workflow", "model", "total_tokens", "cost_usd"} <= _table_cols(db, "api_usage")
     with db.connect() as conn:
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 3
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 4
 
     db2 = Database(db_path)
     legs = db2.list_legs("trp_old")
     assert len(legs) == 1 and legs[0]["name"] == "Kyoto" and legs[0]["timezone"] == ""
 
-    # Simulated v1 DB (already migrated to user_version=1, without api_usage) upgrades cleanly to v3
+    # Simulated v1 DB (already migrated to user_version=1, without api_usage) upgrades cleanly to v4
     v1_path = tmp_path / "v1_travel.db"
     db_v1 = Database(v1_path)
     with db_v1.connect() as conn:
@@ -149,10 +151,11 @@ def test_travel_legacy_user_version_zero_upgrade_and_idempotency(tmp_path: Path)
     db_upgraded = Database(v1_path)
     assert {"id", "user_id", "workflow", "total_tokens", "cost_usd"} <= _table_cols(db_upgraded, "api_usage")
     assert "local_address" in _table_cols(db_upgraded, "schedule_items")
+    assert "proposals_json" in _table_cols(db_upgraded, "turns")
     with db_upgraded.connect() as conn:
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 3
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 4
 
-    # Simulated v2 DB (already at user_version=2, schedule_items missing local_address) upgrades cleanly to v3
+    # Simulated v2 DB (already at user_version=2, schedule_items missing local_address) upgrades cleanly to v4
     v2_path = tmp_path / "v2_travel.db"
     db_v2 = Database(v2_path)
     with db_v2.connect() as conn:
@@ -167,8 +170,9 @@ def test_travel_legacy_user_version_zero_upgrade_and_idempotency(tmp_path: Path)
         conn.execute("PRAGMA user_version = 2;")
     db_v3 = Database(v2_path)
     assert "local_address" in _table_cols(db_v3, "schedule_items")
+    assert "proposals_json" in _table_cols(db_v3, "turns")
     with db_v3.connect() as conn:
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 3
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 4
     migrated_item = db_v3.get_schedule_item("trp_v2", "itm_v2")
     assert migrated_item is not None
     assert migrated_item["address"] == "118 Nabeyacho, Kyoto"

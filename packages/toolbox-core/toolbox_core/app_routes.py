@@ -21,6 +21,7 @@ import tempfile
 import threading
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,6 +36,7 @@ from toolbox_core.agent_runner import (
     format_recovery_transcript,
     format_sse_event,
     suppress_feedback_scope,
+    turn_user_email_scope,
 )
 from toolbox_core.auth import (
     GOOGLE_REDIRECT_AUTH_PATH,
@@ -56,6 +58,14 @@ from toolbox_core.config import (
 )
 from toolbox_core.csp import CSPPolicy, build_csp_header
 from toolbox_core.csv_safe import sanitize_csv_row
+from toolbox_core.memory import (
+    SAVE_MEMORY_CARD_ACTION,
+    MemoryBridgeClient,
+    SaveMemoryCardPayload,
+    apply_save_memory_card,
+    register_memory_routes,
+    undo_save_memory_card,
+)
 from toolbox_core.overrides import clear_override_caches, get_override_errors
 from toolbox_core.preferences import (
     MAX_APP_AI_NOTES_LEN,
@@ -64,6 +74,7 @@ from toolbox_core.preferences import (
     resolve_settings_suite_prefs_db,
 )
 from toolbox_core.proposals import (
+    ProposalApplyResult,
     ProposalError,
     ProposalRegistry,
     ProposalUndoExpiredError,
@@ -97,6 +108,10 @@ from toolbox_core.ui import (
 )
 
 logger = logging.getLogger("toolbox_core.app_routes")
+
+_DEV_SAMPLE_SCENARIO_ENV = "TOOLBOX_DEV_SAMPLE_SCENARIO"
+_DEV_SAMPLE_ROLE_ENV = "TOOLBOX_DEV_SAMPLE_ROLE"
+_DEV_SAMPLE_OPTOUT_COOKIE = "tb_dev_sample_optout"
 
 _HEAD_MARKERS: tuple[str, ...] = ("<!-- TOOLBOX_UI_HEAD -->", "<!-- toolbox:ui-head -->")
 _OPTIONAL_BODY = Body(default=None)
@@ -296,6 +311,25 @@ def make_current_user_dependency(
                     detail="Access removed from allowlist.",
                     headers={"Set-Cookie": revoked_clear_header},
                 )
+
+        if claims is None:
+            dev_auto_sample = getattr(request.app.state, "_dev_auto_sample_enter", None)
+            if callable(dev_auto_sample):
+                auto_sample_user = dev_auto_sample(request, response)
+                if isinstance(auto_sample_user, Mapping):
+                    user_dict = dict(auto_sample_user)
+                    sim_role = str(user_dict.get("role") or "member")
+                    actor_email = str(user_dict.get("actor_email") or "")
+                    actor_name = str(user_dict.get("actor_name") or "")
+                    scenario = str(user_dict.get("sample_scenario") or "")
+                    finalized = _finalize_user(user_dict, request)
+                    finalized["role"] = sim_role
+                    finalized["is_admin"] = sim_role == "admin"
+                    finalized["is_sample_workspace"] = True
+                    finalized["actor_email"] = actor_email
+                    finalized["actor_name"] = actor_name
+                    finalized["sample_scenario"] = scenario
+                    return finalized
 
         if allow_implicit_dev_bypass and is_dev_bypass_allowed(
             settings.dev_bypass_email, settings.secure_cookies, request=request
@@ -762,12 +796,26 @@ def register_auth_routes(
             session_name = str(user.get("name") or name)
             token = signer.sign_session(uid, email, role, name=session_name)
             signer.set_session_cookie(response, token, secure=settings.secure_cookies)
+            response.delete_cookie(_DEV_SAMPLE_OPTOUT_COOKIE, path="/")
             touch_activity(settings.activity_file, data_dir=settings.data_dir)
             return _build_login_payload(user, request)
 
     @app.post("/api/auth/logout")
-    def auth_logout(response: Response) -> dict[str, bool]:
+    def auth_logout(request: Request, response: Response) -> dict[str, bool]:
         signer.clear_session_cookie(response, secure=settings.secure_cookies)
+        if os.environ.get(_DEV_SAMPLE_SCENARIO_ENV, "").strip() and is_dev_bypass_allowed(
+            settings.dev_bypass_email,
+            settings.secure_cookies,
+            request=request,
+        ):
+            response.set_cookie(
+                _DEV_SAMPLE_OPTOUT_COOKIE,
+                "1",
+                httponly=True,
+                samesite="lax",
+                secure=False,
+                path="/",
+            )
         return {"ok": True}
 
     if sample_provider is not None:
@@ -832,6 +880,68 @@ def register_auth_routes(
                 return {}
             res = _invoke_cb(sample_provider.seed, sample_user, scenario_key, request, request=request)
             return dict(res) if isinstance(res, Mapping) else {}
+
+        dev_sample_lock = threading.Lock()
+        dev_sample_seeded: set[str] = set()
+
+        def _dev_auto_sample_enter(request: Request, response: Response) -> dict[str, Any] | None:
+            raw_scenario = os.environ.get(_DEV_SAMPLE_SCENARIO_ENV, "").strip().lower()
+            if not raw_scenario or raw_scenario in {"0", "false", "no", "off"}:
+                return None
+            if request.cookies.get(_DEV_SAMPLE_OPTOUT_COOKIE) == "1":
+                return None
+            if not is_dev_bypass_allowed(
+                settings.dev_bypass_email,
+                settings.secure_cookies,
+                request=request,
+            ):
+                return None
+
+            actor_email = str(settings.dev_bypass_email or "").strip().lower()
+            if "@" not in actor_email:
+                return None
+            actor_name = actor_email.split("@")[0]
+
+            raw_role = os.environ.get(_DEV_SAMPLE_ROLE_ENV, "member").strip().lower() or "member"
+            sim_role = raw_role if raw_role in VALID_SAMPLE_ROLES else "member"
+
+            scenario_arg = "" if raw_scenario in {"1", "true", "yes", "on", "default"} else raw_scenario
+            try:
+                sc = sample_provider.resolve_scenario(scenario_arg or None)
+            except ValueError:
+                logger.warning(
+                    "Unknown %s=%r for %s; falling back to default scenario %r",
+                    _DEV_SAMPLE_SCENARIO_ENV,
+                    raw_scenario,
+                    settings.app_key,
+                    sample_provider.default_scenario_key,
+                )
+                sc = sample_provider.resolve_scenario(None)
+
+            with dev_sample_lock:
+                sample_user = _provision_sample_user(
+                    actor_email=actor_email,
+                    actor_name=actor_name,
+                    role=sim_role,
+                    scenario=sc.key,
+                    request=request,
+                )
+                seed_key = f"{sample_user['email']}::{sc.key}"
+                if seed_key not in dev_sample_seeded:
+                    _apply_sample_seed(
+                        sample_user,
+                        sc.key,
+                        request,
+                        force_reset=False,
+                    )
+                    dev_sample_seeded.add(seed_key)
+
+            sample_user["uid"] = str(sample_user.get("uid") or sample_user.get("id") or sample_user["email"])
+            _sign_sample_cookie(response, sample_user)
+            touch_activity(settings.activity_file, data_dir=settings.data_dir)
+            return sample_user
+
+        app.state._dev_auto_sample_enter = _dev_auto_sample_enter
 
         @app.get("/api/auth/sample-launch")
         def auth_sample_launch(
@@ -965,6 +1075,7 @@ def register_auth_routes(
                 force_reset=bool(explicit_scenario),
             )
             _sign_sample_cookie(response, sample_user)
+            response.delete_cookie(_DEV_SAMPLE_OPTOUT_COOKIE, path="/")
             touch_activity(settings.activity_file, data_dir=settings.data_dir)
             return _build_login_payload(sample_user, request)
 
@@ -1010,6 +1121,7 @@ def register_auth_routes(
             if scenario_changed:
                 _apply_sample_seed(sample_user, next_scenario, request, force_reset=True)
             _sign_sample_cookie(response, sample_user)
+            response.delete_cookie(_DEV_SAMPLE_OPTOUT_COOKIE, path="/")
             touch_activity(settings.activity_file, data_dir=settings.data_dir)
             return _build_login_payload(sample_user, request)
 
@@ -1042,6 +1154,8 @@ def register_auth_routes(
                 request=request,
             )
             counts = _apply_sample_seed(sample_user, sc.key, request, force_reset=True)
+            with dev_sample_lock:
+                dev_sample_seeded.clear()
             _sign_sample_cookie(response, sample_user)
             touch_activity(settings.activity_file, data_dir=settings.data_dir)
             return {"ok": True, "scenario": sc.key, "counts": counts}
@@ -1128,6 +1242,13 @@ class _ApplyProposalPayload(BaseModel):
     title: str = ""
     summary: str = ""
     payload: dict[str, Any] | None = None
+    payload_overrides: dict[str, Any] | None = None
+
+
+_MEMORY_PROPOSAL_CTX: ContextVar[dict[str, Any] | None] = ContextVar(
+    "toolbox_memory_proposal_ctx",
+    default=None,
+)
 
 
 class _BatchApplyProposalsPayload(BaseModel):
@@ -1208,6 +1329,62 @@ def register_advisor_routes(
     user_dep = Depends(get_current_user)
     proposal_cache: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
     cache_lock = threading.Lock()
+    advisor_app_key = str(getattr(settings, "app_key", "") or proposal_registry.app_key or "").strip().lower()
+    fallback_mem_client = MemoryBridgeClient(settings=settings)
+
+    def _get_mem_client() -> MemoryBridgeClient:
+        attached = getattr(app.state, "memory_bridge_client", None)
+        if attached is not None and hasattr(attached, "is_configured"):
+            return attached
+        return fallback_mem_client
+
+    if advisor_app_key != "memory" and not proposal_registry.has(SAVE_MEMORY_CARD_ACTION):
+
+        def _apply_shared_memory_card(payload: SaveMemoryCardPayload, _ctx: Any) -> ProposalApplyResult:
+            mctx = _MEMORY_PROPOSAL_CTX.get()
+            if not mctx:
+                raise ProposalError("Memory proposal context is unavailable.", status_code=500)
+            client: MemoryBridgeClient = mctx["client"]
+            if not client.is_configured:
+                raise ProposalError("Memory bridge is not configured.", status_code=503)
+            return apply_save_memory_card(
+                payload,
+                email=str(mctx["email"]),
+                app_key=str(mctx["app_key"]),
+                client=client,
+                deck_override=str(mctx.get("deck_override") or ""),
+            )
+
+        def _undo_shared_memory_card(undo_payload: dict[str, Any], _ctx: Any) -> ProposalApplyResult:
+            mctx = _MEMORY_PROPOSAL_CTX.get()
+            if not mctx:
+                raise ProposalError("Memory proposal context is unavailable.", status_code=500)
+            client: MemoryBridgeClient = mctx["client"]
+            if not client.is_configured:
+                raise ProposalError("Memory bridge is not configured.", status_code=503)
+            return undo_save_memory_card(
+                undo_payload,
+                email=str(mctx["email"]),
+                client=client,
+            )
+
+        proposal_registry.register(
+            SAVE_MEMORY_CARD_ACTION,
+            schema=SaveMemoryCardPayload,
+            description="Save 1 or more spaced-repetition flashcards into the user's Memory app.",
+            apply_fn=_apply_shared_memory_card,
+            undo_fn=_undo_shared_memory_card,
+            risk="low",
+            refresh_hints=("memory",),
+        )
+    if advisor_app_key != "memory" and not getattr(app.state, "_memory_routes_registered", False):
+        register_memory_routes(
+            app,
+            settings=settings,
+            get_current_user=get_current_user,
+            app_key=advisor_app_key or "app",
+            client=_get_mem_client(),
+        )
 
     has_threads = (
         store is not None
@@ -1314,11 +1491,16 @@ def register_advisor_routes(
             if not isinstance(item, Mapping):
                 continue
             prop = dict(item)
+            action_name = str(prop.get("action") or "").strip().lower()
+            if action_name == SAVE_MEMORY_CARD_ACTION:
+                if advisor_app_key == "memory" or not _get_mem_client().is_configured:
+                    continue
+                out.append(prop)
+                continue
             if proposal_filter is not None:
                 if not proposal_filter(prop):
                     continue
             elif filter_unregistered_proposals:
-                action_name = str(prop.get("action") or "").strip()
                 if not proposal_registry.has(action_name):
                     continue
             out.append(prop)
@@ -1562,7 +1744,7 @@ def register_advisor_routes(
                         except (TypeError, ValueError):
                             pass
 
-                with suppress_feedback_scope(is_sample_user(user)):
+                with suppress_feedback_scope(is_sample_user(user)), turn_user_email_scope(user_email):
                     async for ev in runner.stream_turn(**stream_kwargs):
                         ev_type = ev.get("type")
                         if ev_type == "proposals":
@@ -1802,6 +1984,12 @@ def register_advisor_routes(
         ).strip()
         ctx = _proposal_ctx(user, request, body)
 
+        deck_override = (
+            str(body.payload_overrides.get("deck") or "").strip()
+            if isinstance(body.payload_overrides, Mapping)
+            else ""
+        )
+
         def _tx() -> tuple[bool, dict[str, Any]]:
             stored = _load_proposal(owner_key, lookup_id) if lookup_id else None
             if stored is not None:
@@ -1829,14 +2017,29 @@ def register_advisor_routes(
                 except ProposalError as exc:
                     raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
+            if deck_override and str(envelope.get("action") or "").strip().lower() == SAVE_MEMORY_CARD_ACTION:
+                updated_payload = dict(envelope.get("payload") or {})
+                updated_payload["deck"] = deck_override
+                envelope = {**envelope, "payload": updated_payload}
+
             res = proposal_registry.apply_one(envelope, context=ctx, raise_on_error=True)
             _persist_proposal(owner_key, res["proposal"])
             return False, res
 
+        mem_tok = _MEMORY_PROPOSAL_CTX.set(
+            {
+                "email": str(user.get("email") or ""),
+                "app_key": advisor_app_key,
+                "client": _get_mem_client(),
+                "deck_override": deck_override,
+            }
+        )
         try:
             already_applied, outcome = _run_in_tx(_tx)
         except ProposalError as exc:
             _raise_proposal_error(exc, ctx)
+        finally:
+            _MEMORY_PROPOSAL_CTX.reset(mem_tok)
 
         if already_applied:
             raw_meta = outcome.get("meta")
@@ -1916,7 +2119,18 @@ def register_advisor_routes(
                     _persist_proposal(owner_key, prop)
             return batch_res
 
-        batch_res = _run_in_tx(_tx)
+        mem_tok = _MEMORY_PROPOSAL_CTX.set(
+            {
+                "email": str(user.get("email") or ""),
+                "app_key": advisor_app_key,
+                "client": _get_mem_client(),
+                "deck_override": "",
+            }
+        )
+        try:
+            batch_res = _run_in_tx(_tx)
+        finally:
+            _MEMORY_PROPOSAL_CTX.reset(mem_tok)
         for prop in batch_res.get("applied") or []:
             if isinstance(prop, Mapping):
                 _cache_proposal(owner_key, prop)
@@ -1980,12 +2194,22 @@ def register_advisor_routes(
             _persist_proposal(owner_key, res["proposal"])
             return res
 
+        mem_tok = _MEMORY_PROPOSAL_CTX.set(
+            {
+                "email": str(user.get("email") or ""),
+                "app_key": advisor_app_key,
+                "client": _get_mem_client(),
+                "deck_override": "",
+            }
+        )
         try:
             res = _run_in_tx(_tx)
         except ProposalUndoExpiredError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ProposalError as exc:
             _raise_proposal_error(exc, ctx)
+        finally:
+            _MEMORY_PROPOSAL_CTX.reset(mem_tok)
 
         updated = res["proposal"]
         _cache_proposal(owner_key, updated)

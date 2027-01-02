@@ -187,6 +187,16 @@ _FALLBACK_APP_META: dict[str, dict[str, Any]] = {
         "port": 8210,
         "order": 14,
     },
+    "memory": {
+        "name": "Memory",
+        "category": "learning",
+        "group": "advisor",
+        "accent_light": "#146350",
+        "accent_dark": "#66d4b8",
+        "subdomain": "memory",
+        "port": 8220,
+        "order": 15,
+    },
 }
 
 _CATALOG_CACHE_LOCK = threading.Lock()
@@ -1259,6 +1269,8 @@ class BaseToolboxSettings:
     share_worker_url: str = ""
     share_public_origin: str = ""
     share_api_token: str = ""
+    memory_bridge_url: str = ""
+    memory_bridge_token: str = ""
     suite_prefs_db: Path | None = None
     _policy_cache: AllowlistPolicyCache = field(init=False, repr=False, compare=False)
 
@@ -1341,6 +1353,25 @@ class BaseToolboxSettings:
             and self.effective_share_public_origin
             and (self.share_api_token or "").strip()
         )
+
+    @property
+    def memory_configured(self) -> bool:
+        return bool(
+            (self.memory_bridge_url or "").strip() and (self.memory_bridge_token or "").strip()
+        )
+
+    @property
+    def effective_memory_origin(self) -> str:
+        clean_domain = _clean_base_domain(self.base_domain)
+        if clean_domain:
+            return f"https://memory.{clean_domain}"
+        wake_parts = _extract_domain_from_wake(self.wake_origin)
+        if wake_parts is not None:
+            scheme, domain, port_suffix = wake_parts
+            return f"{scheme}://memory.{domain}{port_suffix}"
+        from toolbox_core.bridges import derive_bridge_base_url
+
+        return derive_bridge_base_url(self.memory_bridge_url)
 
     def resolve_suite_prefs_db(self) -> Path:
         if self.suite_prefs_db is not None:
@@ -1520,6 +1551,8 @@ def load_base_settings_kwargs(
         "share_worker_url": os.environ.get("SHARE_WORKER_URL", "").strip().rstrip("/"),
         "share_public_origin": os.environ.get("SHARE_PUBLIC_ORIGIN", "").strip().rstrip("/"),
         "share_api_token": os.environ.get("SHARE_API_TOKEN", "").strip(),
+        "memory_bridge_url": os.environ.get("MEMORY_BRIDGE_URL", "").strip().rstrip("/"),
+        "memory_bridge_token": os.environ.get("MEMORY_BRIDGE_TOKEN", "").strip(),
         "suite_prefs_db": resolve_suite_prefs_db_path(data_dir),
     }
 

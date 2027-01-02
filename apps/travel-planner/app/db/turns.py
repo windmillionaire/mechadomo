@@ -25,6 +25,7 @@ class TurnsMixin(DatabaseBase):
                 d = dict(r)
                 d["attachments"] = json.loads(d.pop("attachments_json") or "[]")
                 d["steps"] = json.loads(d.pop("steps_json") or "[]")
+                d["proposals"] = json.loads(d.pop("proposals_json", "[]") or "[]")
                 out.append(d)
             return out
 
@@ -79,6 +80,7 @@ class TurnsMixin(DatabaseBase):
             d = dict(row)
             d["attachments"] = attachments
             d["steps"] = []
+            d["proposals"] = []
             return d
 
     def finish_turn(
@@ -88,6 +90,7 @@ class TurnsMixin(DatabaseBase):
         status: str,
         response_md: str,
         steps: list[dict[str, Any]],
+        proposals: list[dict[str, Any]] | None = None,
         error: str = "",
         input_tokens: int = 0,
         output_tokens: int = 0,
@@ -99,7 +102,7 @@ class TurnsMixin(DatabaseBase):
             conn.execute(
                 """
                 UPDATE turns
-                SET status = ?, response_md = ?, steps_json = ?, error = ?,
+                SET status = ?, response_md = ?, steps_json = ?, proposals_json = ?, error = ?,
                     input_tokens = ?, output_tokens = ?, thinking_tokens = ?,
                     cache_read_tokens = ?, duration_seconds = ?
                 WHERE id = ?
@@ -108,6 +111,7 @@ class TurnsMixin(DatabaseBase):
                     status,
                     response_md,
                     json.dumps(steps),
+                    json.dumps(proposals or []),
                     error,
                     input_tokens,
                     output_tokens,
@@ -117,6 +121,47 @@ class TurnsMixin(DatabaseBase):
                     turn_id,
                 ),
             )
+
+    def find_turn_proposal(self, trip_id: str, proposal_id: str) -> tuple[str, dict[str, Any]] | None:
+        pid = (proposal_id or "").strip()
+        if not pid:
+            return None
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT id, proposals_json FROM turns WHERE trip_id = ? ORDER BY seq DESC",
+                (trip_id,),
+            ).fetchall()
+            for r in rows:
+                props = json.loads(r["proposals_json"] or "[]")
+                for p in props:
+                    if isinstance(p, dict) and str(p.get("id") or "") == pid:
+                        return str(r["id"]), dict(p)
+        return None
+
+    def replace_turn_proposal(self, trip_id: str, proposal_id: str, updated: dict[str, Any]) -> bool:
+        pid = (proposal_id or "").strip()
+        if not pid:
+            return False
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT id, proposals_json FROM turns WHERE trip_id = ? ORDER BY seq DESC",
+                (trip_id,),
+            ).fetchall()
+            for r in rows:
+                props = json.loads(r["proposals_json"] or "[]")
+                changed = False
+                for i, p in enumerate(props):
+                    if isinstance(p, dict) and str(p.get("id") or "") == pid:
+                        props[i] = dict(updated)
+                        changed = True
+                        break
+                if changed:
+                    conn.execute(
+                        "UPDATE turns SET proposals_json = ? WHERE id = ?",
+                        (json.dumps(props), r["id"]),
+                    )
+                    return True
+        return False
 
     def get_agent_session(self, trip_id: str, user_id: str) -> dict[str, Any] | None:
         with self.connect() as conn:

@@ -1,5 +1,5 @@
-import { formatModelLabel, scrollIntoViewSafe, showToast } from "toolbox-ui";
-import { apiFetch, apiJson } from "./api.js";
+import { formatModelLabel, openRememberDialog, scrollIntoViewSafe, showToast, tbIcon } from "toolbox-ui";
+import { apiFetch, apiJson, memoryApiFetch } from "./api.js";
 import { INTELLIGIBILITY_META, actions, getActiveProfile, state } from "./state.js";
 
 // ── Session TTS Blob Cache (avoids repeat fetches during Dual-Track replay) ──
@@ -153,59 +153,6 @@ export async function fetchPhraseAudioUrl(text, voiceDialect, speed = "normal") 
   const url = URL.createObjectURL(blob);
   _cachePhraseUrl(cacheKey, url);
   return url;
-}
-
-export async function playCardAudio(
-  cardId,
-  speed = "normal",
-  btn = null,
-  { onProgress = null, onStatus = null, onEnd = null } = {},
-) {
-  stopActiveAudio();
-  const labelSpan = btn?.querySelector("span") || btn;
-  const orig = labelSpan ? labelSpan.textContent : "";
-  if (btn) btn.disabled = true;
-  if (labelSpan) labelSpan.textContent = "Loading...";
-  onStatus?.("Loading audio...");
-
-  let cancelled = false;
-  state.activeAudioCleanup = () => {
-    cancelled = true;
-    onProgress?.(0);
-    onEnd?.();
-  };
-
-  try {
-    const resp = await apiFetch(
-      `/api/tts/card/${encodeURIComponent(cardId)}?speed=${encodeURIComponent(speed)}`,
-    );
-    if (cancelled) return;
-    if (!resp.ok) {
-      const err = await resp.json().catch(() => ({}));
-      throw new Error(err.detail || `TTS error (${resp.status})`);
-    }
-    const blob = await resp.blob();
-    if (cancelled) return;
-    const blobUrl = URL.createObjectURL(blob);
-    if (btn) btn.disabled = false;
-    if (labelSpan) labelSpan.textContent = orig;
-    onStatus?.(speed === "slow" ? "Playing 0.75×..." : "Playing native...");
-    await playResolvedAudioUrl(blobUrl, {
-      revokeOnStop: true,
-      onProgress,
-      onDone: () => onEnd?.(),
-      isCancelled: () => cancelled,
-    });
-  } catch (err) {
-    if (!cancelled) {
-      showToast(`Could not play native audio: ${err.message || "check GEMINI_API_KEY"}`, {
-        tone: "danger",
-      });
-    }
-  } finally {
-    if (btn) btn.disabled = false;
-    if (labelSpan) labelSpan.textContent = orig;
-  }
 }
 
 export async function playPhraseAudio(
@@ -1034,6 +981,38 @@ export function renderFeedbackCard(
         });
       });
       btnGroup.append(selfBtn);
+    }
+
+    if (state.memoryEnabled && refPhrase) {
+      const remBtn = document.createElement("button");
+      remBtn.type = "button";
+      remBtn.className = "btn btn-ghost btn-sm";
+      const rSpan = document.createElement("span");
+      rSpan.textContent = "Remember";
+      remBtn.append(tbIcon("memory", "sm"), rSpan);
+      remBtn.addEventListener("click", () => {
+        const prof = getActiveProfile();
+        const pid = String(prof?.id || "");
+        const origin = window.location.origin;
+        const sourceUrl = `${origin}/#tab=speak&profile=${encodeURIComponent(pid)}&phrase=${encodeURIComponent(refPhrase.slice(0, 240))}&dialect=${encodeURIComponent(dialect)}`;
+        openRememberDialog({
+          defaultDeck: prof?.name || "Language",
+          front: String(attempt.prompt_text || "Say this naturally").slice(0, 400),
+          back: refPhrase,
+          notes: [attempt.headline, attempt.natural_alt ? `Local phrasing: ${attempt.natural_alt}` : ""]
+            .filter(Boolean)
+            .join("\n\n"),
+          tags: ["speak"],
+          ttsDialect: dialect,
+          sourceId: pid,
+          sourceRef: { profile_id: pid, phrase: refPhrase.slice(0, 240), dialect },
+          sourceLabel: prof?.name || "Language Lab",
+          sourceUrl,
+          apiFetch: memoryApiFetch,
+          onSaved: () => actions.loadProfiles?.(),
+        });
+      });
+      btnGroup.append(remBtn);
     }
 
     btnGroup.append(stopBtn);

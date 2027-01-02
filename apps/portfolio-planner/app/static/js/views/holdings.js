@@ -1,6 +1,12 @@
 /* Holdings & Accounts views: filter/sort toolbar, By-Account cards, and Cross-Account Consolidated table. */
 
-import { preserveViewportState, sortRows, wireSortableTable } from "toolbox-ui";
+import {
+  createCardActions,
+  createOverflowButton,
+  preserveViewportState,
+  sortRows,
+  wireSortableTable,
+} from "toolbox-ui";
 import { fmtPct, fmtUsd } from "../../charts.js";
 import { api } from "../api.js";
 import {
@@ -8,8 +14,6 @@ import {
   confirmAction,
   el,
   makeDafPillContent,
-  makeRobotIcon,
-  makeUiIcon,
   showToast,
   taxBucketLabel,
   taxBucketPillClass,
@@ -475,6 +479,37 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
         ? `${fmtUsd(r.unrealized_gain_usd, true)}${gainPct != null ? ` (${fmtPct(gainPct, true)})` : ""}`
         : "";
 
+    /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+    const consolidatedPrimary = [
+      {
+        label: "Ask",
+        icon: "robot",
+        variant: "ai",
+        className: "ask-advisor-link",
+        title: `Ask AI Advisor about ${r.ticker}`,
+        ariaLabel: `Ask AI Advisor about ${r.ticker}`,
+        onClick: () => {
+          const acctStr = r.accounts.map((a) => `${a.name} [${taxBucketLabel(a.tax_bucket)}] ${fmtUsd(a.value_usd)}`).join(", ");
+          actions.openAdvisorWithPrompt(
+            `Analyze my consolidated ${r.ticker} position across accounts: total ${fmtUsd(r.effective_value_usd)} (${fmtPct(r.portfolio_pct)} of portfolio), combined unrealized G/L ${r.unrealized_gain_usd != null ? fmtUsd(r.unrealized_gain_usd, true) : "not tracked"}, held in ${acctStr}. Review cross-account tax placement, concentration, and any wash-sale overlap.`,
+          );
+        },
+      },
+    ];
+    /** @type {import("toolbox-ui").ActionMenuItem[]} */
+    const consolidatedOverflow = [
+      {
+        label: "By Account",
+        icon: "arrow-right",
+        onSelect: () => jumpToHoldingsFiltered({ q: r.ticker !== "—" ? r.ticker : r.name, view: "by_account" }),
+      },
+      {
+        label: "Classify",
+        icon: "filter",
+        onSelect: () => openClassifyDialog(r.primaryHolding),
+      },
+    ];
+
     tbody.append(
       el(
         "tr",
@@ -596,37 +631,13 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
         el(
           "td",
           { className: "actions-cell holding-col-actions", "data-label": "Actions" },
-          el(
-            "div",
-            { className: "row-inline holding-actions-bar" },
-            el(
-              "button",
-              {
-                type: "button",
-                className: "btn btn-ai btn-sm ask-advisor-link",
-                onClick: () => {
-                  const acctStr = r.accounts.map((a) => `${a.name} [${taxBucketLabel(a.tax_bucket)}] ${fmtUsd(a.value_usd)}`).join(", ");
-                  actions.openAdvisorWithPrompt(
-                    `Analyze my consolidated ${r.ticker} position across accounts: total ${fmtUsd(r.effective_value_usd)} (${fmtPct(r.portfolio_pct)} of portfolio), combined unrealized G/L ${r.unrealized_gain_usd != null ? fmtUsd(r.unrealized_gain_usd, true) : "not tracked"}, held in ${acctStr}. Review cross-account tax placement, concentration, and any wash-sale overlap.`,
-                  );
-                },
-              },
-              makeRobotIcon(14),
-              el("span", { textContent: "Ask" }),
-            ),
-            el("button", {
-              type: "button",
-              className: "btn btn-sm holding-mobile-classify-btn",
-              textContent: "Classify",
-              onClick: () => openClassifyDialog(r.primaryHolding),
-            }),
-            el("button", {
-              type: "button",
-              className: "btn btn-sm holding-mobile-accounts-btn",
-              textContent: "By Account",
-              onClick: () => jumpToHoldingsFiltered({ q: r.ticker !== "—" ? r.ticker : r.name, view: "by_account" }),
-            }),
-          ),
+          createCardActions({
+            primary: consolidatedPrimary,
+            overflow: consolidatedOverflow,
+            ariaLabel: `Actions for ${r.ticker}`,
+            moreLabel: `More actions for ${r.ticker}`,
+            className: "holding-card-actions",
+          }),
         ),
       ),
     );
@@ -658,7 +669,7 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
   container.append(
     el(
       "div",
-      { className: "card" },
+      { className: "card consolidated-holdings-card" },
       el(
         "div",
         { className: "card-header" },
@@ -769,7 +780,7 @@ function _renderAccountsListBody() {
     shownHoldings += filteredHoldings.length;
 
     const snap = acc.latest_snapshot;
-    const card = el("div", { className: "card" });
+    const card = el("div", { className: "card account-card" });
 
     const badges = [
       el("span", { className: `pill ${taxBucketPillClass(acc.tax_bucket)}`, textContent: taxBucketLabel(acc.tax_bucket) }),
@@ -795,52 +806,43 @@ function _renderAccountsListBody() {
       badges.push(el("span", { className: "account-meta-inline muted num", textContent: metaParts.join(" · ") }));
     }
 
-    const headerActions = el(
-      "div",
-      { className: "row-inline" },
-      el("strong", { className: "num", style: { fontSize: "1.05rem" }, textContent: fmtUsd(acc.total_value_usd) }),
-      el("button", {
-        type: "button",
-        className: "btn btn-sm",
-        textContent: "+ Holding",
-        onClick: () => openHoldingDialog(null, acc),
-      }),
-      el("button", {
-        type: "button",
-        className: "btn btn-sm",
-        textContent: "History",
-        title: "Inspect or delete dated snapshots for this account",
-        onClick: () => openSnapshotsDialog(acc),
-      }),
-      el("button", {
-        type: "button",
-        className: "btn btn-sm",
-        textContent: "Edit Account",
-        onClick: () => openAccountDialog(acc),
-      }),
-    );
+    /** @type {import("toolbox-ui").ActionMenuItem[]} */
+    const accountMenuItems = [
+      {
+        label: "Snapshot History",
+        icon: "archive",
+        onSelect: () => openSnapshotsDialog(acc),
+      },
+      {
+        label: "Edit Account",
+        icon: "edit",
+        onSelect: () => openAccountDialog(acc),
+      },
+    ];
 
     if (snap && snap.has_raw_file) {
-      headerActions.append(
-        el("button", {
-          type: "button",
-          className: "btn btn-sm",
-          textContent: "Purge Raw PDF/CSV",
-          onClick: async () => {
+      accountMenuItems.push({
+        label: "Purge Raw PDF/CSV",
+        icon: "ban",
+        onSelect: async () => {
+          try {
             await api(`/api/snapshots/${snap.id}/purge-raw-file`, { method: "POST" });
             await actions.refreshOverview();
             showToast("Deleted raw statement file from disk.");
-          },
-        }),
-      );
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        },
+      });
     }
 
-    headerActions.append(
-      el("button", {
-        type: "button",
-        className: "btn btn-ghost btn-sm text-danger",
-        textContent: "Delete",
-        onClick: async () => {
+    accountMenuItems.push(
+      { divider: true },
+      {
+        label: "Delete Account",
+        icon: "trash",
+        tone: "danger",
+        onSelect: async () => {
           const ok = await confirmAction({
             title: `Delete "${acc.name}"?`,
             body: "This permanently removes the account and all of its dated snapshots.",
@@ -856,6 +858,25 @@ function _renderAccountsListBody() {
             showToast(err.message, true);
           }
         },
+      },
+    );
+
+    const headerActions = el(
+      "div",
+      { className: "row-inline account-card-actions" },
+      el("strong", { className: "num account-card-total", textContent: fmtUsd(acc.total_value_usd) }),
+      el(
+        "button",
+        {
+          type: "button",
+          className: "btn btn-sm account-add-holding-btn",
+          onClick: () => openHoldingDialog(null, acc),
+        },
+        el("span", { textContent: "+ Holding" }),
+      ),
+      createOverflowButton({
+        ariaLabel: `More actions for ${acc.name}`,
+        items: accountMenuItems,
       }),
     );
 
@@ -918,6 +939,77 @@ function _renderAccountsListBody() {
         const mobileMetaParts = [];
         if (h.shares != null) mobileMetaParts.push(`${Number(h.shares).toLocaleString("en-US", { maximumFractionDigits: 3 })} shares`);
         if (splitsSummary) mobileMetaParts.push(splitsSummary);
+
+        const holdingLabel = h.ticker || h.name;
+        /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+        const holdingPrimary = [
+          {
+            label: "Ask",
+            icon: "robot",
+            variant: "ai",
+            className: "ask-advisor-link",
+            title: `Ask AI Advisor about ${holdingLabel}`,
+            ariaLabel: `Ask AI Advisor about ${holdingLabel}`,
+            onClick: () => {
+              const gainStr = h.unrealized_gain_usd != null ? `unrealized G/L ${fmtUsd(h.unrealized_gain_usd, true)}` : "no cost basis recorded";
+              actions.openAdvisorWithPrompt(
+                `Analyze my ${holdingLabel} position (${fmtUsd(h.effective_value_usd)} in ${acc.name} [${taxBucketLabel(acc.tax_bucket)}], ${gainStr}). Review tax placement, concentration/overlap, and whether I should hold, trim, or gift it.`,
+              );
+            },
+          },
+        ];
+        /** @type {import("toolbox-ui").ActionMenuItem[]} */
+        const holdingOverflow = [
+          {
+            label: "Edit",
+            icon: "edit",
+            onSelect: () => openHoldingDialog(h, acc),
+          },
+          {
+            label: "Classify",
+            icon: "filter",
+            onSelect: () => openClassifyDialog(h),
+          },
+          { divider: true },
+          {
+            label: "Delete",
+            icon: "trash",
+            tone: "danger",
+            onSelect: async () => {
+              const snapId = h.snapshot_id || snap?.id;
+              const backup = {
+                ticker: h.ticker || "",
+                name: h.name,
+                shares: h.shares,
+                price_usd: h.price_usd,
+                market_value_usd: h.market_value_usd,
+                cost_basis_usd: h.cost_basis_usd,
+                is_cash: Boolean(h.is_cash),
+                has_short_term_lots: Boolean(h.has_short_term_lots),
+                rebalance_policy: h.rebalance_policy || "normal",
+                daf_priority: Boolean(h.daf_priority),
+                notes: h.notes || "",
+              };
+              try {
+                await api(`/api/holdings/${h.id}`, { method: "DELETE" });
+                await actions.refreshOverview();
+                showToast(`Deleted ${holdingLabel} from ${acc.name}`, {
+                  tone: "warm",
+                  durationMs: 5000,
+                  onUndo: snapId
+                    ? async () => {
+                        await api(`/api/snapshots/${snapId}/holdings`, { method: "POST", body: backup });
+                        await actions.refreshOverview();
+                        showToast(`Restored ${holdingLabel}.`, { tone: "ok" });
+                      }
+                    : null,
+                });
+              } catch (err) {
+                showToast(err.message, true);
+              }
+            },
+          },
+        ];
 
         tbody.append(
           el(
@@ -999,81 +1091,13 @@ function _renderAccountsListBody() {
             el(
               "td",
               { className: "actions-cell holding-col-actions", "data-label": "Actions" },
-              el(
-                "div",
-                { className: "row-inline holding-actions-bar" },
-                el(
-                  "button",
-                  {
-                    type: "button",
-                    className: "btn btn-ai btn-sm ask-advisor-link",
-                    title: `Ask AI Advisor about ${h.ticker || h.name}`,
-                    "aria-label": `Ask AI Advisor about ${h.ticker || h.name}`,
-                    onClick: () => {
-                      const gainStr = h.unrealized_gain_usd != null ? `unrealized G/L ${fmtUsd(h.unrealized_gain_usd, true)}` : "no cost basis recorded";
-                      actions.openAdvisorWithPrompt(
-                        `Analyze my ${h.ticker || h.name} position (${fmtUsd(h.effective_value_usd)} in ${acc.name} [${taxBucketLabel(acc.tax_bucket)}], ${gainStr}). Review tax placement, concentration/overlap, and whether I should hold, trim, or gift it.`,
-                      );
-                    },
-                  },
-                  makeRobotIcon(14),
-                  el("span", { textContent: "Ask" }),
-                ),
-                el("button", {
-                  type: "button",
-                  className: "btn btn-sm holding-mobile-classify-btn",
-                  textContent: "Classify",
-                  onClick: () => openClassifyDialog(h),
-                }),
-                el("button", {
-                  type: "button",
-                  className: "btn btn-ghost btn-sm holding-edit-btn",
-                  textContent: "Edit",
-                  onClick: () => openHoldingDialog(h, acc),
-                }),
-                el(
-                  "button",
-                  {
-                    type: "button",
-                    className: "btn-icon btn-icon-danger holding-del-btn",
-                    "aria-label": `Delete ${h.ticker || h.name}`,
-                    onClick: async () => {
-                      const snapId = h.snapshot_id || snap?.id;
-                      const backup = {
-                        ticker: h.ticker || "",
-                        name: h.name,
-                        shares: h.shares,
-                        price_usd: h.price_usd,
-                        market_value_usd: h.market_value_usd,
-                        cost_basis_usd: h.cost_basis_usd,
-                        is_cash: Boolean(h.is_cash),
-                        has_short_term_lots: Boolean(h.has_short_term_lots),
-                        rebalance_policy: h.rebalance_policy || "normal",
-                        daf_priority: Boolean(h.daf_priority),
-                        notes: h.notes || "",
-                      };
-                      try {
-                        await api(`/api/holdings/${h.id}`, { method: "DELETE" });
-                        await actions.refreshOverview();
-                        showToast(`Deleted ${h.ticker || h.name} from ${acc.name}`, {
-                          tone: "warm",
-                          durationMs: 5000,
-                          onUndo: snapId
-                            ? async () => {
-                                await api(`/api/snapshots/${snapId}/holdings`, { method: "POST", body: backup });
-                                await actions.refreshOverview();
-                                showToast(`Restored ${h.ticker || h.name}.`, { tone: "ok" });
-                              }
-                            : null,
-                        });
-                      } catch (err) {
-                        showToast(err.message, true);
-                      }
-                    },
-                  },
-                  makeUiIcon("close"),
-                ),
-              ),
+              createCardActions({
+                primary: holdingPrimary,
+                overflow: holdingOverflow,
+                ariaLabel: `Actions for ${holdingLabel}`,
+                moreLabel: `More actions for ${holdingLabel}`,
+                className: "holding-card-actions",
+              }),
             ),
           ),
         );

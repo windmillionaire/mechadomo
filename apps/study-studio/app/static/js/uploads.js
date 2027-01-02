@@ -1,4 +1,6 @@
 import {
+  closeActionMenu,
+  createOverflowButton,
   focusIfFinePointer,
   showToast,
   showUndoToast,
@@ -131,7 +133,63 @@ export function renderPendingAttachments() {
   syncUploadPreviewActions();
 }
 
+function deleteUploadWithUndo(u) {
+  const topicId = state.activeTopicId;
+  const origIdx = state.uploads.findIndex((x) => x.id === u.id);
+  if (origIdx < 0 || !topicId) return;
+  const wasAttached = state.pendingAttachments.includes(u.filename);
+  const removedUpload = state.uploads[origIdx];
+
+  state.uploads = state.uploads.filter((x) => x.id !== u.id);
+  state.pendingAttachments = state.pendingAttachments.filter((n) => n !== u.filename);
+  syncTopicUploadCount(topicId);
+  renderUploads();
+  renderPendingAttachments();
+
+  const restoreFile = () => {
+    if (state.activeTopicId !== topicId) return;
+    if (!state.uploads.some((x) => x.id === removedUpload.id)) {
+      const insertAt = Math.min(origIdx, state.uploads.length);
+      state.uploads.splice(insertAt, 0, removedUpload);
+    }
+    if (wasAttached && !state.pendingAttachments.includes(removedUpload.filename)) {
+      state.pendingAttachments.push(removedUpload.filename);
+    }
+    syncTopicUploadCount(topicId);
+    renderUploads();
+    renderPendingAttachments();
+  };
+
+  showUndoToast(`Deleted "${removedUpload.filename}"`, {
+    undoLabel: "Undo",
+    durationMs: 5000,
+    tone: "warm",
+    onUndo: () => {
+      restoreFile();
+      showToast(`Restored "${removedUpload.filename}"`, { tone: "ok", durationMs: 2600 });
+    },
+    onCommit: async () => {
+      try {
+        await api(`/api/topics/${topicId}/uploads/${removedUpload.id}`, {
+          method: "DELETE",
+          keepalive: true,
+        });
+        if (state.activeTopicId === topicId && state.activePreviewPath === `uploads/${removedUpload.filename}`) {
+          state.activePreviewPath = "";
+          state.artifactContext = "";
+          syncUrlHash({ replace: true });
+          renderArtifacts();
+        }
+      } catch (err) {
+        restoreFile();
+        showToast(err.message || "Failed to delete file.", { tone: "danger" });
+      }
+    },
+  });
+}
+
 export function renderUploads() {
+  closeActionMenu();
   els.sidebarActiveTopicGroup.hidden = !state.activeTopicId;
   els.uploadList.replaceChildren();
   setCountBadge(els.mobileFilesCount, state.uploads.length);
@@ -160,80 +218,53 @@ export function renderUploads() {
       }
     });
 
-    const attachBtn = document.createElement("button");
-    attachBtn.type = "button";
-    attachBtn.className = "text-btn";
-    attachBtn.textContent = "+";
-    attachBtn.title = "Attach to next message";
-    attachBtn.addEventListener("click", () => {
-      if (!state.pendingAttachments.includes(u.filename)) {
-        state.pendingAttachments.push(u.filename);
-        renderPendingAttachments();
-      }
+    const moreBtn = createOverflowButton({
+      ariaLabel: `Actions for ${u.filename}`,
+      title: "File actions",
+      items: () => {
+        const isAttached = state.pendingAttachments.includes(u.filename);
+        const dlUrl = state.activeTopicId
+          ? `/api/topics/${encodeURIComponent(state.activeTopicId)}/uploads/${encodeURIComponent(u.id)}/download`
+          : "";
+        /** @type {import("toolbox-ui").ActionMenuItem[]} */
+        const menuItems = [
+          {
+            label: isAttached ? "Remove from Chat" : "Attach to Chat",
+            icon: isAttached ? "check" : "plus",
+            onSelect: () => {
+              if (state.pendingAttachments.includes(u.filename)) {
+                state.pendingAttachments = state.pendingAttachments.filter((n) => n !== u.filename);
+                renderPendingAttachments();
+                showToast(`Removed "${u.filename}" from chat`, { durationMs: 2200 });
+              } else {
+                state.pendingAttachments.push(u.filename);
+                renderPendingAttachments();
+                showToast(`Attached "${u.filename}" to chat`, { tone: "ok", durationMs: 2400 });
+              }
+            },
+          },
+        ];
+        if (dlUrl) {
+          menuItems.push({
+            label: "Download",
+            icon: "download",
+            href: dlUrl,
+          });
+        }
+        menuItems.push(
+          { divider: true },
+          {
+            label: "Delete",
+            icon: "trash",
+            tone: "danger",
+            onSelect: () => deleteUploadWithUndo(u),
+          },
+        );
+        return menuItems;
+      },
     });
 
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
-    delBtn.title = "Delete file";
-    delBtn.setAttribute("aria-label", `Delete ${u.filename}`);
-    delBtn.append(tbIcon("close"));
-    delBtn.addEventListener("click", () => {
-      const topicId = state.activeTopicId;
-      const origIdx = state.uploads.findIndex((x) => x.id === u.id);
-      if (origIdx < 0 || !topicId) return;
-      const wasAttached = state.pendingAttachments.includes(u.filename);
-      const removedUpload = state.uploads[origIdx];
-
-      state.uploads = state.uploads.filter((x) => x.id !== u.id);
-      state.pendingAttachments = state.pendingAttachments.filter((n) => n !== u.filename);
-      syncTopicUploadCount(topicId);
-      renderUploads();
-      renderPendingAttachments();
-
-      const restoreFile = () => {
-        if (state.activeTopicId !== topicId) return;
-        if (!state.uploads.some((x) => x.id === removedUpload.id)) {
-          const insertAt = Math.min(origIdx, state.uploads.length);
-          state.uploads.splice(insertAt, 0, removedUpload);
-        }
-        if (wasAttached && !state.pendingAttachments.includes(removedUpload.filename)) {
-          state.pendingAttachments.push(removedUpload.filename);
-        }
-        syncTopicUploadCount(topicId);
-        renderUploads();
-        renderPendingAttachments();
-      };
-
-      showUndoToast(`Deleted "${removedUpload.filename}"`, {
-        undoLabel: "Undo",
-        durationMs: 5000,
-        tone: "warm",
-        onUndo: () => {
-          restoreFile();
-          showToast(`Restored "${removedUpload.filename}"`, { tone: "ok", durationMs: 2600 });
-        },
-        onCommit: async () => {
-          try {
-            await api(`/api/topics/${topicId}/uploads/${removedUpload.id}`, {
-              method: "DELETE",
-              keepalive: true,
-            });
-            if (state.activeTopicId === topicId && state.activePreviewPath === `uploads/${removedUpload.filename}`) {
-              state.activePreviewPath = "";
-              state.artifactContext = "";
-              syncUrlHash({ replace: true });
-              renderArtifacts();
-            }
-          } catch (err) {
-            restoreFile();
-            showToast(err.message || "Failed to delete file.", { tone: "danger" });
-          }
-        },
-      });
-    });
-
-    li.append(nameBtn, attachBtn, delBtn);
+    li.append(nameBtn, moreBtn);
     els.uploadList.append(li);
   }
 }

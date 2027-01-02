@@ -1,13 +1,17 @@
 import {
   ariaNotify,
   copyText,
+  createCardActions,
+  openRememberDialog,
   rafThrottle,
   readSSEStream,
+  renderProposalCard,
   scrollIntoViewSafe,
   showToast,
+  syncPendingProposalPlaceholder,
   tbIcon,
 } from "toolbox-ui";
-import { api, tzHeaders } from "./api.js";
+import { api, memoryApiFetch, tzHeaders } from "./api.js";
 import { openPreview, renderArtifacts } from "./artifacts.js";
 import { refreshMemberQuota } from "./auth.js";
 import {
@@ -157,62 +161,31 @@ export function renderTurnElement(turn) {
   const card = document.createElement("div");
   card.className = "assistant-card" + (String(turn.tutor_mode || "").toLowerCase() === "coach" ? " coach-turn" : "");
 
-  const details = document.createElement("details");
-  details.className = "tb-tool-trace";
-  const summary = document.createElement("summary");
-  let userToggledSteps = false;
-  summary.addEventListener("click", () => { userToggledSteps = true; });
-  details.addEventListener("toggle", () => {
-    for (const provBtn of card.querySelectorAll("button.prov-badge[aria-expanded]")) {
-      provBtn.setAttribute("aria-expanded", String(details.open));
-    }
-  });
-  const stepsList = document.createElement("ol");
-  stepsList.className = "tb-tool-body steps-list";
-  details.append(summary, stepsList);
+  const liveSteps = document.createElement("div");
+  liveSteps.className = "chat-live-steps muted tiny";
+  liveSteps.hidden = true;
 
   const renderSteps = (steps) => {
-    const deduped = [];
-    const byIndex = new Map();
-    for (const st of steps || []) {
-      if (st && st.index !== undefined && st.index !== null) {
-        if (byIndex.has(st.index)) {
-          deduped[byIndex.get(st.index)] = st;
-        } else {
-          byIndex.set(st.index, deduped.length);
-          deduped.push(st);
-        }
-      } else if (st) {
-        deduped.push(st);
-      }
+    const isRunning = turn.status === "RUNNING";
+    const hasProse = Boolean((turn.response_md || "").trim());
+    if (!isRunning || hasProse) {
+      liveSteps.hidden = true;
+      liveSteps.textContent = "";
+      return;
     }
-    details.hidden = deduped.length === 0;
-    if (turn.status === "RUNNING" && deduped.length > 0 && !userToggledSteps && !(turn.response_md || "").trim()) {
-      details.open = true;
+    const list = (steps || []).filter(Boolean);
+    const active = [...list].reverse().find((st) => st.state === "ACTIVE") || list[list.length - 1];
+    if (!active) {
+      liveSteps.hidden = true;
+      liveSteps.textContent = "";
+      return;
     }
-    summary.textContent = `Steps & tools (${deduped.length})`;
-    stepsList.replaceChildren();
-    for (const st of deduped) {
-      const li = document.createElement("li");
-      li.className = st.state === "ACTIVE"
-        ? "step-active"
-        : st.has_error
-          ? "step-error"
-          : "step-done";
-      const base = st.detail ? `${st.tool}: ${st.detail}` : st.tool;
-      const suffix = st.state === "ACTIVE"
-        ? " …"
-        : st.has_error
-          ? " (error)"
-          : st.duration
-            ? ` · ${st.duration}s`
-            : "";
-      li.textContent = `${base}${suffix}`;
-      stepsList.append(li);
-    }
+    const label = active.detail ? `${active.tool}: ${active.detail}` : String(active.tool || "");
+    liveSteps.textContent = label;
+    liveSteps.hidden = !label;
   };
   renderSteps(turn.steps || []);
-  card.append(details);
+  card.append(liveSteps);
 
   const prose = document.createElement("div");
   prose.className = "prose";
@@ -225,6 +198,54 @@ export function renderTurnElement(turn) {
     renderProseSafe(prose, turn.response_md, { isFinal: turn.status !== "RUNNING" });
   }
   card.append(prose);
+
+  const proposalsHost = document.createElement("div");
+  proposalsHost.className = "chat-proposals";
+  const renderTurnProposals = (list = []) => {
+    proposalsHost.replaceChildren();
+    const topicId = state.activeTopicId;
+    if (!topicId || !Array.isArray(list) || !list.length) return;
+    for (const prop of list) {
+      if (!prop || typeof prop !== "object") continue;
+      const pCard = renderProposalCard(prop, {
+        onApply: async (p) => {
+          const selectedDeck = String(p?._selectedDeck || "").trim();
+          const res = await api(`/api/topics/${encodeURIComponent(topicId)}/proposals/apply`, {
+            method: "POST",
+            body: JSON.stringify({
+              proposal_id: p.id || "",
+              proposal: p,
+              ...(selectedDeck ? { payload_overrides: { deck: selectedDeck } } : {}),
+            }),
+          });
+          if (res?.proposal) Object.assign(prop, res.proposal);
+          showToast(res?.summary || "Saved to Memory.", { tone: "ok" });
+        },
+        onDismiss: async (p) => {
+          if (!p?.id) return;
+          const res = await api(`/api/topics/${encodeURIComponent(topicId)}/proposals/dismiss`, {
+            method: "POST",
+            body: JSON.stringify({ proposal_id: p.id }),
+          });
+          if (res?.proposal) Object.assign(prop, res.proposal);
+        },
+        onUndo: async (p) => {
+          if (!p?.id) return;
+          const res = await api(`/api/topics/${encodeURIComponent(topicId)}/proposals/undo`, {
+            method: "POST",
+            body: JSON.stringify({ proposal_id: p.id }),
+          });
+          if (res?.proposal) Object.assign(prop, res.proposal);
+          showToast(res?.summary || "Removed from Memory.", { tone: "ok" });
+        },
+      });
+      proposalsHost.append(pCard);
+    }
+  };
+  if (Array.isArray(turn.proposals) && turn.proposals.length) {
+    renderTurnProposals(turn.proposals);
+  }
+  card.append(proposalsHost);
 
   const liveStatus = document.createElement("div");
   liveStatus.className = "chat-live-activity";
@@ -245,71 +266,63 @@ export function renderTurnElement(turn) {
     if (label !== undefined) liveLabel.textContent = label;
     if (elapsed !== undefined) liveElapsed.textContent = elapsed;
   };
-  const collapseSteps = ({ respectUser = false } = {}) => {
-    if (respectUser && userToggledSteps) return;
-    details.open = false;
+  const collapseSteps = () => {
+    liveSteps.hidden = true;
+    liveSteps.textContent = "";
   };
 
-  const footer = document.createElement("div");
-  footer.className = "turn-footer";
-  const metaWrap = document.createElement("div");
-  metaWrap.className = "turn-meta";
-  const actionsWrap = document.createElement("div");
-  actionsWrap.className = "chat-msg-actions";
+  const metaLine = document.createElement("div");
+  metaLine.className = "turn-meta num";
+  metaLine.hidden = true;
+  card.append(metaLine);
 
-  const copyBtn = document.createElement("button");
-  copyBtn.type = "button";
-  copyBtn.className = "btn btn-ghost btn-sm";
-  copyBtn.setAttribute("aria-label", "Copy response");
-  const setCopyVisual = (copied) => {
-    const span = document.createElement("span");
-    span.textContent = copied ? "Copied" : "Copy";
-    copyBtn.replaceChildren(tbIcon(copied ? "check" : "copy", "sm"), span);
-  };
-  setCopyVisual(false);
+  /** @type {HTMLDivElement | null} */
+  let actionsBar = null;
   let copyResetTimer = null;
-  copyBtn.addEventListener("click", async () => {
-    const clean = sanitizeDefensiveStream(turn.response_md || "", { isFinal: true }).text;
-    const textToCopy = clean || turn.error || "";
+  let currentIsLatest = Boolean(turn._isLatest);
+
+  const handleCopyTurn = async (t, btn) => {
+    const clean = sanitizeDefensiveStream(t.response_md || "", { isFinal: true }).text;
+    const textToCopy = clean || t.error || "";
     if (!textToCopy) return;
     try {
       await copyText(textToCopy);
-      setCopyVisual(true);
+      btn.replaceChildren(tbIcon("check", "md"));
+      btn.classList.add("is-copied");
+      btn.setAttribute("aria-label", "Copied response");
+      btn.title = "Copied";
       ariaNotify("Copied response to clipboard");
       clearTimeout(copyResetTimer);
-      copyResetTimer = setTimeout(() => setCopyVisual(false), 1600);
+      copyResetTimer = setTimeout(() => {
+        btn.replaceChildren(tbIcon("copy", "md"));
+        btn.classList.remove("is-copied");
+        btn.setAttribute("aria-label", "Copy response");
+        btn.title = "Copy response";
+      }, 1600);
     } catch {
       showToast("Could not copy to clipboard.", { tone: "warm" });
     }
-  });
-
-  const pinBtn = document.createElement("button");
-  pinBtn.type = "button";
-  pinBtn.className = "btn btn-ghost btn-sm chat-pin-btn";
-  const syncPinBtn = (isPinned) => {
-    const pinned = Boolean(isPinned);
-    pinBtn.setAttribute("aria-pressed", pinned ? "true" : "false");
-    const span = document.createElement("span");
-    span.textContent = pinned ? "Pinned" : "Pin";
-    pinBtn.replaceChildren(tbIcon("pin", "sm"), span);
-    pinBtn.setAttribute("aria-label", pinned ? "Unpin this explanation" : "Pin this explanation");
-    wrap.classList.toggle("is-pinned", pinned);
   };
-  syncPinBtn(turn.is_pinned);
-  pinBtn.addEventListener("click", async () => {
-    if (!state.activeTopicId || !turn.id || turn.id === "live") return;
-    const nextPinned = !turn.is_pinned;
-    pinBtn.disabled = true;
+
+  const handleTogglePin = async (t, btn) => {
+    if (!state.activeTopicId || !t.id || t.id === "live") return;
+    const nextPinned = !t.is_pinned;
+    const hadFocus = document.activeElement === btn;
+    btn.disabled = true;
+    btn.setAttribute("aria-disabled", "true");
     try {
-      const res = await api(`/api/topics/${state.activeTopicId}/turns/${encodeURIComponent(turn.id)}`, {
+      const res = await api(`/api/topics/${state.activeTopicId}/turns/${encodeURIComponent(t.id)}`, {
         method: "PATCH",
         body: JSON.stringify({ is_pinned: nextPinned }),
       });
       const updatedPinned = Boolean(res?.turn?.is_pinned ?? nextPinned);
-      turn.is_pinned = updatedPinned;
-      const stored = state.turns.find((x) => x.id === turn.id);
+      t.is_pinned = updatedPinned;
+      const stored = state.turns.find((x) => x.id === t.id);
       if (stored) stored.is_pinned = updatedPinned;
-      syncPinBtn(updatedPinned);
+      updateFooter(t, { isLatest: currentIsLatest });
+      if (hadFocus) {
+        /** @type {HTMLElement | null} */ (actionsBar?.querySelector(".chat-pin-btn"))?.focus({ preventScroll: true });
+      }
       renderPinnedTrigger();
       renderArtifacts();
       if (state.activePreviewPath === STUDY_SHEET_PATH) {
@@ -317,125 +330,173 @@ export function renderTurnElement(turn) {
       }
       ariaNotify(updatedPinned ? "Pinned explanation" : "Removed pin");
     } catch (err) {
+      btn.disabled = false;
+      btn.removeAttribute("aria-disabled");
       showToast(err.message || "Could not update pin.", { tone: "danger" });
-    } finally {
-      pinBtn.disabled = false;
     }
-  });
+  };
 
-  const retryBtn = document.createElement("button");
-  retryBtn.type = "button";
-  retryBtn.className = "btn btn-ghost btn-sm chat-retry-btn";
-  const retrySpan = document.createElement("span");
-  retrySpan.textContent = "Retry";
-  retryBtn.append(tbIcon("retry", "sm"), retrySpan);
-  retryBtn.setAttribute("aria-label", "Retry this prompt");
-  retryBtn.addEventListener("click", async () => {
+  const openRememberForTurn = (t) => {
+    const topicTitle = String(state.activeTopic?.title || "Study").trim();
+    const promptTextVal = String(t.user_prompt || "").trim();
+    const responseText = sanitizeDefensiveStream(t.response_md || "", { isFinal: true }).text.trim();
+    const sourceText = [
+      promptTextVal ? `Question:\n${promptTextVal}` : "",
+      responseText ? `Explanation:\n${responseText}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    const sourceUrl = state.activeTopicId && t.id && t.id !== "live"
+      ? `${window.location.origin}/#topic=${encodeURIComponent(state.activeTopicId)}&turn=${encodeURIComponent(t.id)}`
+      : state.activeTopicId
+        ? `${window.location.origin}/#topic=${encodeURIComponent(state.activeTopicId)}`
+        : "";
+    void openRememberDialog({
+      defaultDeck: topicTitle || "Study",
+      sourceHeading: promptTextVal.slice(0, 180) || topicTitle,
+      sourceText,
+      sourceId: state.activeTopicId || "",
+      sourceRef: t.id && t.id !== "live" ? { turn_id: t.id } : {},
+      sourceLabel: topicTitle || "Study Chat",
+      sourceUrl,
+      autoDraft: true,
+      apiFetch: memoryApiFetch,
+    });
+  };
+
+  const handleRetryTurn = async (t) => {
     if (state.streaming || state.bgRunning) return;
-    const prompt = String(turn.user_prompt || "").trim();
+    const prompt = String(t.user_prompt || "").trim();
     if (!prompt) return;
     const validFiles = new Set(state.uploads.map((u) => u.filename));
-    const reattach = (turn.attachments || []).filter((name) => validFiles.has(name));
+    const reattach = (t.attachments || []).filter((name) => validFiles.has(name));
     await sendPrompt(prompt, { attachments: reattach });
-  });
+  };
 
-  const updateFooter = (t, { isLatest = false } = {}) => {
-    metaWrap.replaceChildren();
-    actionsWrap.replaceChildren();
+  const updateFooter = (t, { isLatest = currentIsLatest } = {}) => {
+    currentIsLatest = isLatest;
+    clearTimeout(copyResetTimer);
+    copyResetTimer = null;
+    actionsBar?.remove();
+    actionsBar = null;
+
     card.classList.toggle("coach-turn", String(t.tutor_mode || "").toLowerCase() === "coach");
+    wrap.classList.toggle("is-pinned", Boolean(t.is_pinned));
 
     const finalized = t.status !== "RUNNING";
+    const metaParts = [];
+    let filesTooltip = "";
     if (finalized) {
-      const prov = extractTurnProvenance(t);
-      const toggleTrace = () => {
-        if (details.hidden) return;
-        userToggledSteps = true;
-        details.open = !details.open;
-      };
-      if (prov.pythonVerified) {
-        const pyBtn = document.createElement("button");
-        pyBtn.type = "button";
-        pyBtn.className = "prov-badge prov-badge-ok";
-        pyBtn.title = "Click to inspect the Python verification step";
-        pyBtn.setAttribute("aria-expanded", String(details.open));
-        const pySpan = document.createElement("span");
-        pySpan.textContent = "Python verified";
-        pyBtn.append(tbIcon("check", "sm"), pySpan);
-        pyBtn.addEventListener("click", toggleTrace);
-        metaWrap.append(pyBtn);
+      if (String(t.tutor_mode || "").toLowerCase() === "coach") {
+        metaParts.push("Coach");
       }
-      if (prov.filesReadCount > 0) {
-        const filesBtn = document.createElement("button");
-        filesBtn.type = "button";
-        filesBtn.className = "prov-badge";
-        filesBtn.title = `Click to inspect uploaded file reads (${prov.filesRead.join(", ")})`;
-        filesBtn.setAttribute("aria-expanded", String(details.open));
-        const fSpan = document.createElement("span");
-        fSpan.textContent = prov.filesReadLabel;
-        filesBtn.append(tbIcon("upload", "sm"), fSpan);
-        filesBtn.addEventListener("click", toggleTrace);
-        metaWrap.append(filesBtn);
-      }
-
       const lvlLabel = formatStudyLevelLabel(t.level);
-      const isCoachTurn = String(t.tutor_mode || "").toLowerCase() === "coach";
-      if (isCoachTurn) {
-        const modeBadge = document.createElement("span");
-        modeBadge.className = "prov-badge prov-badge-accent";
-        modeBadge.textContent = lvlLabel ? `Coach · ${lvlLabel}` : "Coach";
-        metaWrap.append(modeBadge);
-      } else if (lvlLabel) {
-        const lvlBadge = document.createElement("span");
-        lvlBadge.className = "prov-badge";
-        lvlBadge.textContent = lvlLabel;
-        metaWrap.append(lvlBadge);
-      }
+      if (lvlLabel) metaParts.push(lvlLabel);
     }
 
     const modelLabel = formatModelLabel(t.model);
-    if (modelLabel) {
-      const modelPill = document.createElement("span");
-      modelPill.className = "chat-model-pill";
-      modelPill.textContent = modelLabel;
-      metaWrap.append(modelPill);
-    }
+    if (modelLabel) metaParts.push(modelLabel);
 
-    const parts = [];
-    if (t.duration_seconds) parts.push(`${Number(t.duration_seconds).toFixed(1)}s`);
+    if (t.duration_seconds) metaParts.push(`${Number(t.duration_seconds).toFixed(1)}s`);
     const totalTok = (t.input_tokens || 0) + (t.output_tokens || 0);
-    if (totalTok) parts.push(`${totalTok.toLocaleString()} tokens`);
-    if (parts.length) {
-      const statsSpan = document.createElement("span");
-      statsSpan.className = "num";
-      statsSpan.textContent = parts.join(" · ");
-      metaWrap.append(statsSpan);
-    }
+    if (totalTok) metaParts.push(`${totalTok.toLocaleString()} tokens`);
 
     if (finalized) {
-      if (t.id && t.id !== "live") {
-        syncPinBtn(t.is_pinned);
-        actionsWrap.append(pinBtn);
-      }
-      if ((t.response_md || "").trim() || (t.error || "").trim()) {
-        actionsWrap.append(copyBtn);
-      }
-      const isFailed = t.status === "ERROR" || Boolean(t.error);
-      if ((isFailed || isLatest) && (t.user_prompt || "").trim()) {
-        retryBtn.disabled = state.streaming || state.bgRunning;
-        actionsWrap.append(retryBtn);
+      const prov = extractTurnProvenance(t);
+      if (prov.filesReadCount > 0) {
+        metaParts.push(`${prov.filesReadCount} ${prov.filesReadCount === 1 ? "file" : "files"}`);
+        if (prov.filesRead.length) {
+          filesTooltip = `Files read: ${prov.filesRead.join(", ")}`;
+        }
       }
     }
 
-    footer.replaceChildren();
-    if (metaWrap.childNodes.length) footer.append(metaWrap);
-    if (actionsWrap.childNodes.length) footer.append(actionsWrap);
-    footer.hidden = footer.childNodes.length === 0;
+    metaLine.textContent = metaParts.join(" · ");
+    if (filesTooltip) metaLine.title = filesTooltip;
+    else metaLine.removeAttribute("title");
+    metaLine.hidden = metaParts.length === 0;
+
+    if (finalized) {
+      /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+      const primaryActions = [];
+
+      if (t.id && t.id !== "live") {
+        const pinned = Boolean(t.is_pinned);
+        primaryActions.push({
+          label: pinned ? "Pinned" : "Pin",
+          icon: "pin",
+          active: pinned,
+          pressed: pinned,
+          title: pinned ? "Unpin this explanation" : "Pin this explanation",
+          className: "chat-pin-btn",
+          onClick: (_ev, btn) => {
+            void handleTogglePin(t, btn);
+          },
+        });
+      }
+
+      if (state.memoryEnabled && ((t.response_md || "").trim() || (t.user_prompt || "").trim())) {
+        primaryActions.push({
+          label: "Remember",
+          icon: "memory",
+          title: "Save flashcard from this explanation to Memory",
+          className: "chat-remember-btn",
+          onClick: () => openRememberForTurn(t),
+        });
+      }
+
+      if ((t.response_md || "").trim() || (t.error || "").trim()) {
+        primaryActions.push({
+          label: "",
+          icon: "copy",
+          ariaLabel: "Copy response",
+          title: "Copy response",
+          className: "chat-copy-btn",
+          onClick: (_ev, btn) => {
+            void handleCopyTurn(t, btn);
+          },
+        });
+      }
+
+      const isFailed = t.status === "ERROR" || Boolean(t.error);
+      if ((isFailed || isLatest) && (t.user_prompt || "").trim()) {
+        primaryActions.push({
+          label: "",
+          icon: "retry",
+          ariaLabel: "Retry this prompt",
+          title: "Retry this prompt",
+          disabled: state.streaming || state.bgRunning,
+          className: "chat-retry-btn",
+          onClick: () => {
+            void handleRetryTurn(t);
+          },
+        });
+      }
+
+      if (primaryActions.length > 0) {
+        actionsBar = createCardActions({
+          primary: primaryActions,
+          ariaLabel: "Response actions",
+          className: "tb-no-print",
+        });
+        card.append(actionsBar);
+      }
+    }
   };
   updateFooter(turn, { isLatest: Boolean(turn._isLatest) });
-  card.append(footer);
 
   wrap.append(card);
-  return { wrap, promptText, prose, renderSteps, updateFooter, setLiveStatus, collapseSteps };
+  return {
+    wrap,
+    promptText,
+    prose,
+    proposalsHost,
+    renderProposals: renderTurnProposals,
+    renderSteps,
+    updateFooter,
+    setLiveStatus,
+    collapseSteps,
+  };
 }
 
 export function renderTurns() {
@@ -672,10 +733,16 @@ export async function streamTurnRequest({
         const hadProse = Boolean((liveTurn.response_md || "").trim());
         liveTurn.response_md += payload.text || "";
         if (!hadProse && (liveTurn.response_md || "").trim()) {
-          ui.collapseSteps({ respectUser: true });
+          ui.collapseSteps();
         }
         refreshLiveStatus();
         flushLiveMarkdown();
+      } else if (evName === "proposal_building") {
+        syncPendingProposalPlaceholder(ui.proposalsHost, {
+          buildingProposal: Boolean(payload?.building),
+          pendingCount: Number(payload?.count || 0),
+          titles: Array.isArray(payload?.titles) ? payload.titles : [],
+        });
       } else if (evName === "step") {
         const st = payload.step;
         const existingIdx = st && st.index !== undefined && st.index !== null
@@ -716,6 +783,7 @@ export async function streamTurnRequest({
       liveTurn.tutor_mode = payload.tutor_mode || liveTurn.tutor_mode;
       stopLiveIndicators();
       liveTurn.response_md = payload.response || liveTurn.response_md;
+      liveTurn.proposals = Array.isArray(payload.proposals) ? payload.proposals : [];
       liveTurn.steps = payload.steps || liveTurn.steps;
       liveTurn.error = payload.error || "";
       liveTurn.duration_seconds = payload.duration_seconds || 0;
@@ -732,6 +800,7 @@ export async function streamTurnRequest({
       } else {
         renderProseSafe(ui.prose, liveTurn.response_md, { isFinal: true });
       }
+      ui.renderProposals?.(liveTurn.proposals);
       ui.updateFooter(liveTurn, { isLatest: true });
       keepTurnTopInView();
 

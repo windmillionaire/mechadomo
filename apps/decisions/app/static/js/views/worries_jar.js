@@ -1,15 +1,15 @@
 /* Decisions — Worries Jar Modal: Parking Lot & Blind-Spot Capture */
 
-import { ariaNotify, closeDialog, openDialog, showToast, tbIcon } from "toolbox-ui";
+import { ariaNotify, closeDialog, createCardActions, openDialog, showToast, tbIcon } from "toolbox-ui";
 import { api, refreshDecisions, setCurrentBundle } from "../api.js";
 import { $, makeDisclosureSummary, makeForm, makeInput, setCountBadge } from "../dom.js";
 import { appHooks, state } from "../state.js";
 
-/** @type {Record<string, { label: string, badgeClass: string }>} */
+/** @type {Record<string, { label: string, badgeClass: string, tone: string }>} */
 export const PARKED_KIND_META = {
-  worry: { label: "Worry", badgeClass: "badge-warm" },
-  unknown: { label: "Unknown", badgeClass: "badge-accent" },
-  constraint: { label: "Constraint", badgeClass: "badge-danger" },
+  worry: { label: "Worry", badgeClass: "badge-warm", tone: "warm" },
+  unknown: { label: "Unknown", badgeClass: "badge-accent", tone: "accent" },
+  constraint: { label: "Constraint", badgeClass: "badge-danger", tone: "danger" },
 };
 
 /**
@@ -125,8 +125,25 @@ function buildWorrySlipCard(dec, slip) {
   const card = document.createElement("article");
   card.className = `worry-slip${slip.resolved ? " settled" : ""}`;
 
-  const topRow = document.createElement("div");
-  topRow.className = "slip-top";
+  const toggleSettled = async (btn) => {
+    if (btn) btn.disabled = true;
+    try {
+      const data = await api(
+        `/api/decisions/${encodeURIComponent(dec.id)}/parked/${encodeURIComponent(slip.id)}`,
+        { method: "PATCH", body: { resolved: !slip.resolved } },
+      );
+      applyParkedBundle(dec.id, data);
+      refreshDecisions().catch(() => {});
+      renderWorriesJarBody(state.currentDecision || data.decision, { force: true });
+      ariaNotify(slip.resolved ? "Slip reopened." : "Slip marked settled.");
+    } catch (err) {
+      if (btn) btn.disabled = false;
+      showToast(err.message || "Could not update slip.");
+    }
+  };
+
+  const bodyRow = document.createElement("div");
+  bodyRow.className = "slip-body";
 
   const settleBtn = document.createElement("button");
   settleBtn.type = "button";
@@ -144,118 +161,124 @@ function buildWorrySlipCard(dec, slip) {
     ring.append(tbIcon("check", "sm"));
   }
   settleBtn.append(ring);
-  settleBtn.addEventListener("click", async () => {
-    settleBtn.disabled = true;
-    try {
-      const data = await api(
-        `/api/decisions/${encodeURIComponent(dec.id)}/parked/${encodeURIComponent(slip.id)}`,
-        { method: "PATCH", body: { resolved: !slip.resolved } },
-      );
-      applyParkedBundle(dec.id, data);
-      refreshDecisions().catch(() => {});
-      renderWorriesJarBody(state.currentDecision || data.decision, { force: true });
-      ariaNotify(slip.resolved ? "Slip reopened." : "Slip marked settled.");
-    } catch (err) {
-      settleBtn.disabled = false;
-      showToast(err.message || "Could not update slip.");
-    }
+  settleBtn.addEventListener("click", () => {
+    void toggleSettled(settleBtn);
   });
+
+  const mainCol = document.createElement("div");
+  mainCol.className = "slip-main";
 
   const textEl = document.createElement("p");
   textEl.className = "slip-text";
   textEl.textContent = slip.text;
 
-  topRow.append(settleBtn, textEl);
-
-  const foot = document.createElement("div");
-  foot.className = "slip-foot";
+  const metaRow = document.createElement("div");
+  metaRow.className = "slip-meta";
 
   const badge = document.createElement("span");
   badge.className = `badge ${meta.badgeClass}`;
+  badge.dataset.tone = meta.tone;
   const dot = document.createElement("span");
   dot.className = "badge-dot";
   dot.setAttribute("aria-hidden", "true");
   const badgeTxt = document.createElement("span");
   badgeTxt.textContent = meta.label;
   badge.append(dot, badgeTxt);
+  metaRow.append(badge);
 
-  const actions = document.createElement("div");
-  actions.className = "slip-foot-actions";
+  mainCol.append(textEl, metaRow);
+  bodyRow.append(settleBtn, mainCol);
+
+  let deleting = false;
+  /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+  const slipActions = [];
 
   if (!slip.resolved) {
-    const promoteBtn = document.createElement("button");
-    promoteBtn.type = "button";
-    promoteBtn.className = "btn btn-ghost btn-sm";
-    const promSpan = document.createElement("span");
-    promSpan.textContent = "Priority";
-    promoteBtn.append(tbIcon("plus", "sm"), promSpan);
-    promoteBtn.title = "Promote to priority";
-    promoteBtn.addEventListener("click", async () => {
-      promoteBtn.disabled = true;
-      try {
-        const cur = state.currentDecision?.id === dec.id ? state.currentDecision : dec;
-        const critName = derivePriorityNameFromSlip(slip.text);
-        const alreadyExists = (cur.criteria || []).some(
-          (c) => String(c.name || "").trim().toLowerCase() === critName.toLowerCase(),
-        );
-        let latestData = null;
-        if (!alreadyExists) {
-          latestData = await api(`/api/decisions/${encodeURIComponent(dec.id)}/criteria`, {
-            method: "POST",
-            body: {
-              name: critName,
-              description: slip.text.length > critName.length ? slip.text.slice(0, 300) : "",
-              weight: cur.mode === "guided" ? 4 : 3,
-              is_dealbreaker: slip.kind === "constraint",
-            },
-          });
+    slipActions.push({
+      label: "Priority",
+      icon: "plus",
+      variant: "primary",
+      title: "Promote to priority",
+      ariaLabel: `Promote to priority: ${slip.text}`,
+      onClick: async (_ev, promoteBtn) => {
+        promoteBtn.disabled = true;
+        try {
+          const cur = state.currentDecision?.id === dec.id ? state.currentDecision : dec;
+          const critName = derivePriorityNameFromSlip(slip.text);
+          const alreadyExists = (cur.criteria || []).some(
+            (c) => String(c.name || "").trim().toLowerCase() === critName.toLowerCase(),
+          );
+          let latestData = null;
+          if (!alreadyExists) {
+            latestData = await api(`/api/decisions/${encodeURIComponent(dec.id)}/criteria`, {
+              method: "POST",
+              body: {
+                name: critName,
+                description: slip.text.length > critName.length ? slip.text.slice(0, 300) : "",
+                weight: cur.mode === "guided" ? 4 : 3,
+                is_dealbreaker: slip.kind === "constraint",
+              },
+            });
+          }
+          latestData = await api(
+            `/api/decisions/${encodeURIComponent(dec.id)}/parked/${encodeURIComponent(slip.id)}`,
+            { method: "PATCH", body: { resolved: true } },
+          );
+          applyParkedBundle(dec.id, latestData);
+          refreshDecisions().catch(() => {});
+          appHooks.renderWorkbench();
+          showToast(
+            alreadyExists
+              ? "Already in Priorities — slip settled."
+              : `Promoted "${critName}" to Priorities.`,
+          );
+        } catch (err) {
+          promoteBtn.disabled = false;
+          showToast(err.message || "Could not promote slip.");
         }
-        latestData = await api(
-          `/api/decisions/${encodeURIComponent(dec.id)}/parked/${encodeURIComponent(slip.id)}`,
-          { method: "PATCH", body: { resolved: true } },
-        );
-        applyParkedBundle(dec.id, latestData);
-        refreshDecisions().catch(() => {});
-        appHooks.renderWorkbench();
-        showToast(
-          alreadyExists
-            ? "Already in Priorities — slip settled."
-            : `Promoted "${critName}" to Priorities.`,
-        );
-      } catch (err) {
-        promoteBtn.disabled = false;
-        showToast(err.message || "Could not promote slip.");
-      }
+      },
     });
-    actions.append(promoteBtn);
+  } else {
+    slipActions.push({
+      label: "Reopen",
+      icon: "undo",
+      ariaLabel: `Reopen: ${slip.text}`,
+      onClick: (_ev, reopenBtn) => toggleSettled(reopenBtn),
+    });
   }
 
-  const rmBtn = document.createElement("button");
-  rmBtn.type = "button";
-  rmBtn.className = "btn-icon btn-icon-danger slip-delete-btn";
-  rmBtn.setAttribute("aria-label", `Delete parked ${meta.label.toLowerCase()}: ${slip.text}`);
-  rmBtn.title = "Delete";
-  rmBtn.append(tbIcon("trash", "sm"));
-  rmBtn.addEventListener("click", async () => {
-    rmBtn.disabled = true;
-    try {
-      const data = await api(
-        `/api/decisions/${encodeURIComponent(dec.id)}/parked/${encodeURIComponent(slip.id)}`,
-        { method: "DELETE" },
-      );
-      applyParkedBundle(dec.id, data);
-      refreshDecisions().catch(() => {});
-      renderWorriesJarBody(state.currentDecision || data.decision, { force: true });
-      ariaNotify("Removed parked slip.");
-    } catch (err) {
-      rmBtn.disabled = false;
-      showToast(err.message || "Could not remove slip.");
-    }
+  slipActions.push({
+    label: "Delete",
+    icon: "trash",
+    variant: "danger",
+    ariaLabel: `Delete parked ${meta.label.toLowerCase()}: ${slip.text}`,
+    onClick: async (_ev, delBtn) => {
+      if (deleting) return;
+      deleting = true;
+      delBtn.disabled = true;
+      try {
+        const data = await api(
+          `/api/decisions/${encodeURIComponent(dec.id)}/parked/${encodeURIComponent(slip.id)}`,
+          { method: "DELETE" },
+        );
+        applyParkedBundle(dec.id, data);
+        refreshDecisions().catch(() => {});
+        renderWorriesJarBody(state.currentDecision || data.decision, { force: true });
+        ariaNotify("Removed parked slip.");
+      } catch (err) {
+        deleting = false;
+        delBtn.disabled = false;
+        showToast(err.message || "Could not remove slip.");
+      }
+    },
   });
-  actions.append(rmBtn);
 
-  foot.append(badge, actions);
-  card.append(topRow, foot);
+  const actionsBar = createCardActions({
+    ariaLabel: `Actions for parked ${meta.label.toLowerCase()}: ${slip.text}`,
+    primary: slipActions,
+  });
+
+  card.append(bodyRow, actionsBar);
   return card;
 }
 

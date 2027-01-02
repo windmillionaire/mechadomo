@@ -11,8 +11,10 @@ from app.routes.deps import (
     copy_lesson_assets,
     enrich_lesson_response,
     get_db,
+    get_memory_client,
     get_settings,
     get_signer,
+    overlay_lesson_memory_cards,
     require_user,
 )
 from app.routes.schemas import LessonShareCreateRequest
@@ -174,6 +176,7 @@ def api_open_share(
     bundle = db.get_lesson_bundle(user["id"], result["lesson_id"])
     if not bundle:
         raise HTTPException(status_code=404, detail="Could not load shared topic.")
+    overlay_lesson_memory_cards(get_memory_client(request), user, bundle)
     return {
         "lesson": enrich_lesson_response(cfg, signer, user["id"], bundle),
         "reused": result["reused"],

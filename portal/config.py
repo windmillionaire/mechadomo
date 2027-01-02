@@ -54,14 +54,21 @@ _FALLBACK_CATALOG_APPS: dict[str, dict[str, Any]] = {
         "name": "Language Lab",
         "accent_light": "#8f510c",
         "accent_dark": "#f0b35c",
-        "tagline": "AI language PWA with FSRS flashcards and AI Tutor",
+        "tagline": "Accent coaching, YouTube shadowing, and AI language tutor",
         "sample_workspace": True,
     },
     "learn": {
         "name": "Learn",
         "accent_light": "#7c2d8f",
         "accent_dark": "#df9bf0",
-        "tagline": "Structured micro-lessons, flashcards, topic atlas, and reading shelf",
+        "tagline": "Structured micro-lessons, topic atlas, and reading shelf",
+        "sample_workspace": True,
+    },
+    "memory": {
+        "name": "Memory",
+        "accent_light": "#146350",
+        "accent_dark": "#66d4b8",
+        "tagline": "Unified spaced-repetition flashcards, decks, and quick recall",
         "sample_workspace": True,
     },
     "picks": {

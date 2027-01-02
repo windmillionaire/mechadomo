@@ -1,8 +1,7 @@
-/* Picks — Library Tab: Nightstand Stack, Draw 3 Picker, Inline Finish & Rate, Sort & Undo */
+/* Picks — Library Tab: In Progress Stack, Draw 3 Picker, 1-Tap Finish & Rate, Sort & Undo */
 
 import {
-  disableAutofill,
-  focusIfFinePointer,
+  createCardActions,
   openShareModal,
   preserveViewportState,
   safeHttpUrl,
@@ -16,12 +15,12 @@ import { apiJson } from "../api.js";
 import { $, buildCoverMonogramTile, parseLengthValue, setCountBadge } from "../dom.js";
 import { RATING_TIERS, SHORT_LIMITS, STACK_CAPS, appHooks, state } from "../state.js";
 
-function stackLabel(medium = state.medium) {
-  return medium === "book" ? "On the Nightstand" : "Up Next Queue";
+function stackLabel() {
+  return "In Progress";
 }
 
-function stackShortLabel(medium = state.medium) {
-  return medium === "book" ? "Nightstand" : "Queue";
+function stackShortLabel() {
+  return "In Progress";
 }
 
 function currentStackCap() {
@@ -251,7 +250,7 @@ function makeStackCover(item) {
 
 async function pinItemToStack(item) {
   const cap = currentStackCap();
-  const name = stackLabel(item.medium || state.medium);
+  const name = stackLabel();
   if (state.stackItems.length >= cap) {
     showToast(`${name} is full (${cap}/${cap}). Finish or shelve one item first.`, { tone: "warm" });
     return;
@@ -303,7 +302,7 @@ async function shelveStackItem(item) {
     } else if (!hasFilter && state.shelfStatus === "want") {
       state.shelfItems = sortLibraryItems([updated, ...state.shelfItems]);
     }
-    showToast(`Moved "${updated.title}" back to saved backlog.`, { tone: "accent" });
+    showToast(`Moved "${updated.title}" back to Up Next.`, { tone: "accent" });
     renderShelfList();
   } catch (err) {
     showToast(err.message || "Could not shelve item.", { tone: "danger" });
@@ -362,24 +361,10 @@ async function moveStackItem(item, delta) {
 }
 
 function openFinishSlip(item) {
-  if (state.finishingItemId === item.id) {
-    state.finishingItemId = "";
-    state.finishingRating = "";
-    state.finishingNote = "";
-  } else {
-    state.finishingItemId = item.id;
-    state.finishingRating = "";
-    state.finishingNote = "";
-  }
+  state.finishingItemId = state.finishingItemId === item.id ? "" : item.id;
+  state.finishingRating = "";
+  state.finishingNote = "";
   renderShelfList();
-  if (state.finishingItemId === item.id) {
-    const escapedId =
-      typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(item.id) : item.id;
-    const noteInput = /** @type {HTMLElement | null} */ (
-      document.querySelector(`[data-finish-note="${escapedId}"]`)
-    );
-    if (noteInput) focusIfFinePointer(noteInput);
-  }
 }
 
 async function submitFinishSlip(item, rating, rawNote) {
@@ -425,7 +410,7 @@ async function submitFinishSlip(item, rating, rawNote) {
     const suffix = res.sync_queued
       ? ` — syncing to ${syncTarget}.`
       : wasPinned
-        ? ` — slot freed on ${stackLabel(item.medium)}.`
+        ? ` — slot freed in ${stackLabel()}.`
         : ".";
     showUndoToast(`Logged "${item.title}" (${verdict})${suffix}`, {
       durationMs: 5000,
@@ -452,28 +437,20 @@ async function submitFinishSlip(item, rating, rawNote) {
 }
 
 function buildFinishSlip(item) {
-  const slip = document.createElement("form");
+  const slip = document.createElement("div");
   slip.className = "finish-slip";
-  slip.setAttribute("autocomplete", "off");
-  slip.setAttribute("aria-label", `Finish and rate ${item.title}`);
-
-  const lbl = document.createElement("div");
-  lbl.className = "finish-slip-head tiny";
-  lbl.textContent = "Finish & Rate";
+  slip.setAttribute("role", "group");
+  slip.setAttribute("aria-label", item.medium === "book" ? `Rate ${item.title}` : `Rate ${item.title}`);
 
   const rateRow = document.createElement("div");
-  rateRow.className = "finish-rating-row";
-  rateRow.setAttribute("role", "group");
-  rateRow.setAttribute("aria-label", item.medium === "book" ? "Rate book" : "Rate movie");
+  rateRow.className = "rating-strip finish-rating-row";
 
-  /** @type {HTMLButtonElement[]} */
-  const rateButtons = [];
+  let submitting = false;
   for (const r of RATING_TIERS) {
     const rb = document.createElement("button");
     rb.type = "button";
-    rb.className = "shelf-rating-chip finish-rate-btn";
+    rb.className = "rating-btn finish-rate-btn";
     rb.dataset.ratingTier = r.tier;
-    rb.setAttribute("aria-pressed", String(state.finishingRating === r.value));
     const em = document.createElement("span");
     em.className = "rating-emoji";
     em.setAttribute("aria-hidden", "true");
@@ -481,74 +458,25 @@ function buildFinishSlip(item) {
     const text = document.createElement("span");
     text.textContent = r.value;
     rb.append(em, text);
-    rb.addEventListener("click", () => {
-      state.finishingRating = state.finishingRating === r.value ? "" : r.value;
-      for (const btn of rateButtons) {
-        btn.setAttribute("aria-pressed", String(btn.dataset.ratingTier === r.tier && state.finishingRating === r.value));
+    rb.addEventListener("click", async () => {
+      if (submitting) return;
+      submitting = true;
+      for (const child of rateRow.querySelectorAll("button")) {
+        child.disabled = true;
+      }
+      try {
+        await submitFinishSlip(item, r.value, "");
+      } finally {
+        submitting = false;
+        for (const child of rateRow.querySelectorAll("button")) {
+          child.disabled = false;
+        }
       }
     });
-    rateButtons.push(rb);
     rateRow.append(rb);
   }
 
-  const noteRow = document.createElement("div");
-  noteRow.className = "slip-note-row";
-
-  const inputId = `finish-note-${item.id}`;
-  const noteLabel = document.createElement("label");
-  noteLabel.htmlFor = inputId;
-  noteLabel.className = "visually-hidden";
-  noteLabel.textContent = "One-line impression";
-
-  const inp = document.createElement("input");
-  inp.id = inputId;
-  inp.type = "text";
-  inp.className = "tb-input";
-  inp.dataset.finishNote = item.id;
-  inp.placeholder = "One-line impression...";
-  inp.value = state.finishingNote || "";
-  disableAutofill(inp);
-  inp.addEventListener("input", () => {
-    state.finishingNote = inp.value;
-  });
-
-  const btnGroup = document.createElement("div");
-  btnGroup.className = "slip-btn-group";
-
-  const logBtn = document.createElement("button");
-  logBtn.type = "submit";
-  logBtn.className = "btn btn-primary btn-sm";
-  const logSpan = document.createElement("span");
-  logSpan.textContent = "Log";
-  logBtn.append(logSpan);
-
-  const cancelBtn = document.createElement("button");
-  cancelBtn.type = "button";
-  cancelBtn.className = "btn btn-ghost btn-sm";
-  const cancelSpan = document.createElement("span");
-  cancelSpan.textContent = "Cancel";
-  cancelBtn.append(cancelSpan);
-  cancelBtn.addEventListener("click", () => {
-    state.finishingItemId = "";
-    state.finishingRating = "";
-    state.finishingNote = "";
-    renderShelfList();
-  });
-
-  btnGroup.append(logBtn, cancelBtn);
-  noteRow.append(noteLabel, inp, btnGroup);
-  slip.append(lbl, rateRow, noteRow);
-
-  slip.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    if (logBtn.disabled) return;
-    logBtn.disabled = true;
-    try {
-      await submitFinishSlip(item, state.finishingRating, inp.value);
-    } finally {
-      logBtn.disabled = false;
-    }
-  });
+  slip.append(rateRow);
   return slip;
 }
 
@@ -579,22 +507,18 @@ function renderNightstandStack() {
   });
 
   const heading = $("nightstand-heading");
-  if (heading) heading.textContent = stackLabel(state.medium);
+  if (heading) heading.textContent = stackLabel();
   const badge = $("nightstand-cap-badge");
   if (badge) badge.textContent = `${pinned.length} / ${cap} slots`;
-  const hint = $("nightstand-hint");
-  if (hint) {
-    hint.textContent =
-      pinned.length >= cap
-        ? "Stack full — finish or shelve one to make room."
-        : `Cap keeps ${cap} active choices so the backlog stays calm.`;
-  }
 
   grid.replaceChildren();
 
   pinned.forEach((item, idx) => {
     const slot = document.createElement("article");
     slot.className = `stack-slot${item.in_progress ? " is-in-progress" : ""}`;
+
+    const slotBody = document.createElement("div");
+    slotBody.className = "slot-body";
 
     const slotHeader = document.createElement("div");
     slotHeader.className = "slot-header";
@@ -626,34 +550,7 @@ function renderNightstandStack() {
       badges.append(pb);
     }
     slotHeader.append(badges);
-
-    if (pinned.length > 1) {
-      const moveWrap = document.createElement("div");
-      moveWrap.className = "slot-move-controls";
-
-      const prevBtn = document.createElement("button");
-      prevBtn.type = "button";
-      prevBtn.className = "btn-icon btn-icon-ghost slot-move-btn";
-      prevBtn.disabled = idx === 0;
-      prevBtn.setAttribute("aria-label", `Move ${item.title} earlier`);
-      prevBtn.title = "Move earlier";
-      prevBtn.append(tbIcon("arrow-left", "sm"));
-      prevBtn.addEventListener("click", () => moveStackItem(item, -1));
-
-      const nextBtn = document.createElement("button");
-      nextBtn.type = "button";
-      nextBtn.className = "btn-icon btn-icon-ghost slot-move-btn";
-      nextBtn.disabled = idx === pinned.length - 1;
-      nextBtn.setAttribute("aria-label", `Move ${item.title} later`);
-      nextBtn.title = "Move later";
-      nextBtn.append(tbIcon("arrow-right", "sm"));
-      nextBtn.addEventListener("click", () => moveStackItem(item, 1));
-
-      moveWrap.append(prevBtn, nextBtn);
-      slotHeader.append(moveWrap);
-    }
-
-    slot.append(slotHeader);
+    slotBody.append(slotHeader);
 
     const top = document.createElement("div");
     top.className = "slot-top";
@@ -664,11 +561,12 @@ function renderNightstandStack() {
 
     const titleBtn = document.createElement("button");
     titleBtn.type = "button";
-    titleBtn.className = "shelf-item-title-btn slot-title";
+    titleBtn.className = "shelf-item-title-btn shelf-item-trigger slot-trigger";
     titleBtn.dataset.focusKey = `stack-open:${item.id}`;
-    titleBtn.textContent = item.title;
-    titleBtn.addEventListener("click", () => appHooks.openItemDetailDialog?.(item));
-    meta.append(titleBtn);
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "shelf-item-title-text slot-title";
+    titleSpan.textContent = item.title;
+    titleBtn.append(titleSpan);
 
     const subParts = [
       item.creator,
@@ -676,51 +574,78 @@ function renderNightstandStack() {
       item.runtime_or_pages || "",
     ].filter(Boolean);
     if (subParts.length) {
-      const subEl = document.createElement("div");
-      subEl.className = "muted tiny num";
+      const subEl = document.createElement("span");
+      subEl.className = "shelf-item-sub muted tiny num";
       subEl.textContent = subParts.join(" · ");
-      meta.append(subEl);
+      titleBtn.append(subEl);
     }
+    titleBtn.addEventListener("click", () => appHooks.openItemDetailDialog?.(item));
+    meta.append(titleBtn);
 
     top.append(meta);
-    slot.append(top);
+    slotBody.append(top);
+    slot.append(slotBody);
 
-    if (state.finishingItemId === item.id) {
-      slot.append(buildFinishSlip(item));
-    } else {
-      const actions = document.createElement("div");
-      actions.className = "slot-actions";
+    /** @type {import("toolbox-ui").ActionMenuItem[]} */
+    const overflow = [];
+    if (pinned.length > 1) {
+      overflow.push(
+        {
+          label: "Move earlier",
+          icon: "arrow-left",
+          disabled: idx === 0,
+          onSelect: () => moveStackItem(item, -1),
+        },
+        {
+          label: "Move later",
+          icon: "arrow-right",
+          disabled: idx === pinned.length - 1,
+          onSelect: () => moveStackItem(item, 1),
+        },
+        { divider: true },
+      );
+    }
+    overflow.push(
+      {
+        label: "Shelve",
+        icon: "archive",
+        onSelect: () => shelveStackItem(item),
+      },
+      {
+        label: "Edit",
+        icon: "edit",
+        onSelect: () => appHooks.openItemDialog?.(item),
+      },
+    );
 
-      const finishBtn = document.createElement("button");
-      finishBtn.type = "button";
-      finishBtn.className = "btn btn-primary btn-sm";
-      finishBtn.dataset.focusKey = `stack-finish:${item.id}`;
-      const fs = document.createElement("span");
-      fs.textContent = "Finish & Rate";
-      finishBtn.append(fs);
-      finishBtn.addEventListener("click", () => openFinishSlip(item));
+    const isFinishing = state.finishingItemId === item.id;
+    slot.append(
+      createCardActions({
+        ariaLabel: `Actions for ${item.title}`,
+        moreLabel: `More actions for ${item.title}`,
+        primary: [
+          {
+            label: "Finish & Rate",
+            variant: "primary",
+            pressed: isFinishing,
+            dataset: { focusKey: `stack-finish:${item.id}` },
+            onClick: () => openFinishSlip(item),
+          },
+          {
+            label: item.in_progress ? "Pause" : "Start",
+            dataset: { focusKey: `stack-prog:${item.id}` },
+            onClick: () => toggleInProgress(item),
+          },
+        ],
+        overflow,
+      }),
+    );
 
-      const progBtn = document.createElement("button");
-      progBtn.type = "button";
-      progBtn.className = "btn btn-ghost btn-sm";
-      progBtn.dataset.focusKey = `stack-prog:${item.id}`;
-      progBtn.setAttribute("aria-pressed", String(Boolean(item.in_progress)));
-      const ps = document.createElement("span");
-      ps.textContent = item.in_progress ? "Pause" : "Start";
-      progBtn.append(ps);
-      progBtn.addEventListener("click", () => toggleInProgress(item));
-
-      const shelveBtn = document.createElement("button");
-      shelveBtn.type = "button";
-      shelveBtn.className = "btn btn-sm";
-      shelveBtn.dataset.focusKey = `stack-shelve:${item.id}`;
-      const ss = document.createElement("span");
-      ss.textContent = "Shelve";
-      shelveBtn.append(ss);
-      shelveBtn.addEventListener("click", () => shelveStackItem(item));
-
-      actions.append(finishBtn, progBtn, shelveBtn);
-      slot.append(actions);
+    if (isFinishing) {
+      const drawer = document.createElement("div");
+      drawer.className = "tb-card-drawer";
+      drawer.append(buildFinishSlip(item));
+      slot.append(drawer);
     }
 
     grid.append(slot);
@@ -734,7 +659,7 @@ function renderNightstandStack() {
     strong.textContent = `Open Slot (${pinned.length + 1} of ${cap})`;
     const p = document.createElement("p");
     p.className = "muted tiny";
-    p.textContent = "Pin from Draw 3 or your saved Next list.";
+    p.textContent = "Pin from Draw 3 or Up Next below.";
     box.append(strong, p);
     empty.append(box);
     grid.append(empty);
@@ -838,46 +763,45 @@ function renderDrawSection({ forceShuffle = false } = {}) {
     const topWrap = document.createElement("div");
     topWrap.className = "draw-slip-top";
 
-    const head = document.createElement("div");
-    head.className = "draw-slip-head";
     const titleBtn = document.createElement("button");
     titleBtn.type = "button";
-    titleBtn.className = "shelf-item-title-btn draw-slip-title";
-    titleBtn.textContent = item.title;
-    titleBtn.addEventListener("click", () => appHooks.openItemDetailDialog?.(item));
-    head.append(titleBtn);
-
-    if (item.runtime_or_pages) {
-      const lenBadge = document.createElement("span");
-      lenBadge.className = "badge num";
-      lenBadge.textContent = item.runtime_or_pages;
-      head.append(lenBadge);
-    }
+    titleBtn.className = "shelf-item-title-btn shelf-item-trigger draw-slip-trigger";
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "shelf-item-title-text draw-slip-title";
+    titleSpan.textContent = item.title;
+    titleBtn.append(titleSpan);
 
     const subParts = [
       item.creator,
       item.release_year ? String(item.release_year) : "",
       (item.genres || [])[0] || "",
+      item.runtime_or_pages || "",
     ].filter(Boolean);
-    topWrap.append(head);
     if (subParts.length) {
-      const sub = document.createElement("div");
-      sub.className = "muted tiny num";
+      const sub = document.createElement("span");
+      sub.className = "shelf-item-sub muted tiny num";
       sub.textContent = subParts.join(" · ");
-      topWrap.append(sub);
+      titleBtn.append(sub);
     }
+    titleBtn.addEventListener("click", () => appHooks.openItemDetailDialog?.(item));
+    topWrap.append(titleBtn);
 
-    const pinBtn = document.createElement("button");
-    pinBtn.type = "button";
-    pinBtn.className = "btn btn-sm draw-pin-btn";
-    const lbl = document.createElement("span");
-    lbl.textContent = isFull
-      ? `Stack full (${cap}/${cap})`
-      : `Pin to ${stackShortLabel(state.medium)}`;
-    pinBtn.append(tbIcon("pin", "sm"), lbl);
-    pinBtn.addEventListener("click", () => pinItemToStack(item));
+    const actions = createCardActions({
+      ariaLabel: `Actions for ${item.title}`,
+      primary: [
+        {
+          label: isFull ? `Full (${cap}/${cap})` : "Pin",
+          icon: "pin",
+          variant: isFull ? "default" : "primary",
+          title: isFull
+            ? `${stackLabel()} is full (${cap}/${cap})`
+            : `Pin to ${stackShortLabel()}`,
+          onClick: () => pinItemToStack(item),
+        },
+      ],
+    });
 
-    slip.append(topWrap, pinBtn);
+    slip.append(topWrap, actions);
     grid.append(slip);
   }
 }
@@ -904,23 +828,28 @@ export function renderShelfList() {
           ? state.shelfItems.filter((it) => !pinnedIds.has(it.id) && it.stack_rank == null)
           : state.shelfItems;
 
+      const hideEmptyUpNext =
+        isNext && !hasActiveFilter && !visibleItems.length && state.stackItems.length > 0;
+
       const backlogHeader = $("backlog-header");
       if (backlogHeader) {
-        backlogHeader.hidden = !isNext;
+        backlogHeader.hidden = !isNext || hideEmptyUpNext;
         const backlogHeading = $("backlog-heading");
         if (backlogHeading) {
-          backlogHeading.textContent = hasActiveFilter ? "Matching Next Items" : "Saved Next Backlog";
+          backlogHeading.textContent = hasActiveFilter ? "Matching Up Next" : "Up Next";
         }
         setCountBadge($("backlog-count"), visibleItems.length);
+      }
+
+      if (hideEmptyUpNext) {
+        return;
       }
 
       if (!visibleItems.length) {
         const empty = document.createElement("div");
         empty.className = "empty-state";
         const msg = document.createElement("p");
-        if (isNext && !hasActiveFilter && state.stackItems.length > 0) {
-          msg.textContent = `Everything in Next is on your ${stackShortLabel(state.medium)}.`;
-        } else if (isNext) {
+        if (isNext) {
           msg.textContent = "Your Next list is empty. Add from Suggestions or import a CSV.";
         } else {
           msg.textContent = "No matching items in this view.";
@@ -938,36 +867,60 @@ export function renderShelfList() {
         const card = document.createElement("article");
         card.className = "shelf-item-card";
 
+        const main = document.createElement("div");
+        main.className = "shelf-item-main";
+
         const coverUrl = safeHttpUrl(item.cover_url);
         if (coverUrl) {
+          main.classList.add("has-cover");
           const thumb = document.createElement("img");
           thumb.className = "shelf-cover-thumb";
           thumb.src = coverUrl;
           thumb.alt = `${item.title} cover`;
           thumb.loading = "lazy";
-          thumb.onerror = () => thumb.remove();
-          card.append(thumb);
+          thumb.onerror = () => {
+            thumb.remove();
+            main.classList.remove("has-cover");
+          };
+          main.append(thumb);
         }
 
-        const body = document.createElement("div");
-        body.className = "shelf-item-body";
+        const content = document.createElement("div");
+        content.className = "shelf-item-content";
 
-        const head = document.createElement("div");
-        head.className = "shelf-item-head";
+        const titleBtn = document.createElement("button");
+        titleBtn.type = "button";
+        titleBtn.className = "shelf-item-title-btn shelf-item-trigger";
+        titleBtn.dataset.focusKey = `shelf-open:${item.id}`;
+        const titleSpan = document.createElement("span");
+        titleSpan.className = "shelf-item-title-text";
+        titleSpan.textContent = item.title;
+        titleBtn.append(titleSpan);
 
-        const title = document.createElement("button");
-        title.type = "button";
-        title.className = "shelf-item-title-btn";
-        title.dataset.focusKey = `shelf-open:${item.id}`;
-        title.textContent = item.title;
-        title.addEventListener("click", () => appHooks.openItemDetailDialog?.(item));
-        head.append(title);
+        const metaParts = [
+          item.creator,
+          item.release_year ? String(item.release_year) : "",
+          ...(item.genres || []),
+          item.subgenre || "",
+          item.runtime_or_pages || "",
+        ].filter(Boolean);
+        if (metaParts.length) {
+          const meta = document.createElement("span");
+          meta.className = "shelf-item-sub muted tiny num";
+          meta.textContent = metaParts.join(" · ");
+          titleBtn.append(meta);
+        }
+        titleBtn.addEventListener("click", () => appHooks.openItemDetailDialog?.(item));
+        content.append(titleBtn);
+
+        const badgesRow = document.createElement("div");
+        badgesRow.className = "shelf-item-badges";
 
         if (isPinned && item.status === "want") {
           const pb = document.createElement("span");
           pb.className = "badge pill-accent";
-          pb.textContent = state.medium === "book" ? "Nightstand" : "Up Next";
-          head.append(pb);
+          pb.textContent = stackLabel();
+          badgesRow.append(pb);
         }
 
         if (item.rating) {
@@ -975,7 +928,7 @@ export function renderShelfList() {
           rb.className =
             item.rating === "Great" ? "badge pill-ok" : item.rating === "Bad" ? "badge pill-danger" : "badge";
           rb.textContent = item.rating;
-          head.append(rb);
+          badgesRow.append(rb);
         }
 
         if (item.external_sync_status === "synced" && item.external_url) {
@@ -989,190 +942,165 @@ export function renderShelfList() {
             const lbl = document.createElement("span");
             lbl.textContent = "Synced";
             a.append(lbl, tbIcon("external", "sm"));
-            head.append(a);
+            badgesRow.append(a);
           } else {
             const sb = document.createElement("span");
             sb.className = "badge pill-ok";
             sb.textContent = "Synced";
-            head.append(sb);
+            badgesRow.append(sb);
           }
         } else if (item.external_sync_status === "pending") {
           const pb = document.createElement("span");
           pb.className = "badge pill-warn";
           pb.textContent = "Sync pending";
-          head.append(pb);
+          badgesRow.append(pb);
         } else if (item.external_sync_status === "error") {
           const eb = document.createElement("span");
           eb.className = "badge pill-danger";
           eb.title = item.external_sync_error || "Sync failed";
           eb.textContent = "Sync error";
-          head.append(eb);
+          badgesRow.append(eb);
         }
 
-        const metaParts = [
-          item.creator,
-          item.release_year ? String(item.release_year) : "",
-          ...(item.genres || []),
-          item.subgenre || "",
-          item.runtime_or_pages || "",
-        ].filter(Boolean);
-        const meta = document.createElement("div");
-        meta.className = "muted tiny num";
-        meta.textContent = metaParts.join(" · ");
-        body.append(meta);
+        if (badgesRow.childElementCount > 0) {
+          content.append(badgesRow);
+        }
 
         if (item.notes || item.description) {
           const desc = document.createElement("p");
-          desc.className = "tiny";
+          desc.className = "shelf-item-desc tiny";
           desc.textContent = item.notes || item.description;
-          body.append(desc);
+          content.append(desc);
         }
 
-        const actions = document.createElement("div");
-        actions.className = "shelf-item-actions";
+        main.append(content);
 
-        if (item.status === "want") {
-          if (isPinned) {
-            const shelveBtn = document.createElement("button");
-            shelveBtn.type = "button";
-            shelveBtn.className = "btn btn-sm";
-            shelveBtn.dataset.focusKey = `shelf-shelve:${item.id}`;
-            const ss = document.createElement("span");
-            ss.textContent = "Shelve";
-            shelveBtn.append(ss);
-            shelveBtn.addEventListener("click", () => shelveStackItem(item));
-            actions.append(shelveBtn);
-          } else {
-            const pinBtn = document.createElement("button");
-            pinBtn.type = "button";
-            pinBtn.className = "btn btn-sm";
-            pinBtn.dataset.focusKey = `shelf-pin:${item.id}`;
-            pinBtn.title = stackIsFull
-              ? `${stackLabel(item.medium)} is full (${cap}/${cap})`
-              : `Pin to ${stackLabel(item.medium)}`;
-            const ps = document.createElement("span");
-            ps.textContent = "Pin";
-            pinBtn.append(tbIcon("pin", "sm"), ps);
-            pinBtn.addEventListener("click", () => pinItemToStack(item));
-            actions.append(pinBtn);
-          }
-        }
-
+        /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+        const primaryActions = [];
         if (item.status !== "consumed") {
-          const finishBtn = document.createElement("button");
-          finishBtn.type = "button";
-          finishBtn.className = "btn btn-primary btn-sm";
-          finishBtn.dataset.focusKey = `shelf-mark:${item.id}`;
-          finishBtn.setAttribute("aria-expanded", String(state.finishingItemId === item.id));
-          const ms = document.createElement("span");
-          ms.textContent = "Finish & Rate";
-          finishBtn.append(ms);
-          finishBtn.addEventListener("click", () => openFinishSlip(item));
-          actions.append(finishBtn);
-        }
-
-        const moreBtn = document.createElement("button");
-        moreBtn.type = "button";
-        moreBtn.className = "btn btn-ghost btn-sm";
-        moreBtn.dataset.focusKey = `shelf-sim:${item.id}`;
-        const simSpan = document.createElement("span");
-        simSpan.textContent = "Similar";
-        moreBtn.append(simSpan);
-        moreBtn.addEventListener("click", () => {
-          appHooks.setActiveTab?.("explore");
-          appHooks.startExploration?.({
-            query: `Recommendations inspired by ${item.title} (${item.creator || ""})`,
-            label: `Like ${item.title}`,
-            genre: (item.genres && item.genres[0]) || "",
+          primaryActions.push({
+            label: "Finish & Rate",
+            variant: "primary",
+            pressed: state.finishingItemId === item.id,
+            dataset: { focusKey: `shelf-mark:${item.id}` },
+            onClick: () => openFinishSlip(item),
           });
+        }
+        if (item.status === "want" && !isPinned) {
+          primaryActions.push({
+            label: "Pin",
+            icon: "pin",
+            title: stackIsFull
+              ? `${stackLabel()} is full (${cap}/${cap})`
+              : `Pin to ${stackLabel()}`,
+            dataset: { focusKey: `shelf-pin:${item.id}` },
+            onClick: () => pinItemToStack(item),
+          });
+        }
+        primaryActions.push({
+          label: "Similar",
+          dataset: { focusKey: `shelf-sim:${item.id}` },
+          onClick: () => {
+            appHooks.setActiveTab?.("explore");
+            appHooks.startExploration?.({
+              query: `Recommendations inspired by ${item.title} (${item.creator || ""})`,
+              label: `Like ${item.title}`,
+              genre: (item.genres && item.genres[0]) || "",
+            });
+          },
         });
 
-        const editBtn = document.createElement("button");
-        editBtn.type = "button";
-        editBtn.className = "btn btn-ghost btn-sm";
-        editBtn.dataset.focusKey = `shelf-edit:${item.id}`;
-        const edSpan = document.createElement("span");
-        edSpan.textContent = "Edit";
-        editBtn.append(edSpan);
-        editBtn.addEventListener("click", () => appHooks.openItemDialog?.(item));
-
-        actions.append(moreBtn, editBtn);
-
-        if (state.capabilities?.share_enabled) {
-          const shareBtn = document.createElement("button");
-          shareBtn.type = "button";
-          shareBtn.className = "btn-icon";
-          shareBtn.dataset.focusKey = `shelf-share:${item.id}`;
-          shareBtn.title = "Share";
-          shareBtn.setAttribute("aria-label", `Share ${item.title}`);
-          shareBtn.append(tbIcon("share", "sm"));
-          shareBtn.addEventListener("click", () => {
-            void openShareModal({
-              itemType: item.medium,
-              itemId: item.id,
-              itemTitle: item.title,
-              itemSubtitle: [item.creator, item.release_year ? String(item.release_year) : ""]
-                .filter(Boolean)
-                .join(" · "),
-              apiFetch: apiJson,
-            });
+        /** @type {import("toolbox-ui").ActionMenuItem[]} */
+        const overflowActions = [];
+        if (item.status === "want" && isPinned) {
+          overflowActions.push({
+            label: "Shelve",
+            icon: "archive",
+            onSelect: () => shelveStackItem(item),
           });
-          actions.append(shareBtn);
         }
-
-        const delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "btn-icon btn-icon-danger";
-        delBtn.dataset.focusKey = `shelf-del:${item.id}`;
-        delBtn.title = "Delete";
-        delBtn.setAttribute("aria-label", `Delete ${item.title}`);
-        delBtn.append(tbIcon("close"));
-        delBtn.addEventListener("click", () => {
-          const removed = item;
-          state.shelfItems = state.shelfItems.filter((x) => x.id !== item.id);
-          state.stackItems = state.stackItems.filter((x) => x.id !== item.id);
-          state.unpinnedWantPool = state.unpinnedWantPool.filter((x) => x.id !== item.id);
-          state.drawItemIds = state.drawItemIds.filter((id) => id !== item.id);
-          if (state.finishingItemId === item.id) {
-            state.finishingItemId = "";
-            state.finishingRating = "";
-            state.finishingNote = "";
-          }
-          renderShelfList();
-          showUndoToast(`Deleted "${item.title}"`, {
-            durationMs: 5000,
+        overflowActions.push({
+          label: "Edit",
+          icon: "edit",
+          onSelect: () => appHooks.openItemDialog?.(item),
+        });
+        if (state.capabilities?.share_enabled) {
+          overflowActions.push({
+            label: "Share",
+            icon: "share",
+            onSelect: () => {
+              void openShareModal({
+                itemType: item.medium,
+                itemId: item.id,
+                itemTitle: item.title,
+                itemSubtitle: [item.creator, item.release_year ? String(item.release_year) : ""]
+                  .filter(Boolean)
+                  .join(" · "),
+                apiFetch: apiJson,
+              });
+            },
+          });
+        }
+        overflowActions.push(
+          { divider: true },
+          {
+            label: "Delete",
+            icon: "trash",
             tone: "danger",
-            keepaliveUrl: `/api/library/${encodeURIComponent(item.id)}`,
-            keepaliveMethod: "DELETE",
-            onUndo: () => {
-              state.shelfItems = sortLibraryItems([removed, ...state.shelfItems]);
-              if (removed.status === "want") {
-                if (removed.stack_rank != null) {
-                  state.stackItems = sortRows([...state.stackItems, removed], {
-                    key: "stack_rank",
-                    type: "number",
-                    direction: "ascending",
-                  });
-                } else {
-                  state.unpinnedWantPool = [removed, ...state.unpinnedWantPool];
-                }
+            onSelect: () => {
+              const removed = item;
+              state.shelfItems = state.shelfItems.filter((x) => x.id !== item.id);
+              state.stackItems = state.stackItems.filter((x) => x.id !== item.id);
+              state.unpinnedWantPool = state.unpinnedWantPool.filter((x) => x.id !== item.id);
+              state.drawItemIds = state.drawItemIds.filter((id) => id !== item.id);
+              if (state.finishingItemId === item.id) {
+                state.finishingItemId = "";
+                state.finishingRating = "";
+                state.finishingNote = "";
               }
               renderShelfList();
+              showUndoToast(`Deleted "${item.title}"`, {
+                durationMs: 5000,
+                tone: "danger",
+                keepaliveUrl: `/api/library/${encodeURIComponent(item.id)}`,
+                keepaliveMethod: "DELETE",
+                onUndo: () => {
+                  state.shelfItems = sortLibraryItems([removed, ...state.shelfItems]);
+                  if (removed.status === "want") {
+                    if (removed.stack_rank != null) {
+                      state.stackItems = sortRows([...state.stackItems, removed], {
+                        key: "stack_rank",
+                        type: "number",
+                        direction: "ascending",
+                      });
+                    } else {
+                      state.unpinnedWantPool = [removed, ...state.unpinnedWantPool];
+                    }
+                  }
+                  renderShelfList();
+                },
+                onCommit: ({ keepalive } = {}) => {
+                  if (!keepalive) {
+                    void refreshTasteCountsOnly();
+                  }
+                },
+              });
             },
-            onCommit: ({ keepalive } = {}) => {
-              if (!keepalive) {
-                void refreshTasteCountsOnly();
-              }
-            },
-          });
+          },
+        );
+
+        const actions = createCardActions({
+          ariaLabel: `Actions for ${item.title}`,
+          moreLabel: `More actions for ${item.title}`,
+          primary: primaryActions,
+          overflow: overflowActions,
         });
 
-        actions.append(delBtn);
-        card.append(head, actions, body);
+        card.append(main, actions);
 
         if (state.finishingItemId === item.id) {
           const slipWrap = document.createElement("div");
-          slipWrap.className = "shelf-finish-wrap";
+          slipWrap.className = "tb-card-drawer";
           slipWrap.append(buildFinishSlip(item));
           card.append(slipWrap);
         }

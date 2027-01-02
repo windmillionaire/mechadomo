@@ -58,40 +58,6 @@ class CardDraftRequest(BaseModel):
     source_text: str = Field(min_length=1, max_length=3000)
 
 
-class CardCreateRequest(BaseModel):
-    front: str = Field(min_length=1, max_length=800)
-    back: str = Field(min_length=1, max_length=1600)
-    hint: str = Field(default="", max_length=300)
-    lesson_id: str | None = None
-    section_id: str = ""
-    domain_key: str = "general"
-    domain_name: str = "General"
-    lesson_title: str = ""
-    media_id: str = ""
-    svg_markup: str = ""
-
-
-class CardPatchRequest(BaseModel):
-    front: str | None = None
-    back: str | None = None
-    hint: str | None = None
-    suspended: bool | None = None
-    clear_visual: bool | None = None
-
-
-class ReviewGradeRequest(BaseModel):
-    card_id: str = Field(min_length=1)
-    grade: int = Field(ge=1, le=4)
-    elapsed_ms: int = Field(default=0, ge=0)
-    client_review_id: str = Field(default="", max_length=120)
-    reviewed_at: str = Field(default="", max_length=64)
-
-
-class ReviewUndoRequest(BaseModel):
-    review_id: str = Field(default="", max_length=120)
-    client_review_id: str = Field(default="", max_length=120)
-
-
 class RecommendationsRequest(BaseModel):
     scope_type: str = Field(pattern="^(lesson|domain|trail)$")
     scope_key: str = Field(default="", max_length=120)

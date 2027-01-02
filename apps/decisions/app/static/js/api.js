@@ -57,9 +57,7 @@ export function setCurrentBundle(decision, analysis) {
     state.refiningOptionFor = "";
     state.refiningOptionId = "";
     state.refiningPriorityFor = "";
-    state.editingOptionId = "";
     state.addingNoteFor = null;
-    state.editingCriterionId = "";
     state.checkGridOpen = false;
     state.commitChosenManually = false;
     state.commitDraftedForOptionId = "";
@@ -173,31 +171,6 @@ export async function openDecision(decisionId, { skipHash = false, overrideStep 
     if (!skipHash) appHooks.syncUrlHash();
   } catch (err) {
     showToast(err.message || "Could not load decision.");
-  }
-}
-
-export async function generateOptionsForDecision(dec, { count = 4, silent = false } = {}) {
-  if (!dec || state.generatingOptionsFor === dec.id) return;
-  state.generatingOptionsFor = dec.id;
-  appHooks.renderWorkbench();
-  try {
-    const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/options/generate`, {
-      method: "POST",
-      body: { count },
-    });
-    if (state.currentDecision?.id === dec.id) {
-      setCurrentBundle(data.decision, data.analysis);
-    }
-    if (!silent && (data.generated || []).length > 0) {
-      showToast(`Drafted ${data.generated.length} starter options — keep, edit, or delete any.`);
-    }
-  } catch (err) {
-    if (!silent) showToast(err.message || "Could not draft options.");
-  } finally {
-    if (state.generatingOptionsFor === dec.id) {
-      state.generatingOptionsFor = "";
-    }
-    appHooks.renderWorkbench();
   }
 }
 

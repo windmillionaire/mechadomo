@@ -24,36 +24,21 @@ import { $, detectClientTimezone, localPlainDateIso, syncTimezoneCookie } from "
 import {
   closeDialogById,
   initAutofillDialogs,
-  openCardDialog,
   openDialogById,
   openDrillDialog,
   openPlacementDialog,
   openProfileDialog,
   wireModalEvents,
 } from "./js/modals/dialogs.js";
-import { syncPendingReviews } from "./js/offline.js";
 import { actions, getActiveProfile, refs, state } from "./js/state.js";
-import { loadAllCards, openPrintSheetDialog, wireDecksEvents } from "./js/views/decks.js";
 import {
   loadProfiles,
   renderProfilesTab,
+  renderWorkspaceProfileBar,
   resetTransientProfileViews,
   wireProfileEvents,
 } from "./js/views/profile.js";
-import {
-  clearLastReviewUndo,
-  loadReviewQueue,
-  playCurrentReviewCardAudio,
-  renderDeckContextHeader,
-  renderReviewTab,
-  renderWorkspaceProfileBar,
-  revealCurrentCardAnswer,
-  setDeckView,
-  submitReviewGrade,
-  undoLastReviewGrade,
-  wireReviewEvents,
-} from "./js/views/review.js";
-import { loadSpeakData, wireSpeakEvents } from "./js/views/speak.js";
+import { loadSpeakData, openSpeakWithDeepLink, wireSpeakEvents } from "./js/views/speak.js";
 import {
   jumpToSourceClip,
   loadVideos,
@@ -69,12 +54,10 @@ function syncUrlHash() {
   const tab = state.activeTab;
   const activeProf = getActiveProfile();
   const includeProfile = Boolean(activeProf?.id && state.profiles.length > 1);
-  if (tab === "review") {
-    const includeView = state.deckView === "cards";
-    if (includeProfile || includeView) {
-      params.set("tab", "review");
-      if (includeProfile) params.set("profile", activeProf.id);
-      if (includeView) params.set("view", "cards");
+  if (tab === "speak") {
+    if (includeProfile) {
+      params.set("tab", "speak");
+      params.set("profile", activeProf.id);
     }
   } else {
     params.set("tab", tab);
@@ -93,18 +76,14 @@ function syncUrlHash() {
 function switchTab(tabKey, { updateHash = true } = {}) {
   cancelRecording();
   const prevTab = state.activeTab;
-  const rawKey = tabKey === "decks" ? "review" : tabKey;
-  if (tabKey === "decks") {
-    state.deckView = "cards";
-  }
-  const valid = new Set(["review", "watch", "speak", "profile"]);
-  const next = valid.has(rawKey) ? rawKey : "review";
+  const valid = new Set(["speak", "watch", "profile"]);
+  const next = valid.has(tabKey) ? tabKey : "speak";
   if (prevTab === "watch" && next !== "watch") {
     stopVideoLoop();
   }
   state.activeTab = next;
 
-  const panelsRoot = $("panel-review")?.parentElement || document.body;
+  const panelsRoot = $("panel-speak")?.parentElement || document.body;
   swapPanel(panelsRoot, () => {
     for (const key of valid) {
       const btn = $(`tab-${key}`);
@@ -122,22 +101,14 @@ function switchTab(tabKey, { updateHash = true } = {}) {
   if (updateHash) {
     syncUrlHash();
   }
-  if (next === "review") {
-    renderDeckContextHeader();
-    if (state.deckView === "cards") {
-      loadAllCards();
-    } else if (state.reviewQueue?.profile?.id !== getActiveProfile()?.id) {
-      loadReviewQueue();
-    }
-  }
-  if (next === "watch") loadVideos();
   if (next === "speak") loadSpeakData();
+  if (next === "watch") loadVideos();
   if (next === "profile") loadProfiles();
 }
 
 async function switchActiveProfile(
   profileId,
-  { tab = "", view = "", updateHash = true } = {},
+  { tab = "", updateHash = true } = {},
 ) {
   const pid = String(profileId || "").trim();
   if (!pid) return null;
@@ -159,10 +130,6 @@ async function switchActiveProfile(
     }
   }
 
-  if (view === "cards" || view === "study") {
-    state.deckView = view;
-  }
-
   const targetTab = tab || state.activeTab;
   syncProfileChrome();
   if (targetTab !== state.activeTab) {
@@ -173,15 +140,10 @@ async function switchActiveProfile(
 
   const activePid = state.profile?.id || pid;
   const jobs = [];
-  if (state.activeTab === "review") {
-    jobs.push(loadReviewQueue({ profileId: activePid }));
-    if (state.deckView === "cards") {
-      jobs.push(loadAllCards({ profileId: activePid }));
-    }
+  if (state.activeTab === "speak") {
+    jobs.push(loadSpeakData({ profileId: activePid }));
   } else if (state.activeTab === "watch") {
     jobs.push(loadVideos({ profileId: activePid }));
-  } else if (state.activeTab === "speak") {
-    jobs.push(loadSpeakData({ profileId: activePid }));
   } else if (state.activeTab === "profile") {
     renderProfilesTab();
   }
@@ -189,42 +151,41 @@ async function switchActiveProfile(
   return state.profile;
 }
 
-async function openProfileDeck(profileId, { view = "study" } = {}) {
-  return switchActiveProfile(profileId, {
-    tab: "review",
-    view: view === "cards" ? "cards" : "study",
-    updateHash: true,
-  });
-}
-
 async function applyHashState({ resetDefaults = false } = {}) {
   const params = new URLSearchParams(window.location.hash.replace(/^#/, ""));
-  const rawTab = params.get("tab");
+  const rawTab = params.get("tab") || "";
   const hashProfile = params.get("profile") || "";
-  const hashView = params.get("view") || "";
+  const hashVideo = params.get("video") || "";
+  const hashStart = Number(params.get("start") || 0);
+  const hashEnd = Number(params.get("end") || 0);
+  const hashPhrase = params.get("phrase") || "";
+  const hashDialect = params.get("dialect") || "";
 
-  let nextView = state.deckView;
-  if (rawTab === "decks" || hashView === "cards") {
-    nextView = "cards";
-  } else if (hashView === "study" || resetDefaults) {
-    nextView = "study";
-  }
-  state.deckView = nextView;
-
-  const targetTab = rawTab || (resetDefaults ? "review" : state.activeTab);
+  const targetTab = rawTab || (resetDefaults ? "speak" : state.activeTab);
   if (hashProfile && hashProfile !== state.profile?.id && state.profiles.some((p) => p.id === hashProfile)) {
     try {
       await switchActiveProfile(hashProfile, {
-        tab: targetTab === "decks" ? "review" : targetTab,
-        view: nextView,
+        tab: targetTab,
         updateHash: false,
       });
-      return;
     } catch {
-      // Fall through to rendering current active profile if activation fails
+      switchTab(targetTab, { updateHash: false });
     }
+  } else {
+    switchTab(targetTab, { updateHash: false });
   }
-  switchTab(targetTab, { updateHash: false });
+
+  if (targetTab === "watch" && hashVideo) {
+    await jumpToSourceClip({
+      id: `deep:${hashVideo}:${hashStart}`,
+      profile_id: hashProfile || state.profile?.id || "",
+      video_id: hashVideo,
+      clip_start_sec: hashStart,
+      clip_end_sec: hashEnd,
+    });
+  } else if (targetTab === "speak" && hashPhrase) {
+    openSpeakWithDeepLink({ phrase: hashPhrase, dialect: hashDialect });
+  }
 }
 
 function registerActions() {
@@ -235,26 +196,18 @@ function registerActions() {
     syncUrlHash,
     switchTab,
     switchActiveProfile,
-    openProfileDeck,
     applyHashState,
-    loadReviewQueue,
-    clearLastReviewUndo,
     renderWorkspaceProfileBar,
-    renderDeckContextHeader,
-    renderReviewTab,
-    setDeckView,
     loadVideos,
     jumpToSourceClip,
     stopVideoLoop,
     syncWatchCurateVisibility,
     loadSpeakData,
-    loadAllCards,
-    openPrintSheetDialog,
+    openSpeakWithDeepLink,
     loadProfiles,
     renderProfilesTab,
     loadTutorThreads,
     openAdvisorWithPrompt,
-    openCardDialog,
     openDialogById,
     closeDialogById,
     openDrillDialog,
@@ -265,10 +218,8 @@ function registerActions() {
 
 function wireEvents() {
   wireAuthEvents();
-  wireReviewEvents();
   wireWatchEvents();
   wireSpeakEvents();
-  wireDecksEvents();
   wireProfileEvents();
   wireModalEvents();
   wireAdvisorEvents();
@@ -281,7 +232,7 @@ function wireEvents() {
     btn.addEventListener("click", () => switchTab(btn.dataset.jumpTab));
   }
 
-  // Review & tab keyboard shortcuts (? and Cmd/Ctrl+./a/Esc are handled by toolbox-ui)
+  // Tab keyboard shortcuts (? and Cmd/Ctrl+./a/Esc are handled by toolbox-ui)
   document.addEventListener("keydown", (e) => {
     if ($("app-shell")?.hidden) return;
     if (document.querySelector("dialog:modal")) return;
@@ -291,69 +242,12 @@ function wireEvents() {
       tag === "input" || tag === "textarea" || tag === "select" || Boolean(targetEl?.isContentEditable);
     if (isTyping || e.metaKey || e.ctrlKey || e.altKey) return;
 
-    if (
-      state.activeTab === "review" &&
-      state.deckView === "study" &&
-      e.key === " " &&
-      !state.cardRevealed &&
-      $("reveal-card-btn")
-    ) {
-      e.preventDefault();
-      revealCurrentCardAnswer();
-      return;
-    }
-    if (state.activeTab === "review" && state.deckView === "study") {
-      const low = e.key.toLowerCase();
-      if (low === "r" && state.reviewQueue?.cards?.[state.reviewIndex]) {
-        e.preventDefault();
-        playCurrentReviewCardAudio("normal");
-        return;
-      }
-      if (low === "s" && state.reviewQueue?.cards?.[state.reviewIndex]) {
-        e.preventDefault();
-        playCurrentReviewCardAudio("slow");
-        return;
-      }
-      if (low === "z" && state.lastReviewUndo) {
-        e.preventDefault();
-        void undoLastReviewGrade();
-        return;
-      }
-    }
-    if (
-      state.activeTab === "review" &&
-      state.deckView === "study" &&
-      state.cardRevealed &&
-      ["1", "2", "3", "4"].includes(e.key)
-    ) {
-      const card = state.reviewQueue?.cards?.[state.reviewIndex];
-      if (card) {
-        e.preventDefault();
-        submitReviewGrade(card, Number(e.key));
-        return;
-      }
-    }
-    const tabMap = { 1: "review", 2: "watch", 3: "speak", 4: "profile" };
+    const tabMap = { 1: "speak", 2: "watch", 3: "profile" };
     if (tabMap[e.key]) {
       e.preventDefault();
       switchTab(tabMap[e.key]);
     }
   });
-
-  // Route Settings -> Data & AI -> Print directly into our Print Study Sheet dialog
-  $("settings-modal")?.addEventListener(
-    "click",
-    (e) => {
-      const target = e.target instanceof Element ? e.target : null;
-      const printBtn = target?.closest("[data-tb-settings-print]");
-      if (!printBtn) return;
-      e.preventDefault();
-      e.stopPropagation();
-      $("settings-modal")?.close?.();
-      void openPrintSheetDialog();
-    },
-    true,
-  );
 
   let lastNavUrl = "";
   let navDedupeTimer = 0;
@@ -369,7 +263,6 @@ function wireEvents() {
   };
   window.addEventListener("popstate", onHistoryNav);
   window.addEventListener("hashchange", onHistoryNav);
-  window.addEventListener("online", syncPendingReviews);
 }
 
 async function init() {
@@ -387,7 +280,6 @@ async function init() {
       lastSeenLocalDate = nowDate;
       if (state.user) {
         syncProfileChrome();
-        loadReviewQueue().catch(() => undefined);
       }
     }
   };
@@ -402,11 +294,7 @@ async function init() {
     shortcuts: [
       { keys: ["Ctrl/Cmd", "."], description: "Toggle AI Tutor" },
       { keys: ["A"], description: "Toggle AI Tutor" },
-      { keys: ["Space"], description: "Reveal flashcard answer" },
-      { keys: ["R"], description: "Listen to current card" },
-      { keys: ["S"], description: "Listen slowly (0.75×)" },
-      { keys: ["Z"], description: "Undo last flashcard grade" },
-      { keys: ["1", "4"], description: "Switch tabs (or rate flipped card)" },
+      { keys: ["1", "3"], description: "Switch tabs (Speak, Watch, Profile)" },
       { keys: [","], description: "Open settings" },
       { keys: ["?"], description: "Show keyboard shortcuts" },
       { keys: ["Esc"], description: "Close drawer, popover, or dialog" },
@@ -421,7 +309,6 @@ async function init() {
       syncTimezoneCookie();
       if (state.user) {
         syncProfileChrome();
-        loadReviewQueue().catch(() => undefined);
       }
     },
     onAppSaved: (resp) => {
@@ -432,13 +319,7 @@ async function init() {
       }
     },
     onDeepLink: (detail) => {
-      if (detail?.hash) {
-        const params = new URLSearchParams(detail.hash.replace(/^#/, ""));
-        const view = params.get("view") === "cards" ? "cards" : "study";
-        const tab = params.get("tab") || detail.tab || "review";
-        if (tab === "review") setDeckView(view, { updateHash: false });
-        switchTab(tab);
-      } else if (detail?.tab) {
+      if (detail?.tab) {
         switchTab(detail.tab);
       }
     },

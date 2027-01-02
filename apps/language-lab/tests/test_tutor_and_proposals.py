@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from app.main import create_language_app
 from tests.conftest import (
     FakeAudioCoach,
+    FakeMemoryBridge,
     FakeTTS,
     FakeYouTube,
     MultiProposalRunner,
@@ -49,9 +50,9 @@ def test_tutor_streaming_zero_leak_and_proposal_apply_plus_placement_and_export(
         json={"message_id": assistant["id"], "proposal_id": prop["id"]},
     ).json()
     assert applied["ok"] is True
-    assert "Added 1 flashcard" in applied["summary"]
+    assert "Saved 1 flashcard" in applied["summary"]
 
-    # Placement calibration updates profile CEFR
+    # Placement calibration updates profile CEFR and Memory deck daily_new_limit
     pl = client.post(
         "/api/placement/evaluate",
         json={"responses": [{"id": "p1", "prompt": "Say hi", "answer": "Hola, una mesa para dos."}]},
@@ -69,12 +70,14 @@ def test_tutor_streaming_zero_leak_and_proposal_apply_plus_placement_and_export(
 
 def test_proposal_batch_apply_dismiss_and_10s_compensating_undo(tmp_path: Path) -> None:
     settings = make_settings(tmp_path)
+    mem = FakeMemoryBridge()
     app = create_language_app(
         settings,
         audio_coach=FakeAudioCoach(settings),
         tts_client=FakeTTS(settings),
         youtube_curator=FakeYouTube(settings),
         runner=MultiProposalRunner(),  # type: ignore[arg-type]
+        memory_client=mem,
         proposal_undo_window_seconds=10.0,
     )
     client = TestClient(app)
@@ -91,21 +94,27 @@ def test_proposal_batch_apply_dismiss_and_10s_compensating_undo(tmp_path: Path) 
     assert len(props) == 3
     assert all(p.get("title") for p in props)
 
-    # Batch-apply first 2 proposals (add_cards + add_speak_drill) and dismiss the 3rd
+    # Batch-apply first 2 proposals (add_cards -> Memory + add_speak_drill) and dismiss the 3rd
     batch = client.post(
         "/api/tutor/proposals/batch-apply",
         json={"message_id": assistant["id"], "proposal_ids": [props[0]["id"], props[1]["id"]]},
     )
     assert batch.status_code == 200
     assert batch.json()["count"] == 2
-    assert any(c["deck"] == "Undo Test Deck" for c in client.get("/api/cards").json()["cards"])
+    assert any(
+        "Undo Test Deck" in (c.get("tags") or [])
+        for c in client.get("/api/memory/refs").json()["cards"]
+    )
     assert any(d["title"] == "Undoable Tap-R Drill" for d in client.get("/api/speak/drills").json()["drills"])
 
     # Undo both applied proposals within the 10-second window
     u0 = client.post("/api/tutor/proposals/undo", json={"proposal_id": props[0]["id"]})
     assert u0.status_code == 200
     assert u0.json()["proposal"]["status"] == "undone"
-    assert not any(c["deck"] == "Undo Test Deck" for c in client.get("/api/cards").json()["cards"])
+    assert not any(
+        "Undo Test Deck" in (c.get("tags") or [])
+        for c in client.get("/api/memory/refs").json()["cards"]
+    )
 
     u1 = client.post("/api/tutor/proposals/undo", json={"proposal_id": props[1]["id"]})
     assert u1.status_code == 200
@@ -128,6 +137,7 @@ def test_proposal_batch_apply_dismiss_and_10s_compensating_undo(tmp_path: Path) 
         tts_client=FakeTTS(exp_settings),
         youtube_curator=FakeYouTube(exp_settings),
         runner=MultiProposalRunner(),  # type: ignore[arg-type]
+        memory_client=FakeMemoryBridge(),
         proposal_undo_window_seconds=0.01,
     )
     exp_client = TestClient(exp_app)

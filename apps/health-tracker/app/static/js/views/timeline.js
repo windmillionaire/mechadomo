@@ -1,6 +1,6 @@
 /* Health Tracker — Timeline View, Day Rollups & Symptom Trigger Context */
 
-import { showToast, tbIcon } from "toolbox-ui";
+import { createCardActions, showToast, tbIcon } from "toolbox-ui";
 import { openAdvisorWithPrompt } from "../advisor.js";
 import { apiJson, loadAllData, scheduleUndoableDelete } from "../api.js";
 import { $, formatDayGroupHeading, formatTimelineShortTime, prevIsoDateStr } from "../dom.js";
@@ -204,98 +204,40 @@ export function renderTimeline() {
     rowsWrap.className = "tl-day-rows";
 
     for (const item of grp.items) {
-      const row = document.createElement("div");
+      const row = document.createElement("article");
       row.className = "timeline-row";
+
+      const body = document.createElement("div");
+      body.className = "timeline-card-body";
 
       if (item.kind === "entry") {
         const e = item.data;
-        const left = document.createElement("div");
-        left.className = "row-inline timeline-head";
+        const head = document.createElement("div");
+        head.className = "timeline-head";
+        const headMain = document.createElement("div");
+        headMain.className = "timeline-head-main";
         const typePill = createTimelineTypeBadge(e.entry_type, "entry");
         const title = document.createElement("strong");
         title.textContent = e.title;
-        left.append(typePill, title);
+        headMain.append(typePill, title);
+        if (e.needs_review) {
+          const nr = document.createElement("span");
+          nr.className = "pill pill-warn";
+          nr.textContent = "Needs Review";
+          headMain.append(nr);
+        }
+        head.append(headMain);
         const shortTime = formatTimelineShortTime(e.occurred_at);
         if (shortTime) {
           const when = document.createElement("span");
           when.className = "muted num timeline-time";
           when.textContent = shortTime;
           when.title = (e.occurred_at || e.local_date).replace("T", " ");
-          left.append(when);
+          head.append(when);
         }
-        if (e.needs_review) {
-          const nr = document.createElement("span");
-          nr.className = "pill pill-warn";
-          nr.textContent = "Needs Review";
-          left.append(nr);
-        }
+        body.append(head);
 
-        const actions = document.createElement("div");
-        actions.className = "row-inline timeline-actions";
-        if (e.needs_review) {
-          const approveBtn = document.createElement("button");
-          approveBtn.type = "button";
-          approveBtn.className = "btn btn-ok btn-sm";
-          const approveLbl = document.createElement("span");
-          approveLbl.textContent = "Approve";
-          approveBtn.append(tbIcon("check", "sm"), approveLbl);
-          approveBtn.addEventListener("click", async () => {
-            approveBtn.disabled = true;
-            try {
-              await apiJson(`/api/entries/${e.id}`, {
-                method: "PATCH",
-                body: JSON.stringify({ needs_review: false }),
-              });
-              showToast(`Approved "${e.title}"`, { tone: "ok" });
-              await loadAllData();
-            } catch (err) {
-              approveBtn.disabled = false;
-              showToast(`Could not approve entry: ${err.message}`, { tone: "danger" });
-            }
-          });
-          actions.append(approveBtn);
-        }
-
-        const againBtn = document.createElement("button");
-        againBtn.type = "button";
-        againBtn.className = "btn btn-ghost btn-sm";
-        againBtn.textContent = "Again";
-        againBtn.title = `Log "${e.title}" again right now`;
-        againBtn.addEventListener("click", () => quickLogEntryAgain(e, againBtn));
-
-        const editBtn = document.createElement("button");
-        editBtn.type = "button";
-        editBtn.className = "btn btn-ghost btn-sm";
-        editBtn.textContent = "Edit";
-        editBtn.addEventListener("click", () => openEditEntryDialog(e));
-
-        const delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "btn btn-ghost btn-sm text-danger";
-        delBtn.textContent = "Delete";
-        delBtn.addEventListener("click", () => {
-          const snapshot = e;
-          scheduleUndoableDelete({
-            key: `entry:${e.id}`,
-            label: `"${e.title}"`,
-            deleteUrl: `/api/entries/${e.id}`,
-            removeLocal: () => {
-              state.entries = state.entries.filter((x) => x.id !== e.id);
-              renderTimeline();
-            },
-            restoreLocal: () => {
-              if (!state.entries.some((x) => x.id === snapshot.id)) {
-                state.entries = [snapshot, ...state.entries];
-              }
-              renderTimeline();
-            },
-            onCommitted: () => loadAllData(),
-          });
-        });
-        actions.append(againBtn, editBtn, delBtn);
-        row.append(left, actions);
-
-        // Metrics & tags line
+        // Stacked vertical 3-line rhythm: header+time, metrics summary, tags (plus optional note)
         const m = e.metrics || {};
         const metricBits = [];
         if (m.kcal) metricBits.push(`~${Math.round(m.kcal)} kcal`);
@@ -318,25 +260,25 @@ export function renderTimeline() {
           const sub = document.createElement("div");
           sub.className = "timeline-sub";
           if (metricBits.length) {
-            const mEl = document.createElement("span");
+            const mEl = document.createElement("div");
             mEl.className = "timeline-metrics num";
             mEl.textContent = metricBits.join(" · ");
             sub.append(mEl);
           }
           if (cleanTags.length) {
-            const tagsEl = document.createElement("span");
+            const tagsEl = document.createElement("div");
             tagsEl.className = "timeline-tags";
             tagsEl.textContent = cleanTags.join(" · ");
             sub.append(tagsEl);
           }
-          row.append(sub);
+          body.append(sub);
         }
 
         if ((e.notes || "").trim()) {
           const noteEl = document.createElement("div");
           noteEl.className = "timeline-note";
           noteEl.textContent = e.notes.trim();
-          row.append(noteEl);
+          body.append(noteEl);
         }
 
         if (e.entry_type === "symptom") {
@@ -360,12 +302,113 @@ export function renderTimeline() {
             );
           });
           ctx.append(ctxText, analyzeBtn);
-          row.append(ctx);
+          body.append(ctx);
         }
+
+        const handleDeleteEntry = () => {
+          const snapshot = e;
+          scheduleUndoableDelete({
+            key: `entry:${e.id}`,
+            label: `"${e.title}"`,
+            deleteUrl: `/api/entries/${e.id}`,
+            removeLocal: () => {
+              state.entries = state.entries.filter((x) => x.id !== e.id);
+              renderTimeline();
+            },
+            restoreLocal: () => {
+              if (!state.entries.some((x) => x.id === snapshot.id)) {
+                state.entries = [snapshot, ...state.entries];
+              }
+              renderTimeline();
+            },
+            onCommitted: () => loadAllData(),
+          });
+        };
+
+        /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+        const primaryActions = [];
+        /** @type {import("toolbox-ui").ActionMenuItem[]} */
+        const overflowActions = [];
+
+        if (e.needs_review) {
+          primaryActions.push(
+            {
+              label: "Approve",
+              icon: "check",
+              variant: "primary",
+              onClick: async (_ev, btn) => {
+                btn.disabled = true;
+                try {
+                  await apiJson(`/api/entries/${e.id}`, {
+                    method: "PATCH",
+                    body: JSON.stringify({ needs_review: false }),
+                  });
+                  showToast(`Approved "${e.title}"`, { tone: "ok" });
+                  await loadAllData();
+                } catch (err) {
+                  btn.disabled = false;
+                  showToast(`Could not approve entry: ${err.message}`, { tone: "danger" });
+                }
+              },
+            },
+            {
+              label: "Again",
+              icon: "retry",
+              title: `Log "${e.title}" again right now`,
+              onClick: (_ev, btn) => quickLogEntryAgain(e, btn),
+            },
+          );
+          overflowActions.push(
+            {
+              label: "Edit",
+              icon: "edit",
+              onSelect: () => openEditEntryDialog(e),
+            },
+            { divider: true },
+            {
+              label: "Delete",
+              icon: "trash",
+              tone: "danger",
+              onSelect: handleDeleteEntry,
+            },
+          );
+        } else {
+          primaryActions.push(
+            {
+              label: "Again",
+              icon: "retry",
+              title: `Log "${e.title}" again right now`,
+              onClick: (_ev, btn) => quickLogEntryAgain(e, btn),
+            },
+            {
+              label: "Edit",
+              icon: "edit",
+              onClick: () => openEditEntryDialog(e),
+            },
+            {
+              label: "Delete",
+              icon: "trash",
+              variant: "danger",
+              onClick: handleDeleteEntry,
+            },
+          );
+        }
+
+        row.append(
+          body,
+          createCardActions({
+            ariaLabel: `Actions for ${e.title}`,
+            moreLabel: `More actions for ${e.title}`,
+            primary: primaryActions,
+            overflow: overflowActions,
+          }),
+        );
       } else {
         const v = item.data;
-        const left = document.createElement("div");
-        left.className = "row-inline timeline-head";
+        const head = document.createElement("div");
+        head.className = "timeline-head";
+        const headMain = document.createElement("div");
+        headMain.className = "timeline-head-main";
         const pill = createTimelineTypeBadge(v.vital_type, "vital");
         const summary = document.createElement("strong");
         summary.className = "num";
@@ -376,62 +419,72 @@ export function renderTimeline() {
         } else if (v.vital_type === "sleep") {
           summary.textContent = formatSleepSummary(v);
         }
-        left.append(pill, summary);
+        headMain.append(pill, summary);
+        if (v.needs_review) {
+          const nr = document.createElement("span");
+          nr.className = "pill pill-warn";
+          nr.textContent = "Needs Review";
+          headMain.append(nr);
+        }
+        head.append(headMain);
         const shortTime = formatTimelineShortTime(v.recorded_at);
         if (shortTime) {
           const when = document.createElement("span");
           when.className = "muted num timeline-time";
           when.textContent = shortTime;
           when.title = (v.recorded_at || v.local_date).replace("T", " ");
-          left.append(when);
+          head.append(when);
         }
-        if (v.needs_review) {
-          const nr = document.createElement("span");
-          nr.className = "pill pill-warn";
-          nr.textContent = "Needs Review";
-          left.append(nr);
-        }
-
-        const actions = document.createElement("div");
-        actions.className = "row-inline timeline-actions";
-        const editBtn = document.createElement("button");
-        editBtn.type = "button";
-        editBtn.className = "btn btn-ghost btn-sm";
-        editBtn.textContent = "Edit";
-        editBtn.addEventListener("click", () => openEditVitalDialog(v));
-
-        const delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "btn btn-ghost btn-sm text-danger";
-        delBtn.textContent = "Delete";
-        delBtn.addEventListener("click", () => {
-          const snapshot = v;
-          scheduleUndoableDelete({
-            key: `vital:${v.id}`,
-            label: `${formatTimelineTypeLabel(v.vital_type)} (${v.local_date})`,
-            deleteUrl: `/api/vitals/${v.id}`,
-            removeLocal: () => {
-              state.vitals = state.vitals.filter((x) => x.id !== v.id);
-              renderTimeline();
-            },
-            restoreLocal: () => {
-              if (!state.vitals.some((x) => x.id === snapshot.id)) {
-                state.vitals = [snapshot, ...state.vitals];
-              }
-              renderTimeline();
-            },
-            onCommitted: () => loadAllData(),
-          });
-        });
-        actions.append(editBtn, delBtn);
-        row.append(left, actions);
+        body.append(head);
 
         if ((v.notes || "").trim()) {
           const noteEl = document.createElement("div");
           noteEl.className = "timeline-note";
           noteEl.textContent = v.notes.trim();
-          row.append(noteEl);
+          body.append(noteEl);
         }
+
+        const vitalLabel = formatTimelineTypeLabel(v.vital_type);
+        /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+        const vitalActions = [
+          {
+            label: "Edit",
+            icon: "edit",
+            onClick: () => openEditVitalDialog(v),
+          },
+          {
+            label: "Delete",
+            icon: "trash",
+            variant: "danger",
+            onClick: () => {
+              const snapshot = v;
+              scheduleUndoableDelete({
+                key: `vital:${v.id}`,
+                label: `${vitalLabel} (${v.local_date})`,
+                deleteUrl: `/api/vitals/${v.id}`,
+                removeLocal: () => {
+                  state.vitals = state.vitals.filter((x) => x.id !== v.id);
+                  renderTimeline();
+                },
+                restoreLocal: () => {
+                  if (!state.vitals.some((x) => x.id === snapshot.id)) {
+                    state.vitals = [snapshot, ...state.vitals];
+                  }
+                  renderTimeline();
+                },
+                onCommitted: () => loadAllData(),
+              });
+            },
+          },
+        ];
+
+        row.append(
+          body,
+          createCardActions({
+            ariaLabel: `Actions for ${vitalLabel}`,
+            primary: vitalActions,
+          }),
+        );
       }
       rowsWrap.append(row);
     }

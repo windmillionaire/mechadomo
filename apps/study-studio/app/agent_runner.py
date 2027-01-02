@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from app.config import Settings
-from toolbox_core.agent_runner import ToolboxAgentRunner
+from toolbox_core.agent_runner import ToolboxAgentRunner, turn_user_email_scope
 from toolbox_core.sandbox import summarize_tool_step
 
 _summarize_tool_step = summarize_tool_step
@@ -27,7 +27,7 @@ class StudyAgentRunner(ToolboxAgentRunner):
         super().__init__(
             app_key="study",
             settings=settings,
-            proposal_fence_tag="",
+            proposal_fence_tag="study-proposal",
             backend="docker",
             enable_feedback=True,
             inject_custom_prompt=True,
@@ -89,6 +89,7 @@ class StudyAgentRunner(ToolboxAgentRunner):
         *,
         turn_id: str = "",
         user_id: str = "",
+        user_email: str = "",
         user_role: str = "member",
         topic_id: str = "",
         topic_dir: Path | None = None,
@@ -104,69 +105,86 @@ class StudyAgentRunner(ToolboxAgentRunner):
         """Execute a sandboxed Study Studio turn via ``ToolboxAgentRunner.stream_turn``."""
         if not topic_id or topic_dir is None:
             raise ValueError("topic_id and topic_dir are required for StudyAgentRunner.run_turn")
-        async for ev in self.stream_turn(
-            prompt=prompt,
-            scope_id=topic_id,
-            user_id=user_id,
-            user_role=user_role,
-            workspace_dir=topic_dir,
-            conversation_id=conversation_id,
-            model=model,
-            effort=effort,
-            active_tab=active_tab,
-            turn_id=turn_id,
-            fallback_prompt=fallback_prompt,
-            user_suite_notes=user_suite_notes,
-        ):
-            etype = ev.get("type")
-            was_reset = bool(ev.get("conversation_reset"))
-            if etype == "status":
-                status = str(ev.get("status") or "")
-                if status == "running":
+        with turn_user_email_scope(user_email):
+            async for ev in self.stream_turn(
+                prompt=prompt,
+                scope_id=topic_id,
+                user_id=user_id,
+                user_role=user_role,
+                workspace_dir=topic_dir,
+                conversation_id=conversation_id,
+                model=model,
+                effort=effort,
+                active_tab=active_tab,
+                turn_id=turn_id,
+                fallback_prompt=fallback_prompt,
+                user_suite_notes=user_suite_notes,
+            ):
+                etype = ev.get("type")
+                was_reset = bool(ev.get("conversation_reset"))
+                if etype == "status":
+                    status = str(ev.get("status") or "")
+                    if status == "running":
+                        yield {
+                            "type": "init",
+                            "conversation_id": str(ev.get("conversation_id") or ""),
+                            "model": str(ev.get("model") or model),
+                        }
+                    elif status == "cancelled":
+                        yield {
+                            "type": "result",
+                            "conversation_id": str(ev.get("conversation_id") or conversation_id),
+                            "status": "CANCELLED",
+                            "response": str(ev.get("content") or ""),
+                            "error": "Turn cancelled.",
+                            "usage": {},
+                            "usage_is_cumulative": bool(conversation_id) and not was_reset,
+                            "duration_seconds": float(ev.get("duration_seconds") or 0.0),
+                        }
+                elif etype == "text_delta":
+                    yield {"type": "delta", "text": str(ev.get("text") or "")}
+                elif etype == "proposal_building":
                     yield {
-                        "type": "init",
-                        "conversation_id": str(ev.get("conversation_id") or ""),
-                        "model": str(ev.get("model") or model),
+                        "type": "proposal_building",
+                        "building": bool(ev.get("building")),
+                        "count": int(ev.get("count") or 0),
+                        "titles": list(ev.get("titles") or []),
                     }
-                elif status == "cancelled":
+                elif etype == "proposals":
+                    yield {"type": "proposals", "items": list(ev.get("items") or [])}
+                elif etype in {"tool_start", "tool_end"}:
+                    step = ev.get("step")
+                    if isinstance(step, dict):
+                        yield {"type": "step", "step": step}
+                elif etype == "error":
+                    yield {"type": "error", "error": str(ev.get("error") or ev.get("message") or "Agent error.")}
+                elif etype == "done":
+                    raw_usage = ev.get("usage") or {}
+                    usage = {
+                        "input_tokens": int(raw_usage.get("input_tokens") or 0),
+                        "output_tokens": int(raw_usage.get("output_tokens") or 0),
+                        "thinking_tokens": int(raw_usage.get("thinking_tokens") or 0),
+                        "cache_read_tokens": int(
+                            raw_usage.get("cache_read_tokens") or raw_usage.get("cached_tokens") or 0
+                        ),
+                    }
+                    proposals_out = list(ev.get("proposals") or [])
+                    resp_text = (
+                        str(ev.get("clean_text") or ev.get("content") or "")
+                        if proposals_out
+                        else str(ev.get("raw_text") or ev.get("content") or "")
+                    )
                     yield {
                         "type": "result",
                         "conversation_id": str(ev.get("conversation_id") or conversation_id),
-                        "status": "CANCELLED",
-                        "response": str(ev.get("content") or ""),
-                        "error": "Turn cancelled.",
-                        "usage": {},
+                        "status": "SUCCESS",
+                        "response": resp_text,
+                        "proposals": proposals_out,
+                        "error": "",
+                        "usage": usage,
                         "usage_is_cumulative": bool(conversation_id) and not was_reset,
                         "duration_seconds": float(ev.get("duration_seconds") or 0.0),
                     }
-            elif etype == "text_delta":
-                yield {"type": "delta", "text": str(ev.get("text") or "")}
-            elif etype in {"tool_start", "tool_end"}:
-                step = ev.get("step")
-                if isinstance(step, dict):
-                    yield {"type": "step", "step": step}
-            elif etype == "error":
-                yield {"type": "error", "error": str(ev.get("error") or ev.get("message") or "Agent error.")}
-            elif etype == "done":
-                raw_usage = ev.get("usage") or {}
-                usage = {
-                    "input_tokens": int(raw_usage.get("input_tokens") or 0),
-                    "output_tokens": int(raw_usage.get("output_tokens") or 0),
-                    "thinking_tokens": int(raw_usage.get("thinking_tokens") or 0),
-                    "cache_read_tokens": int(
-                        raw_usage.get("cache_read_tokens") or raw_usage.get("cached_tokens") or 0
-                    ),
-                }
-                yield {
-                    "type": "result",
-                    "conversation_id": str(ev.get("conversation_id") or conversation_id),
-                    "status": "SUCCESS",
-                    "response": str(ev.get("raw_text") or ev.get("content") or ""),
-                    "error": "",
-                    "usage": usage,
-                    "usage_is_cumulative": bool(conversation_id) and not was_reset,
-                    "duration_seconds": float(ev.get("duration_seconds") or 0.0),
-                }
 
 
 # Backwards-compatible alias for callers/tests importing DockerAgyRunner

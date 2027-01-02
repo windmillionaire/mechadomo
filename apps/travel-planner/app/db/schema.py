@@ -222,6 +222,7 @@ CREATE TABLE IF NOT EXISTS turns (
     attachments_json TEXT NOT NULL DEFAULT '[]',
     response_md TEXT NOT NULL DEFAULT '',
     steps_json TEXT NOT NULL DEFAULT '[]',
+    proposals_json TEXT NOT NULL DEFAULT '[]',
     status TEXT NOT NULL DEFAULT 'RUNNING',
     error TEXT NOT NULL DEFAULT '',
     model TEXT NOT NULL DEFAULT '',

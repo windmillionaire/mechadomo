@@ -1,4 +1,5 @@
 import {
+  closeActionMenu,
   closeDialog,
   confirmDialog,
   preserveViewportState,
@@ -207,52 +208,14 @@ export function syncArtifactMobileHeader() {
   const isErrorLog = p === ERROR_LOG_PATH;
   const isStudySheet = p === STUDY_SHEET_PATH;
   const testSlug = getActivePracticeTestSlug();
-  const activeTestArt = testSlug ? state.artifacts.find((a) => a.slug === testSlug) : null;
-  const isGradedTest = activeTestArt?.test_meta?.status === "graded";
   const isGenericHtmlArtifact = p.startsWith("artifacts/") && p.toLowerCase().endsWith(".html") && !testSlug;
-
-  if (els.artifactMoreAttach) {
-    els.artifactMoreAttach.hidden = !isUpload;
-    if (isUpload) {
-      const fname = p.slice("uploads/".length);
-      const attached = state.pendingAttachments.includes(fname);
-      const sp = els.artifactMoreAttach.querySelector("span");
-      if (sp) sp.textContent = attached ? "Attached to Chat" : "Attach to Chat";
-    }
-  }
-  if (els.artifactMoreDownload) {
-    els.artifactMoreDownload.hidden = !isUpload;
-    if (isUpload && els.artifactDownloadBtn) {
-      els.artifactMoreDownload.href = els.artifactDownloadBtn.href || "#";
-      const dlAttr = els.artifactDownloadBtn.getAttribute("download");
-      if (dlAttr) els.artifactMoreDownload.setAttribute("download", dlAttr);
-    }
-  }
-  if (els.artifactMorePrint) {
-    els.artifactMorePrint.hidden = !(isStudySheet || isErrorLog || isGenericHtmlArtifact);
-  }
-  if (els.artifactMorePrintWorksheet) {
-    els.artifactMorePrintWorksheet.hidden = !testSlug;
-  }
-  if (els.artifactMorePrintKey) {
-    els.artifactMorePrintKey.hidden = !testSlug;
-  }
-  if (els.artifactMorePrintGraded) {
-    els.artifactMorePrintGraded.hidden = !(testSlug && isGradedTest);
-  }
-  if (els.artifactMoreExportPinned) {
-    els.artifactMoreExportPinned.hidden = !(isStudySheet && (pinnedCount > 0 || openRulesCount > 0));
-  }
-  if (els.artifactMoreReload) {
-    els.artifactMoreReload.hidden = !p || isStudySheet;
-  }
 
   const hasAnyAction = Boolean(
     isUpload || isErrorLog || isStudySheet || testSlug || isGenericHtmlArtifact || (p && !isStudySheet),
   );
   if (els.artifactMoreBtn) {
     els.artifactMoreBtn.hidden = !hasAnyAction;
-    if (!hasAnyAction) closePopover(els.artifactMorePopover);
+    if (!hasAnyAction) closeActionMenu();
   }
 }
 
@@ -465,7 +428,7 @@ export async function openPreview(relPath, label = "", cacheBust = "", { force =
     if (!ok) return false;
   }
   closePopover(els.practicePrintPopover);
-  closePopover(els.artifactMorePopover);
+  closeActionMenu();
   state.activePreviewPath = relPath;
   state.activeTestDraft = null;
 
@@ -631,39 +594,37 @@ export function renderTestMasteryStrip(practiceTests) {
   }
   container.append(topRow);
 
-  const svgNS = "http://www.w3.org/2000/svg";
-  const W = 180;
-  const H = 40;
-  const padX = 10;
-  const padY = 6;
-  const plotW = W - padX * 2;
-  const plotH = H - padY * 2;
-  const svg = document.createElementNS(svgNS, "svg");
-  svg.setAttribute("class", "mastery-sparkline");
-  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
-  svg.setAttribute("role", "img");
-  svg.setAttribute("aria-label", `Practice test score trend: ${scores.map((s) => `${s}%`).join(", ")}`);
+  if (scores.length >= 2) {
+    const svgNS = "http://www.w3.org/2000/svg";
+    const W = 180;
+    const H = 40;
+    const padX = 10;
+    const padY = 6;
+    const plotW = W - padX * 2;
+    const plotH = H - padY * 2;
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("class", "mastery-sparkline");
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", `Practice test score trend: ${scores.map((s) => `${s}%`).join(", ")}`);
 
-  const refY = padY + (1 - 0.8) * plotH;
-  const refLine = document.createElementNS(svgNS, "line");
-  refLine.setAttribute("x1", String(padX));
-  refLine.setAttribute("x2", String(W - padX));
-  refLine.setAttribute("y1", refY.toFixed(1));
-  refLine.setAttribute("y2", refY.toFixed(1));
-  refLine.setAttribute("stroke", "var(--border)");
-  refLine.setAttribute("stroke-dasharray", "3 3");
-  refLine.setAttribute("stroke-width", "1");
-  svg.append(refLine);
+    const refY = padY + (1 - 0.8) * plotH;
+    const refLine = document.createElementNS(svgNS, "line");
+    refLine.setAttribute("x1", String(padX));
+    refLine.setAttribute("x2", String(W - padX));
+    refLine.setAttribute("y1", refY.toFixed(1));
+    refLine.setAttribute("y2", refY.toFixed(1));
+    refLine.setAttribute("stroke", "var(--border)");
+    refLine.setAttribute("stroke-dasharray", "3 3");
+    refLine.setAttribute("stroke-width", "1");
+    svg.append(refLine);
 
-  const pts = graded.map((art, i) => {
-    const x = graded.length === 1
-      ? W / 2
-      : padX + (i / (graded.length - 1)) * plotW;
-    const y = padY + (1 - scores[i] / 100) * plotH;
-    return { x, y, score: scores[i], art };
-  });
+    const pts = graded.map((art, i) => {
+      const x = padX + (i / (graded.length - 1)) * plotW;
+      const y = padY + (1 - scores[i] / 100) * plotH;
+      return { x, y, score: scores[i], art };
+    });
 
-  if (pts.length >= 2) {
     const areaPoints = [
       `${pts[0].x.toFixed(1)},${(H - padY).toFixed(1)}`,
       ...pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`),
@@ -683,46 +644,46 @@ export function renderTestMasteryStrip(practiceTests) {
     line.setAttribute("stroke-linecap", "round");
     line.setAttribute("stroke-linejoin", "round");
     svg.append(line);
-  }
 
-  const isTouchOrMobile = Boolean(
-    window.matchMedia?.("(pointer: coarse)")?.matches || window.innerWidth <= 960,
-  );
-  for (const pt of pts) {
-    const color = pt.score >= 80 ? "var(--ok)" : pt.score >= 60 ? "var(--warm)" : "var(--danger)";
-    const circle = document.createElementNS(svgNS, "circle");
-    circle.setAttribute("cx", pt.x.toFixed(1));
-    circle.setAttribute("cy", pt.y.toFixed(1));
-    circle.setAttribute("r", pts.length === 1 ? "4.5" : "3.6");
-    circle.setAttribute("fill", color);
-    circle.setAttribute("stroke", "var(--surface)");
-    circle.setAttribute("stroke-width", "1.4");
-    circle.setAttribute("class", "mastery-spark-dot");
-    const titleEl = document.createElementNS(svgNS, "title");
-    titleEl.textContent = `${pt.art.title}: ${pt.score}%`;
-    circle.append(titleEl);
-    if (!isTouchOrMobile) {
-      circle.setAttribute("tabindex", "0");
-      circle.setAttribute("role", "button");
-      circle.setAttribute("aria-label", `Open ${pt.art.title} (${pt.score}%)`);
-      const openThis = async () => {
-        const opened = await openPreview(pt.art.path, pt.art.title, pt.art.updated_at);
-        if (opened) {
-          setDrawerOpen(false);
-          setMobileView("artifact");
-        }
-      };
-      circle.addEventListener("click", openThis);
-      circle.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          openThis();
-        }
-      });
+    const isTouchOrMobile = Boolean(
+      window.matchMedia?.("(pointer: coarse)")?.matches || window.innerWidth <= 960,
+    );
+    for (const pt of pts) {
+      const color = pt.score >= 80 ? "var(--ok)" : pt.score >= 60 ? "var(--warm)" : "var(--danger)";
+      const circle = document.createElementNS(svgNS, "circle");
+      circle.setAttribute("cx", pt.x.toFixed(1));
+      circle.setAttribute("cy", pt.y.toFixed(1));
+      circle.setAttribute("r", "3.6");
+      circle.setAttribute("fill", color);
+      circle.setAttribute("stroke", "var(--surface)");
+      circle.setAttribute("stroke-width", "1.4");
+      circle.setAttribute("class", "mastery-spark-dot");
+      const titleEl = document.createElementNS(svgNS, "title");
+      titleEl.textContent = `${pt.art.title}: ${pt.score}%`;
+      circle.append(titleEl);
+      if (!isTouchOrMobile) {
+        circle.setAttribute("tabindex", "0");
+        circle.setAttribute("role", "button");
+        circle.setAttribute("aria-label", `Open ${pt.art.title} (${pt.score}%)`);
+        const openThis = async () => {
+          const opened = await openPreview(pt.art.path, pt.art.title, pt.art.updated_at);
+          if (opened) {
+            setDrawerOpen(false);
+            setMobileView("artifact");
+          }
+        };
+        circle.addEventListener("click", openThis);
+        circle.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            openThis();
+          }
+        });
+      }
+      svg.append(circle);
     }
-    svg.append(circle);
+    container.append(svg);
   }
-  container.append(svg);
 
   const weakCounts = new Map();
   const weakLabels = new Map();

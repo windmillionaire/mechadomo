@@ -1,6 +1,6 @@
 /* Radar — Tab 1: NOW Renderer (Mode-Aware: Nearby Saved Places + Events OR "Goings On" Dispatch) */
 
-import { showToast, tbIcon } from "toolbox-ui";
+import { createCardActions, showToast } from "toolbox-ui";
 import { apiJson } from "../api.js";
 import { formatEventDateLabel, getEventDeadlineInfo, localTodayIso } from "../dates.js";
 import {
@@ -58,10 +58,12 @@ function buildWrapupRow(ev) {
 
   const head = document.createElement("div");
   head.className = "shelf-item-head";
-  const title = document.createElement("span");
-  title.className = "shelf-item-title";
-  title.textContent = ev.title;
-  head.append(title);
+  const titleBtn = document.createElement("button");
+  titleBtn.type = "button";
+  titleBtn.className = "shelf-item-title-btn";
+  titleBtn.textContent = ev.title;
+  titleBtn.addEventListener("click", () => appHooks.openEventDetailDialog?.(ev.id));
+  head.append(titleBtn);
 
   const body = document.createElement("div");
   body.className = "shelf-item-body";
@@ -70,52 +72,70 @@ function buildWrapupRow(ev) {
   sub.textContent = [formatEventDateLabel(ev), ev.venue_name, formatLocationLabel(ev)].filter(Boolean).join(" · ");
   body.append(sub);
 
-  const actions = document.createElement("div");
-  actions.className = "shelf-item-actions";
+  const drawer = document.createElement("div");
+  drawer.className = "tb-card-drawer";
+  drawer.hidden = true;
 
+  const ratingStrip = document.createElement("div");
+  ratingStrip.className = "rating-strip";
+  ratingStrip.setAttribute("role", "group");
+  ratingStrip.setAttribute("aria-label", `Rate ${ev.title}`);
   for (const tier of RATING_TIERS) {
-    const btn = createRatingBtn(tier, { className: "rating-btn rating-btn-sm" });
+    const btn = createRatingBtn(tier, { className: "rating-btn" });
     btn.title = `Mark Attended (${tier.label})`;
     btn.addEventListener("click", async () => {
+      drawer.hidden = true;
       await apiJson(`/api/events/${encodeURIComponent(ev.id)}`, {
         method: "PATCH",
         body: JSON.stringify({ status: "attended", rating: tier.value, wrapup_dismissed: true }),
       });
       await appHooks.refreshAllData();
     });
-    actions.append(btn);
+    ratingStrip.append(btn);
   }
+  drawer.append(ratingStrip);
 
-  const missBtn = document.createElement("button");
-  missBtn.type = "button";
-  missBtn.className = "btn btn-ghost btn-sm";
-  const mSp = document.createElement("span");
-  mSp.textContent = "Missed";
-  missBtn.append(mSp);
-  missBtn.addEventListener("click", async () => {
-    await apiJson(`/api/events/${encodeURIComponent(ev.id)}`, {
-      method: "PATCH",
-      body: JSON.stringify({ status: "missed", wrapup_dismissed: true }),
-    });
-    showToast(`Marked "${ev.title}" as Missed.`, { tone: "accent" });
-    await appHooks.refreshAllData();
+  const actions = createCardActions({
+    ariaLabel: `Wrap-up actions for ${ev.title}`,
+    moreLabel: `More wrap-up actions for ${ev.title}`,
+    primary: [
+      {
+        label: "Attended",
+        variant: "primary",
+        pressed: false,
+        onClick: (_event, btn) => {
+          drawer.hidden = !drawer.hidden;
+          btn.setAttribute("aria-pressed", String(!drawer.hidden));
+        },
+      },
+      {
+        label: "Missed",
+        onClick: async () => {
+          await apiJson(`/api/events/${encodeURIComponent(ev.id)}`, {
+            method: "PATCH",
+            body: JSON.stringify({ status: "missed", wrapup_dismissed: true }),
+          });
+          showToast(`Marked "${ev.title}" as Missed.`, { tone: "accent" });
+          await appHooks.refreshAllData();
+        },
+      },
+    ],
+    overflow: [
+      {
+        label: "Dismiss",
+        icon: "ban",
+        onSelect: async () => {
+          await apiJson(`/api/events/${encodeURIComponent(ev.id)}`, {
+            method: "PATCH",
+            body: JSON.stringify({ wrapup_dismissed: true }),
+          });
+          await appHooks.loadNowData();
+        },
+      },
+    ],
   });
 
-  const dismissBtn = document.createElement("button");
-  dismissBtn.type = "button";
-  dismissBtn.className = "btn-icon";
-  dismissBtn.setAttribute("aria-label", `Dismiss wrap-up for ${ev.title}`);
-  dismissBtn.append(tbIcon("close", "sm"));
-  dismissBtn.addEventListener("click", async () => {
-    await apiJson(`/api/events/${encodeURIComponent(ev.id)}`, {
-      method: "PATCH",
-      body: JSON.stringify({ wrapup_dismissed: true }),
-    });
-    await appHooks.loadNowData();
-  });
-
-  actions.append(missBtn, dismissBtn);
-  row.append(head, actions, body);
+  row.append(head, body, actions, drawer);
   return row;
 }
 
@@ -178,7 +198,7 @@ export function renderNowTab() {
   const radius = formatRadiusMiles(state.nearMe.radiusMiles);
   const promptText = $("now-location-prompt-text");
   if (promptText) {
-    promptText.textContent = `Share your location to show saved places within ${radius.label} ${radius.unit} (checked locally, no external calls).`;
+    promptText.textContent = `Show saved places within ${radius.label} ${radius.unit} (checked locally on device).`;
   }
   const nearHeading = $("now-nearby-heading");
   if (nearHeading) {
@@ -213,7 +233,9 @@ export function renderNowTab() {
   const hasLoc = state.nearMe.lat !== null && state.nearMe.lng !== null;
   $("now-location-prompt").hidden = hasLoc;
   $("now-nearby-section").hidden = !hasLoc;
-  $("now-locate-label").textContent = hasLoc ? "Refresh" : "Find Nearby";
+  const locateBtn = $("now-locate-btn");
+  if (locateBtn) locateBtn.hidden = !hasLoc;
+  $("now-locate-label").textContent = "Refresh";
 
   const nearList = $("now-nearby-list");
   nearList.replaceChildren();

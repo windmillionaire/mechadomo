@@ -459,7 +459,11 @@ const EXTRA_SW_APPS = [
   {
     appKey: "language",
     extraSwPath: "apps/language-lab/app/static/sw-extra.js",
-    extraKeepCache: "language-data-audio-v1",
+  },
+  {
+    appKey: "memory",
+    extraSwPath: "apps/memory/app/static/sw-extra.js",
+    extraKeepCache: "memory-share-v1",
   },
 ];
 
@@ -588,10 +592,28 @@ for (const spec of EXTRA_SW_APPS) {
       assert.equal(offlineLesson.response.headers.get("X-Learn-Offline-Cache"), "1");
       force530 = false;
     } else if (spec.appKey === "language") {
-      sw.networkCalls.length = 0;
-      await sw.dispatchFetch("/api/tts/card/42");
-      await sw.dispatchFetch("/api/tts/card/42");
-      assert.equal(sw.networkCalls.length, 1, "language TTS audio must serve Cache-First");
+      await sw.dispatchFetch("/api/speak/drills");
+      force530 = true;
+      const offlineDrills = await sw.dispatchFetch("/api/speak/drills");
+      assert.equal(offlineDrills.handled, true);
+      assert.equal(offlineDrills.response.headers.get("X-Language-Offline-Cache"), "1");
+      force530 = false;
+    } else if (spec.appKey === "memory") {
+      const form = new FormData();
+      form.set("title", "Spaced Repetition");
+      form.set("text", "FSRS optimizes review intervals.");
+      const shareReq = {
+        method: "POST",
+        url: "https://app.example.test/share-target",
+        mode: "navigate",
+        referrer: "",
+        headers: new Headers({ "sec-fetch-site": "none" }),
+        formData: async () => form,
+      };
+      const shareRes = await sw.dispatchFetch(shareReq);
+      assert.equal(shareRes.handled, true);
+      assert.equal(shareRes.response.status, 303);
+      assert.match(shareRes.response.headers.get("location") || "", /\/\?share_id=mshr_/);
     }
 
     // CLEAR_USER_CACHES must purge dataCache AND any app-specific user cache

@@ -356,7 +356,7 @@
                 </div>
               </div>
               <div class="row-inline tx-header-actions">
-                <button type="button" id="tx-mobile-more-btn" class="btn-icon tx-mobile-only-action" aria-label="More ledger actions" aria-haspopup="menu" aria-controls="tx-mobile-actions-popover">
+                <button type="button" id="tx-mobile-more-btn" class="btn-icon tx-mobile-only-action" aria-label="More ledger actions" aria-haspopup="menu" aria-expanded="false">
                   <tb-icon name="more"></tb-icon>
                 </button>
                 <button type="button" id="open-add-tx-btn" class="btn btn-primary btn-sm">
@@ -1105,10 +1105,6 @@
     </form>
   </dialog>
 
-  <!-- POPOVERS: Transactions Overflow Menus (Mobile Toolbar & Compact Desktop Row) -->
-  <div id="tx-mobile-actions-popover" class="tx-action-popover no-print" popover="auto" aria-label="Ledger actions"></div>
-  <div id="tx-row-actions-popover" class="tx-action-popover no-print" popover="auto" aria-label="Transaction actions"></div>
-
   <!-- MODAL: Mobile Transactions Filter Bottom Sheet -->
   <dialog id="tx-filters-dialog" class="tb-dialog" closedby="any" aria-labelledby="tx-filters-title">
     <div class="tb-dialog-shell">
@@ -1201,15 +1197,26 @@
           <span>Note</span>
           <input id="tx-edit-memo" type="text" placeholder="Add a note…" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
-
-        <div class="tx-edit-quick-actions">
-          <button type="button" id="tx-edit-split-btn" class="btn btn-sm"><span>Split</span></button>
-          <button type="button" id="tx-edit-rule-btn" class="btn btn-sm"><span>Create Rule</span></button>
-          <button type="button" id="tx-edit-history-btn" class="btn btn-sm"><span>History</span></button>
-          <button type="button" id="tx-edit-delete-btn" class="btn btn-danger-ghost btn-sm"><span>Delete</span></button>
-        </div>
       </div>
-      <div class="tb-dialog-foot">
+      <div class="tb-card-actions tx-edit-action-strip" role="group" aria-label="Transaction actions">
+        <button type="button" id="tx-edit-split-btn" class="tb-card-act">
+          <tb-icon name="plus" size="md"></tb-icon>
+          <span>Split</span>
+        </button>
+        <button type="button" id="tx-edit-rule-btn" class="tb-card-act">
+          <tb-icon name="filter" size="md"></tb-icon>
+          <span>Create Rule</span>
+        </button>
+        <button type="button" id="tx-edit-history-btn" class="tb-card-act">
+          <tb-icon name="search" size="md"></tb-icon>
+          <span>History</span>
+        </button>
+      </div>
+      <div class="tb-dialog-foot tb-dialog-foot-split tx-edit-foot">
+        <button type="button" id="tx-edit-delete-btn" class="btn btn-danger-ghost tx-edit-delete-btn">
+          <tb-icon name="trash" size="md"></tb-icon>
+          <span>Delete</span>
+        </button>
         <button type="button" class="btn btn-ghost dialog-close-btn" commandfor="tx-edit-dialog" command="close"><span>Cancel</span></button>
         <button type="submit" id="tx-edit-save-btn" class="btn btn-primary"><span>Save</span></button>
       </div>

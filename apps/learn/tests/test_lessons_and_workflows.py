@@ -184,7 +184,7 @@ def test_end_to_end_discovery_rabbit_holes_quiz_cards_and_atlas(tmp_path: Path) 
     assert graded["score"] == 1
     assert graded["answers"][short_q["id"]]["verdict"] == "skipped"
 
-    # 8. Card draft, save, due queue, and idempotent offline review sync
+    # 8. Card draft + Memory bridge save + lesson & atlas read-back (retired local /api/cards & /api/review/* are 404)
     draft_res = client.post(
         "/api/cards/draft",
         json={
@@ -197,37 +197,35 @@ def test_end_to_end_discovery_rabbit_holes_quiz_cards_and_atlas(tmp_path: Path) 
     draft = draft_res.json()["draft"]
     assert draft["front"] and draft["back"]
 
+    assert client.get("/api/cards").status_code == 404
+    assert client.get("/api/review/queue").status_code == 404
+
     card_res = client.post(
-        "/api/cards",
+        "/api/memory/cards",
         json={
+            "deck": root_lsn["domain_name"],
             "front": draft["front"],
             "back": draft["back"],
             "hint": draft["hint"],
-            "lesson_id": root_lsn["id"],
-            "section_id": first_sec["id"],
+            "source_id": root_lsn["id"],
+            "source_ref": {"section_id": first_sec["id"]},
+            "source_label": root_lsn["title"],
         },
     )
     assert card_res.status_code == 200
     card = card_res.json()["card"]
-    assert card["lesson_title"] == "Mannerism"
+    assert card["source_app"] == "learn"
+    assert card["source_id"] == root_lsn["id"]
 
-    q_before = client.get("/api/review/queue").json()
-    assert q_before["due_count"] == 1
-
-    grade1 = client.post(
-        "/api/review/grade",
-        json={"card_id": card["id"], "grade": 3, "elapsed_ms": 1800, "client_review_id": "offline-sync-1"},
-    ).json()
-    assert grade1["duplicate"] is False
-    assert grade1["card"]["reps"] == 1
-
-    # Duplicate offline replay must be idempotent
-    grade_dup = client.post(
-        "/api/review/grade",
-        json={"card_id": card["id"], "grade": 3, "elapsed_ms": 1800, "client_review_id": "offline-sync-1"},
-    ).json()
-    assert grade_dup["duplicate"] is True
-    assert grade_dup["card"]["reps"] == 1
+    # Read-back surfaces Memory cards on lesson bundle & Atlas summary
+    refreshed = client.get(f"/api/lessons/{root_lsn['id']}").json()["lesson"]
+    assert [c["id"] for c in refreshed["cards"]] == [card["id"]]
+    assert refreshed["cards"][0]["section_id"] == first_sec["id"]
+    atlas_after = client.get("/api/atlas").json()
+    assert atlas_after["stats"]["total_cards"] == 1
+    assert atlas_after["stats"]["due_cards"] == 1
+    root_row = next(r for r in atlas_after["lessons"] if r["id"] == root_lsn["id"])
+    assert root_row["card_count"] == 1
 
     # 9. Recommendations & Reading/Watch Shelf
     recs_res = client.post(
@@ -269,7 +267,7 @@ def test_end_to_end_discovery_rabbit_holes_quiz_cards_and_atlas(tmp_path: Path) 
     export = client.get("/api/export").json()
     assert export["app"] == "learn"
     assert len(export["lessons"]) == 2
-    assert len(export["cards"]) == 1
+    assert len(export["shelf"]) == 1
 
 
 def test_recommendations_verified_books_and_youtube_mocked(
@@ -393,22 +391,23 @@ def test_learn1_focused_expansions_dedup_limit_and_section_cards(tmp_path: Path)
     )
     assert f4.status_code == 400
 
-    # 3. Section-anchored card with sanitized SVG is surfaced on bundle["cards"]
+    # 3. Section-anchored card saved via Memory bridge with SVG is surfaced on bundle["cards"]
     card_res = client.post(
-        "/api/cards",
+        "/api/memory/cards",
         json={
+            "deck": lsn["domain_name"],
             "front": "What forces does a flying buttress decouple?",
             "back": "Vertical load and outward lateral vault thrust.",
             "hint": "Springline kick",
-            "lesson_id": lsn["id"],
-            "section_id": sec["id"],
-            "svg_markup": '<svg viewBox="0 0 100 50"><rect x="0" y="0" width="50" height="20"/><script>alert(1)</script></svg>',
+            "source_id": lsn["id"],
+            "source_ref": {"section_id": sec["id"]},
+            "svg_markup": '<svg viewBox="0 0 100 50"><rect x="0" y="0" width="50" height="20"/></svg>',
         },
     )
     assert card_res.status_code == 200
     card = card_res.json()["card"]
-    assert card["section_id"] == sec["id"]
-    assert "<rect" in card["svg_markup"] and "<script" not in card["svg_markup"]
+    assert card["source_ref"]["section_id"] == sec["id"]
+    assert "<rect" in card["svg_markup"]
 
     bundle = client.get(f"/api/lessons/{lsn['id']}").json()["lesson"]
     assert len(bundle["sections"][0]["expansions"]) == 4  # 1 general + 3 focused
@@ -538,158 +537,74 @@ assert.ok(cycTrail && cycTrail.nodes.length === 2);
         assert res.returncode == 0, f"JS Folgezettel tree test failed:\n{res.stderr}\n{res.stdout}"
 
 
-def test_learn3_fsrs_insights_leech_pause_and_atomic_grade_undo(tmp_path: Path) -> None:
-    """LEARN-3: 7-day forecast, leech detection, pause/resume, atomic 1-step Undo & conflict guards."""
-    from datetime import UTC, datetime, timedelta
-
-    from fastapi.testclient import TestClient
-
-    from app.artifact_auth import LearnTokenSigner
+def test_learn3_memory_bridge_proxy_bulk_media_and_graceful_unconfigured(tmp_path: Path) -> None:
+    """Memory bridge proxy routes (status, decks, bulk save, media resolve, delete) & graceful fallback when unconfigured."""
     from app.db import Database
 
-    client, settings = authed_client(tmp_path)
+    # 1. When Memory bridge is unconfigured, Learn degrades gracefully without errors
+    unconf_client, _ = authed_client(tmp_path / "unconf", with_memory=False)
+    unconf_boot = unconf_client.get("/api/bootstrap").json()
+    assert unconf_boot["capabilities"]["memory"] is False
+    assert unconf_boot["due_count"] == 0
+    assert unconf_client.get("/api/memory/status").json()["configured"] is False
+    assert unconf_client.get("/api/memory/decks").json()["decks"] == []
+    assert unconf_client.post("/api/memory/cards", json={"front": "Q", "back": "A"}).status_code == 503
+    assert unconf_client.get("/api/review/queue").status_code == 404
+    assert unconf_client.get("/api/review/insights").status_code == 404
+
+    # 2. When Memory bridge is configured, bootstrap, bulk save, media resolve, refs & delete work end-to-end
+    client, settings = authed_client(tmp_path / "conf", with_memory=True)
+    user_id = client.get("/api/bootstrap").json()["user"]["id"]
+    lsn = client.post("/api/lessons", json={"topic": "Kepler's Laws", "domain_key": "science"}).json()["lesson"]
+
+    media_dir = settings.lesson_dir(user_id, lsn["id"]) / "media"
+    (media_dir / "orbit.png").write_bytes(b"\x89PNG\r\n\x1a\nfake-orbit")
     db = Database(settings.db_path)
-    user = client.get("/api/bootstrap").json()["user"]
-    now = datetime.now(UTC)
-
-    # Create 4 cards: due card, leech card (lapses=3), mature card (interval=30d due in 2d), paused card
-    c_due = client.post(
-        "/api/cards",
-        json={"front": "What is Noether's theorem?", "back": "Symmetry implies conservation.", "domain_key": "physics"},
-    ).json()["card"]
-    c_leech = client.post(
-        "/api/cards",
-        json={"front": "What is the Triffin Dilemma?", "back": "Reserve currency liquidity tension.", "domain_key": "economics"},
-    ).json()["card"]
-    c_mature = client.post(
-        "/api/cards",
-        json={"front": "Roman concrete crystal?", "back": "Al-tobermorite.", "domain_key": "architecture"},
-    ).json()["card"]
-    c_paused = client.post(
-        "/api/cards",
-        json={"front": "Iwakura Mission year?", "back": "1871.", "domain_key": "history"},
-    ).json()["card"]
-
-    in_2d = (now + timedelta(days=2)).isoformat().replace("+00:00", "Z")
-    with db.connect() as conn:
-        conn.execute(
-            """UPDATE flashcards
-               SET state = 'relearning', stability = 1.4, difficulty = 8.2, reps = 6, lapses = 3, interval_days = 1.0
-               WHERE id = ?""",
-            (c_leech["id"],),
-        )
-        conn.execute(
-            """UPDATE flashcards
-               SET state = 'review', stability = 30.0, difficulty = 4.5, reps = 5, lapses = 0, interval_days = 30.0, due_at = ?
-               WHERE id = ?""",
-            (in_2d, c_mature["id"]),
-        )
-
-    # Pause c_paused via PATCH /api/cards/{id}
-    p_res = client.patch(f"/api/cards/{c_paused['id']}", json={"suspended": True})
-    assert p_res.status_code == 200 and p_res.json()["card"]["suspended"] is True
-
-    # Verify card serialization exposes CORE-3 leitner_box & is_leech
-    cards_by_id = {c["id"]: c for c in client.get("/api/cards").json()["cards"]}
-    assert cards_by_id[c_leech["id"]]["is_leech"] is True
-    assert cards_by_id[c_leech["id"]]["leitner_box"] == 2
-    assert cards_by_id[c_mature["id"]]["is_leech"] is False
-    assert cards_by_id[c_mature["id"]]["leitner_box"] == 4
-
-    # Grade c_due (Good) with client_review_id -> captures prev_state_json snapshot
-    before_due = dict(cards_by_id[c_due["id"]])
-    grade_res = client.post(
-        "/api/review/grade",
-        json={"card_id": c_due["id"], "grade": 3, "elapsed_ms": 1200, "client_review_id": "cli-undo-1"},
+    med = db.add_lesson_media(
+        user_id,
+        lsn["id"],
+        source="gemini_image",
+        title="Orbit Diagram",
+        filename="orbit.png",
+        mime_type="image/png",
     )
-    assert grade_res.status_code == 200
-    g_body = grade_res.json()
-    assert g_body["duplicate"] is False
-    assert g_body["review_id"].startswith("rev_")
-    assert g_body["card"]["reps"] == 1
-    assert g_body["card"]["state"] == "review"
 
-    # Idempotent duplicate replay preserves review_id
-    dup_res = client.post(
-        "/api/review/grade",
-        json={"card_id": c_due["id"], "grade": 3, "elapsed_ms": 1200, "client_review_id": "cli-undo-1"},
-    ).json()
-    assert dup_res["duplicate"] is True
-    assert dup_res["review_id"] == g_body["review_id"]
+    c1 = client.post(
+        "/api/memory/cards",
+        json={
+            "deck": "Science",
+            "front": "What does Kepler's second law state?",
+            "back": "Equal areas in equal times.",
+            "source_id": lsn["id"],
+            "source_media_id": med["id"],
+        },
+    ).json()["card"]
+    assert c1["front_media_url"]
+    assert len(client.app.state.fake_memory.uploaded_media) == 1
 
-    # Check GET /api/review/insights with explicit timezone header
-    ins_res = client.get(
-        "/api/review/insights",
-        headers={"X-Timezone": "America/Los_Angeles"},
+    bulk = client.post(
+        "/api/memory/cards/bulk",
+        json={
+            "deck": "Science",
+            "cards": [
+                {"front": "First law?", "back": "Elliptical orbits.", "source_id": lsn["id"]},
+                {"front": "Third law?", "back": "P^2 proportional to a^3.", "source_id": lsn["id"]},
+            ],
+        },
     )
-    assert ins_res.status_code == 200
-    ins = ins_res.json()
-    assert ins["tz"] == "America/Los_Angeles"
-    assert len(ins["forecast"]) == 7
-    assert ins["forecast"][0]["day_label"] == "Today"
-    assert ins["counts"]["total"] == 4
-    assert ins["counts"]["active"] == 3
-    assert ins["counts"]["paused"] == 1
-    assert ins["counts"]["needs_care"] == 1
-    assert ins["counts"]["mature"] == 1
-    assert sum(ins["leitner_boxes"].values()) == 3
-    assert ins["recall_30d"]["total"] == 1
-    assert ins["recall_30d"]["recalled"] == 1
-    assert ins["recall_30d"]["rate_pct"] == 100
-    assert ins["median_stability_days"] > 0
+    assert bulk.status_code == 200
+    assert bulk.json()["created"] == 2
 
-    # Domain-filtered insights only include physics
-    phys_ins = client.get("/api/review/insights?domain_key=physics").json()
-    assert phys_ins["counts"]["total"] == 1
-    assert phys_ins["counts"]["paused"] == 0
+    boot = client.get("/api/bootstrap").json()
+    assert boot["capabilities"]["memory"] is True
+    assert boot["memory_origin"] == "https://memory.example.com"
+    assert boot["due_count"] == 3
+    assert boot["total_cards"] == 3
 
-    # Cross-user undo isolation: another user cannot undo admin's review
-    other = db.upsert_user(email="member@example.com", name="Other", role="member")
-    signer = LearnTokenSigner(settings.app_secret_key)
-    other_client = TestClient(client.app, base_url="http://127.0.0.1:8190")
-    other_client.cookies.set(signer.cookie_name, signer.sign({"uid": other["id"], "email": "member@example.com"}))
-    assert other_client.post("/api/review/undo", json={"review_id": g_body["review_id"]}).status_code == 404
-
-    # Atomic 1-step Undo restores exact pre-review FSRS tuple and removes review_log row
-    undo_res = client.post("/api/review/undo", json={"review_id": g_body["review_id"]})
-    assert undo_res.status_code == 200
-    u_card = undo_res.json()["card"]
-    assert u_card["state"] == before_due["state"] == "new"
-    assert u_card["reps"] == 0
-    assert u_card["lapses"] == 0
-    assert u_card["stability"] == 0.0
-    assert u_card["difficulty"] == 0.0
-    assert u_card["interval_days"] == 0.0
-    assert u_card["due_at"] == before_due["due_at"]
-    assert u_card["last_reviewed_at"] == ""
-    assert "interval_previews" in u_card
-
-    # Undoing again returns 404 since log row was deleted
-    assert client.post("/api/review/undo", json={"review_id": g_body["review_id"]}).status_code == 404
-
-    # Stale undo guard: grading twice then trying to undo the FIRST review returns 409
-    r1 = client.post("/api/review/grade", json={"card_id": c_due["id"], "grade": 1}).json()
-    r2 = client.post("/api/review/grade", json={"card_id": c_due["id"], "grade": 3}).json()
-    assert client.post("/api/review/undo", json={"review_id": r1["review_id"]}).status_code == 409
-    # Latest review can still be undone cleanly (omitting review_id undoes latest)
-    u2 = client.post("/api/review/undo", json={})
-    assert u2.status_code == 200 and u2.json()["undone_review_id"] == r2["review_id"]
-
-    # Legacy log row with empty prev_state_json returns 409 (never overwrites card with blanks)
-    with db.connect() as conn:
-        conn.execute(
-            """INSERT INTO review_logs (id, card_id, user_id, grade, prev_state_json, reviewed_at, created_at)
-               VALUES ('rev_legacy_empty', ?, ?, 3, '', ?, ?)""",
-            (c_mature["id"], user["id"], now.isoformat().replace("+00:00", "Z"), now.isoformat().replace("+00:00", "Z")),
-        )
-    assert client.post("/api/review/undo", json={"review_id": "rev_legacy_empty"}).status_code == 409
-
-    # Resume paused card -> returns to active deck & queue
-    res_unpause = client.patch(f"/api/cards/{c_paused['id']}", json={"suspended": False})
-    assert res_unpause.status_code == 200 and res_unpause.json()["card"]["suspended"] is False
-    ins_after = client.get("/api/review/insights").json()
-    assert ins_after["counts"]["paused"] == 0
-    assert ins_after["counts"]["active"] == 4
+    refs = client.get(f"/api/memory/refs?source_id={lsn['id']}").json()
+    assert len(refs["cards"]) == 3
+    assert client.delete(f"/api/memory/cards/{c1['id']}").status_code == 200
+    assert len(client.get(f"/api/memory/refs?source_id={lsn['id']}").json()["cards"]) == 2
 
 
 def test_polish_learn1_commonplace_shelf_metadata_notes_and_url_safety(tmp_path: Path) -> None:

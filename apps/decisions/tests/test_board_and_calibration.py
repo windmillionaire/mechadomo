@@ -762,23 +762,59 @@ def test_decisions_wave_d_ui_surfaces_and_navigation_contract(tmp_path: Path) ->
         assert dead_key not in auth_js_text
 
     list_js = (STATIC_DIR / "js" / "views" / "list_calibration.js").read_text(encoding="utf-8")
+    opt_js = (STATIC_DIR / "js" / "views" / "options_criteria.js").read_text(encoding="utf-8")
+    worries_js = (STATIC_DIR / "js" / "views" / "worries_jar.js").read_text(encoding="utf-8")
     assert "decision-title-btn" in list_js
     assert 'openSpan.textContent = "Open"' not in list_js
     assert "Top Worry Didn't Happen" not in list_js
+    assert "createCardActions" in list_js
+    assert "decision-card-popover" not in list_js
+    assert "popovertarget" not in list_js
+    assert "createCardActions" in opt_js
+    assert "tb-card-drawer" in opt_js
+    assert "Stay as-is" not in opt_js
+    assert "generateOptionsForDecision" not in opt_js
+    assert "openOptionEditDialog" in opt_js
+    assert "openCriterionEditDialog" in opt_js
+    assert "composer-card" in opt_js
+    assert "step-list-card" in opt_js
+    assert "createCardActions" in worries_js
+    assert "createOverflowButton" not in worries_js
+    assert 'id="item-edit-dialog"' in html
 
     css = (STATIC_DIR / "styles.css").read_text(encoding="utf-8")
+    assert ".step-list-card" in css
+    assert ".composer-card" in css
+    assert ".option-note-actions" not in css
+    assert ".textarea-add-form" not in css
+    assert ".slip-foot" not in css
     assert ".pinned-question" not in css
     assert ".dec-brief-btn" not in css
     assert ".dec-brief-popover" not in css
     assert ".score-seg-3" not in css
-    mobile_actions_rule = re.search(
-        r"@media\s*\(max-width:\s*680px\)\s*\{.*?\.decision-row-actions\s*\{([^}]*)\}",
+    assert ".decision-card-popover" not in css
+    assert ".decision-popover-item" not in css
+    assert ".decision-row-actions" not in css
+    assert ".decision-more-btn" not in css
+    assert ".decision-due-foot" not in css
+    assert ".item-foot" not in css
+    decision_card_rule = re.search(r"\.decision-row-card\s*\{([^}]*)\}", css, re.S)
+    assert decision_card_rule is not None
+    assert "--tb-card-pad-x:" in decision_card_rule.group(1)
+    assert "--tb-card-pad-b:" in decision_card_rule.group(1)
+    assert "--tb-card-radius:" in decision_card_rule.group(1)
+    assert "flex-direction: column;" in decision_card_rule.group(1)
+    assert "gap: 0;" in decision_card_rule.group(1)
+    mobile_card_rule = re.search(
+        r"@media\s*\(max-width:\s*680px\)\s*\{.*?\.decision-row-card\s*\{([^}]*)\}",
         css,
         re.S,
     )
-    assert mobile_actions_rule is not None
-    assert "justify-content: flex-start;" in mobile_actions_rule.group(1)
-    assert "justify-content: flex-end;" not in mobile_actions_rule.group(1)
+    assert mobile_card_rule is not None
+    assert "--tb-card-pad-x:" in mobile_card_rule.group(1)
+    assert "--tb-card-pad-b:" in mobile_card_rule.group(1)
+    assert "padding: var(--tb-card-pad-t) var(--tb-card-pad-x) var(--tb-card-pad-b);" in mobile_card_rule.group(1)
+    assert ".decision-row-card > .tb-card-actions" in css
 
     dialogs_js = (STATIC_DIR / "js" / "modals" / "dialogs.js").read_text(encoding="utf-8")
     assert "createQueryEpoch" in dialogs_js

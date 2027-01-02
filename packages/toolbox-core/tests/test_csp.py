@@ -145,6 +145,7 @@ def test_sentry_csp_and_script_tag_stripping() -> None:
     _, header = build_csp_header(with_sentry)
     assert "https://browser.sentry-cdn.com" in header
     assert "https://sentry.example.com" in header
+    assert "connect-src 'self' https://accounts.google.com/gsi/ https://sentry.example.com https://browser.sentry-cdn.com;" in header
     assert "secretpub" not in header
     assert "worker-src 'self' blob:;" in header
 

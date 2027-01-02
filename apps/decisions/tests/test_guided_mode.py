@@ -58,7 +58,9 @@ def test_guided_is_default_mode_with_six_steps(tmp_path: Path) -> None:
     assert "checkQuestionsComplete" in guided_core_js
     assert 'tbIcon("robot"' in workbench_js
     assert "btn.disabled = true" in workbench_js
-    assert 'setLabelWithRobotIcon(clarBtn, "Clarify")' in options_js
+    assert 'label: "Clarify"' in options_js
+    assert 'icon: "robot"' in options_js
+    assert 'variant: "ai"' in options_js
     assert "autoGenCommitTried" not in commit_js
 
 

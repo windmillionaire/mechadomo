@@ -19,7 +19,7 @@ import {
   setCountBadge,
   setLabelWithIcon,
 } from "../dom.js";
-import { openOutcomeDialog } from "../modals/dialogs.js";
+import { closeItemEditDialog, openOutcomeDialog } from "../modals/dialogs.js";
 import {
   GUIDED_STEPS,
   guideKey,
@@ -164,6 +164,7 @@ export function setActiveTab(tabKey, { skipHash = false, closeDecision = false }
   if (closeDecision) {
     state.currentDecision = null;
     state.currentAnalysis = null;
+    closeItemEditDialog();
     closeWorriesJarDialog();
   }
   let safeKey = ["work", "list", "journal"].includes(tabKey) ? tabKey : "list";

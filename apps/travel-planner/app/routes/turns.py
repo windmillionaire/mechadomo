@@ -11,6 +11,7 @@ from typing import Any
 import sentry_sdk
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict
 
 from app.config import Settings
 from app.db import STAGES, Database
@@ -44,10 +45,62 @@ from app.templates import (
 )
 from app.tz import resolve_request_tz, today_iso_in_tz
 from toolbox_core.agent_runner import ToolboxAgentRunner, format_recovery_transcript
+from toolbox_core.memory import (
+    SAVE_MEMORY_CARD_ACTION,
+    MemoryBridgeClient,
+    SaveMemoryCardPayload,
+    apply_save_memory_card,
+    undo_save_memory_card,
+)
 from toolbox_core.overrides import load_custom_prompt
 from toolbox_core.preferences import default_suite_prefs, effective_suite_tz
+from toolbox_core.proposals import (
+    ProposalError,
+    ProposalRegistry,
+    ProposalUndoExpiredError,
+    extract_proposals_from_text,
+    normalize_proposal,
+)
 
 router = APIRouter()
+
+
+class _TravelProposalActionPayload(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    proposal_id: str = ""
+    proposal: dict[str, Any] | None = None
+    payload_overrides: dict[str, Any] | None = None
+    reason: str = ""
+
+
+def _build_travel_proposal_registry(
+    *,
+    email: str,
+    client: MemoryBridgeClient,
+    deck_override: str = "",
+) -> ProposalRegistry:
+    reg = ProposalRegistry(app_key="travel", fence_tag="travel-proposal", undo_window_seconds=10.0)
+    reg.register(
+        SAVE_MEMORY_CARD_ACTION,
+        schema=SaveMemoryCardPayload,
+        description="Save 1 or more spaced-repetition flashcards to Memory.",
+        apply_fn=lambda payload, _ctx: apply_save_memory_card(
+            payload,
+            email=email,
+            app_key="travel",
+            client=client,
+            deck_override=deck_override,
+        ),
+        undo_fn=lambda undo_payload, _ctx: undo_save_memory_card(
+            undo_payload,
+            email=email,
+            client=client,
+        ),
+        risk="low",
+        refresh_hints=("memory",),
+    )
+    return reg
 
 
 def _load_travel_user_prefs(request: Request, user: dict[str, Any]) -> tuple[dict[str, Any], str]:
@@ -124,12 +177,14 @@ async def _stream_trip_turn(
 
         deltas: list[str] = []
         steps: list[dict[str, Any]] = []
+        proposals: list[dict[str, Any]] = []
         conv_id = existing_conv_id
         final_status = "ERROR"
         final_response = ""
         final_error = ""
         usage_obj: dict[str, Any] = {}
         duration_s = 0.0
+        mem_configured = bool(cfg.memory_configured)
 
         def _build_recovery_prompt() -> str:
             prior = [t for t in db.list_turns(trip_id) if t.get("id") != turn["id"]]
@@ -192,6 +247,16 @@ async def _stream_trip_turn(
                     delta_payload = {"turn_id": turn["id"], "text": text}
                     yield sse_event("delta", delta_payload)
                     event_hub.publish(trip_id, "turn_delta", delta_payload)
+                elif etype == "proposals":
+                    if mem_configured:
+                        items = [
+                            p
+                            for p in (ev.get("items") or [])
+                            if isinstance(p, dict)
+                            and str(p.get("action") or "").strip().lower() == SAVE_MEMORY_CARD_ACTION
+                        ]
+                        if items:
+                            proposals = items
                 elif etype == "step":
                     step = ev["step"]
                     idx = step.get("index")
@@ -223,6 +288,27 @@ async def _stream_trip_turn(
                         )
                     final_status = str(ev.get("status") or "SUCCESS")
                     final_response = str(ev.get("response") or "".join(deltas))
+                    if mem_configured:
+                        ev_props = [
+                            p
+                            for p in (ev.get("proposals") or [])
+                            if isinstance(p, dict)
+                            and str(p.get("action") or "").strip().lower() == SAVE_MEMORY_CARD_ACTION
+                        ]
+                        if ev_props:
+                            proposals = ev_props
+                        elif not proposals and "```travel-proposal" in final_response:
+                            cleaned, extracted, _bad = extract_proposals_from_text(
+                                final_response, "travel-proposal"
+                            )
+                            filtered = [
+                                p
+                                for p in extracted
+                                if str(p.get("action") or "").strip().lower() == SAVE_MEMORY_CARD_ACTION
+                            ]
+                            if filtered:
+                                proposals = filtered
+                                final_response = cleaned
                     final_error = str(ev.get("error") or "")
                     raw_usage = ev.get("usage") or {}
                     if ev.get("usage_is_cumulative"):
@@ -256,6 +342,7 @@ async def _stream_trip_turn(
                     status=final_status,
                     response_md=final_response or "".join(deltas),
                     steps=steps,
+                    proposals=proposals,
                     error=final_error,
                     input_tokens=int(usage_obj.get("input_tokens") or 0),
                     output_tokens=int(usage_obj.get("output_tokens") or 0),
@@ -325,6 +412,7 @@ async def _stream_trip_turn(
             "model": model,
             "status": final_status,
             "response": final_response or "".join(deltas),
+            "proposals": proposals,
             "error": final_error,
             "steps": steps,
             "usage": usage_obj,
@@ -560,3 +648,125 @@ async def cancel_turn(
         raise HTTPException(status_code=403, detail="Only the admin or active speaker can cancel this turn.")
     canceled = await agent_runner.cancel(trip_id)
     return {"canceled": canceled}
+
+
+def _travel_mem_client(request: Request) -> MemoryBridgeClient:
+    attached = getattr(request.app.state, "memory_bridge_client", None)
+    if attached is not None and hasattr(attached, "is_configured"):
+        return attached
+    return MemoryBridgeClient(settings=get_settings(request))
+
+
+@router.post("/api/trips/{trip_id}/proposals/apply")
+def apply_trip_proposal(
+    request: Request,
+    trip_id: str,
+    body: _TravelProposalActionPayload,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    db = get_db(request)
+    require_trip(request, trip_id, user)
+    mem_client = _travel_mem_client(request)
+    if not mem_client.is_configured:
+        raise HTTPException(status_code=503, detail="Memory bridge is not configured.")
+
+    pid = (
+        body.proposal_id
+        or (str(body.proposal.get("id") or "") if isinstance(body.proposal, dict) else "")
+    ).strip()
+    found = db.find_turn_proposal(trip_id, pid) if pid else None
+    if found is not None:
+        envelope = found[1]
+        if envelope.get("status") == "applied":
+            return {"ok": True, "already_applied": True, "proposal": envelope, "summary": "Already applied."}
+    elif isinstance(body.proposal, dict):
+        try:
+            envelope = normalize_proposal(body.proposal)
+        except ProposalError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    else:
+        raise HTTPException(status_code=404, detail="Proposal not found.")
+
+    deck_override = (
+        str(body.payload_overrides.get("deck") or "").strip()
+        if isinstance(body.payload_overrides, dict)
+        else ""
+    )
+    if deck_override:
+        updated_payload = dict(envelope.get("payload") or {})
+        updated_payload["deck"] = deck_override
+        envelope = {**envelope, "payload": updated_payload}
+
+    reg = _build_travel_proposal_registry(
+        email=str(user["email"]),
+        client=mem_client,
+        deck_override=deck_override,
+    )
+    try:
+        res = reg.apply_one(envelope, raise_on_error=True)
+    except ProposalError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    applied_prop = res["proposal"]
+    db.replace_turn_proposal(trip_id, str(applied_prop["id"]), applied_prop)
+    return {
+        "ok": True,
+        "action": applied_prop["action"],
+        "proposal": applied_prop,
+        "summary": res.get("summary", ""),
+        "undoable": bool(res.get("undoable")),
+        "undo_window_seconds": float(res.get("undo_window_seconds") or 0.0),
+        **dict(res.get("data") or {}),
+    }
+
+
+@router.post("/api/trips/{trip_id}/proposals/dismiss")
+def dismiss_trip_proposal(
+    request: Request,
+    trip_id: str,
+    body: _TravelProposalActionPayload,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    db = get_db(request)
+    require_trip(request, trip_id, user)
+    pid = (
+        body.proposal_id
+        or (str(body.proposal.get("id") or "") if isinstance(body.proposal, dict) else "")
+    ).strip()
+    found = db.find_turn_proposal(trip_id, pid) if pid else None
+    if found is None:
+        raise HTTPException(status_code=404, detail="Proposal not found.")
+    reg = ProposalRegistry(app_key="travel", fence_tag="travel-proposal")
+    res = reg.dismiss_one(found[1], reason=body.reason)
+    db.replace_turn_proposal(trip_id, pid, res["proposal"])
+    return {"ok": True, "proposal": res["proposal"]}
+
+
+@router.post("/api/trips/{trip_id}/proposals/undo")
+def undo_trip_proposal(
+    request: Request,
+    trip_id: str,
+    body: _TravelProposalActionPayload,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    db = get_db(request)
+    require_trip(request, trip_id, user)
+    mem_client = _travel_mem_client(request)
+    if not mem_client.is_configured:
+        raise HTTPException(status_code=503, detail="Memory bridge is not configured.")
+    pid = (
+        body.proposal_id
+        or (str(body.proposal.get("id") or "") if isinstance(body.proposal, dict) else "")
+    ).strip()
+    found = db.find_turn_proposal(trip_id, pid) if pid else None
+    if found is None:
+        raise HTTPException(status_code=404, detail="Proposal not found.")
+    reg = _build_travel_proposal_registry(email=str(user["email"]), client=mem_client)
+    try:
+        res = reg.undo_applied(found[1])
+    except ProposalUndoExpiredError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ProposalError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    db.replace_turn_proposal(trip_id, pid, res["proposal"])
+    return {"ok": True, "proposal": res["proposal"], "summary": res.get("summary", "")}

@@ -4,9 +4,6 @@
   const MEDIA_CACHE = "learn-media-v1";
   sw.__TOOLBOX_SW__.cacheableApiPaths = [
     "/api/domains",
-    "/api/review/queue",
-    "/api/review/insights",
-    "/api/cards",
     "/api/atlas",
   ];
   sw.__TOOLBOX_SW__.extraKeepCaches = [MEDIA_CACHE];

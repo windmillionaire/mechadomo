@@ -6,7 +6,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
-from conftest import make_settings
+from conftest import attach_fake_memory, make_settings
 from fastapi.testclient import TestClient
 
 from app.main import create_learn_app
@@ -39,6 +39,7 @@ def test_learn_sample_workspace_launch_scenarios_share_guard_and_isolation(tmp_p
 
     cfg = replace(make_settings(tmp_path), allowlist_file=al_file)
     app = create_learn_app(cfg)
+    fake_mem = attach_fake_memory(app)
     client = TestClient(app, base_url="http://127.0.0.1:8190", follow_redirects=False)
 
     # Seed a real personal lesson + real household share in admin's own workspace
@@ -75,13 +76,12 @@ def test_learn_sample_workspace_launch_scenarios_share_guard_and_isolation(tmp_p
     assert boot["sample_workspace"]["scenario"] == "rich"
     sample_uid = boot["user"]["id"]
 
-    # Verify rich Atlas across 3 domains, branched lessons, quiz, artifact, FSRS cards & shelf
+    # Verify rich Atlas across 3 domains, branched lessons, quiz, artifact & shelf
     atlas = client.get("/api/atlas").json()
     assert atlas["stats"]["total_lessons"] == 4
     assert atlas["stats"]["completed_lessons"] == 2
     assert atlas["stats"]["domains_explored"] == 3
-    assert atlas["stats"]["total_cards"] == 7
-    assert atlas["stats"]["due_cards"] >= 4
+    assert atlas["stats"]["total_cards"] == 0
     assert atlas["stats"]["shelf_saved"] == 2
     assert atlas["stats"]["shelf_done"] == 2
     assert all(lsn["title"] != "Real Personal Architecture Study" for lsn in atlas["lessons"])
@@ -117,7 +117,10 @@ def test_learn_sample_workspace_launch_scenarios_share_guard_and_isolation(tmp_p
 
     applied = client.post("/api/advisor/proposals/apply", json={"proposal_id": prop["id"]})
     assert applied.status_code == 200
-    assert client.get("/api/atlas").json()["stats"]["total_cards"] == 8
+    assert client.get("/api/atlas").json()["stats"]["total_cards"] == 1
+    # Sample card is isolated to admin+sample@example.com in Memory (never real admin@example.com)
+    assert len(fake_mem.list_source_cards("admin+sample@example.com", source_app="learn")) == 1
+    assert fake_mem.list_source_cards("admin@example.com", source_app="learn") == []
 
     # Role toggle (member -> admin -> member)
     assert client.post("/api/sample-workspace/switch", json={"role": "admin"}).status_code == 200
@@ -131,7 +134,7 @@ def test_learn_sample_workspace_launch_scenarios_share_guard_and_isolation(tmp_p
     scratch.write_text("temp", encoding="utf-8")
     assert client.post("/api/sample-workspace/reset", json={"scenario": "rich"}).status_code == 200
     assert not scratch.exists()
-    assert client.get("/api/atlas").json()["stats"]["total_cards"] == 7
+    assert client.get("/api/atlas").json()["stats"]["total_lessons"] == 4
 
     # Switch to near_cap -> sample user gets synthetic usage near member cap
     assert client.post("/api/sample-workspace/switch", json={"scenario": "near_cap"}).status_code == 200
@@ -143,7 +146,6 @@ def test_learn_sample_workspace_launch_scenarios_share_guard_and_isolation(tmp_p
     assert client.post("/api/sample-workspace/switch", json={"scenario": "empty"}).status_code == 200
     empty_atlas = client.get("/api/atlas").json()
     assert empty_atlas["stats"]["total_lessons"] == 0
-    assert empty_atlas["stats"]["total_cards"] == 0
     assert empty_atlas["shelf"] == []
     assert not (cfg.users_dir / sample_uid).exists()
 

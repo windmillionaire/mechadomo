@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from app.config import Settings
 from app.db import Database
+from toolbox_core.memory import MemoryBridgeClient, MemoryClientError
 from toolbox_core.proposals import ProposalApplyResult, ProposalError, ProposalRegistry
 
 PROPOSAL_FENCE_TAG = "learn-proposal"
@@ -24,6 +25,7 @@ class LearnProposalContext:
     db: Database
     cfg: Settings
     lesson_id: str | None = None
+    memory_client: MemoryBridgeClient | None = None
     generate_media_sync: Callable[..., tuple[dict[str, Any], str, list[dict[str, Any]]]] | None = None
     create_lesson_sync: Callable[..., tuple[dict[str, Any], bool]] | None = None
     unlink_media_file: Callable[[str, str, str], None] | None = None
@@ -81,18 +83,48 @@ def _apply_add_card(payload: AddCardPayload, ctx: LearnProposalContext) -> Propo
     if not front or not back:
         ctx.last_http_status = 400
         raise ProposalError("Proposal missing card front/back.", status_code=400)
+    mem_client = ctx.memory_client
+    if mem_client is None or not mem_client.is_configured:
+        ctx.last_http_status = 503
+        raise ProposalError("Memory bridge is not configured.", status_code=503)
+
     lesson_id = payload.lesson_id or ctx.lesson_id
-    card = ctx.db.create_card(
-        ctx.user["id"],
-        front=front,
-        back=back,
-        hint=payload.hint.strip(),
-        lesson_id=lesson_id,
-    )
+    deck_name = "General"
+    source_label = ""
+    source_url = ""
+    if lesson_id:
+        row = ctx.db.get_lesson_row(ctx.user["id"], lesson_id)
+        if row:
+            deck_name = str(row.get("domain_name") or "General").strip() or "General"
+            source_label = str(row.get("title") or "").strip()
+            source_url = f"{ctx.cfg.app_origin.rstrip('/')}/#lesson={lesson_id}"
+        else:
+            lesson_id = None
+
+    try:
+        card = mem_client.create_card(
+            str(ctx.user["email"]),
+            {
+                "deck": deck_name,
+                "card_type": "basic",
+                "front": front,
+                "back": back,
+                "hint": payload.hint.strip(),
+                "source_app": "learn",
+                "source_id": lesson_id or "",
+                "source_label": source_label,
+                "source_url": source_url,
+            },
+        )
+    except MemoryClientError as exc:
+        ctx.last_http_status = exc.status_code
+        raise ProposalError(str(exc), status_code=exc.status_code) from exc
+
+    card_out = {**card, "lesson_id": lesson_id or "", "section_id": ""}
     return ProposalApplyResult(
-        summary=f'Saved flashcard "{front[:60]}" to Review deck.',
-        undo_payload={"card_id": card["id"], "front": front[:80]},
-        data={"action": "add_card", "card": card},
+        summary=f'Saved flashcard "{front[:60]}" to Memory deck "{deck_name}".',
+        undo_payload={"card_id": card["id"], "front": front[:80], "deck": deck_name},
+        data={"action": "add_card", "card": card_out},
         refresh_hints=["cards", "lesson"],
     )
 
@@ -101,10 +133,18 @@ def _undo_add_card(undo_payload: dict[str, Any], ctx: LearnProposalContext) -> P
     card_id = str(undo_payload.get("card_id") or "").strip()
     if not card_id:
         raise ProposalError("Undo snapshot is missing card_id.", status_code=400)
-    deleted = ctx.db.delete_card(ctx.user["id"], card_id)
+    mem_client = ctx.memory_client
+    if mem_client is None or not mem_client.is_configured:
+        ctx.last_http_status = 503
+        raise ProposalError("Memory bridge is not configured.", status_code=503)
+    try:
+        deleted = mem_client.delete_card(str(ctx.user["email"]), card_id)
+    except MemoryClientError as exc:
+        ctx.last_http_status = exc.status_code
+        raise ProposalError(str(exc), status_code=exc.status_code) from exc
     label = str(undo_payload.get("front") or "flashcard")
     return ProposalApplyResult(
-        summary=f'Removed flashcard "{label}".' if deleted else "Flashcard was already removed.",
+        summary=f'Removed flashcard "{label}" from Memory.' if deleted else "Flashcard was already removed.",
         data={"deleted": deleted, "card_id": card_id},
         refresh_hints=["cards", "lesson"],
     )

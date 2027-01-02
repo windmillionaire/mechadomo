@@ -1,6 +1,13 @@
 /* Learn — Lightbox, Illustration Generator & Isolated Interactive Artifact Modals */
 
-import { closeDialog, openDialog, scrollIntoViewSafe, showToast } from "toolbox-ui";
+import {
+  closeActionMenu,
+  closeDialog,
+  openActionMenu,
+  openDialog,
+  scrollIntoViewSafe,
+  showToast,
+} from "toolbox-ui";
 import { apiJson } from "../api.js";
 import { els, openConfirmDialog, setTileLabel } from "../dom.js";
 import { getContextLesson, scheduleScrollJumpSync } from "../nav.js";
@@ -301,32 +308,18 @@ export function wireMediaArtifactEvents() {
   });
 
   els.artifactDialog.addEventListener("close", () => {
-    try {
-      els.artifactMorePopover?.hidePopover?.();
-    } catch {
-      // popover may already be closed
-    }
+    closeActionMenu({ restoreFocus: false });
     els.artifactFrame.src = "about:blank";
     appHooks.syncAdvisorContext();
   });
 
-  const closeArtifactMorePopover = () => {
-    try {
-      els.artifactMorePopover?.hidePopover?.();
-    } catch {
-      // ignore if not open
-    }
-  };
-
   const handleArtifactPrint = () => {
-    closeArtifactMorePopover();
     if (!triggerArtifactPrint()) {
       showToast("Visual is not ready to print yet.", { durationMs: 2200 });
     }
   };
 
   const handleArtifactShare = () => {
-    closeArtifactMorePopover();
     const lsn = state.activeArtifactLesson || state.activeLesson;
     if (lsn && state.activeArtifact) {
       appHooks.openShareDialog({ lesson: lsn, artifact: state.activeArtifact });
@@ -334,7 +327,6 @@ export function wireMediaArtifactEvents() {
   };
 
   const handleArtifactDelete = async () => {
-    closeArtifactMorePopover();
     const lsn = state.activeArtifactLesson || state.activeLesson;
     const art = state.activeArtifact;
     if (!lsn || !art) return;
@@ -369,16 +361,51 @@ export function wireMediaArtifactEvents() {
     }
   };
 
+  /** @returns {import("toolbox-ui").ActionMenuItem[]} */
+  const buildArtifactMenuItems = () => [
+    {
+      label: "Share",
+      icon: "share",
+      onSelect: () => handleArtifactShare(),
+    },
+    {
+      label: "Print",
+      onSelect: () => handleArtifactPrint(),
+    },
+    { divider: true },
+    {
+      label: "Delete",
+      icon: "trash",
+      tone: "danger",
+      onSelect: () => handleArtifactDelete(),
+    },
+  ];
+
+  if (els.artifactMoreBtn) {
+    els.artifactMoreBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openActionMenu(els.artifactMoreBtn, buildArtifactMenuItems(), {
+        ariaLabel: "Visual actions",
+        keyboard: ev.detail === 0,
+        align: "end",
+      });
+    });
+    els.artifactMoreBtn.addEventListener("keydown", (ev) => {
+      if (ev.key !== "ArrowDown") return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      openActionMenu(els.artifactMoreBtn, buildArtifactMenuItems(), {
+        ariaLabel: "Visual actions",
+        keyboard: true,
+        align: "end",
+      });
+    });
+  }
+
   if (els.artifactPrintBtn) {
     els.artifactPrintBtn.addEventListener("click", handleArtifactPrint);
   }
-  if (els.artifactMenuPrintBtn) {
-    els.artifactMenuPrintBtn.addEventListener("click", handleArtifactPrint);
-  }
   els.artifactShareBtn.addEventListener("click", handleArtifactShare);
-  if (els.artifactMenuShareBtn) {
-    els.artifactMenuShareBtn.addEventListener("click", handleArtifactShare);
-  }
   els.artifactAskForm.addEventListener("submit", (ev) => {
     ev.preventDefault();
     const q = els.artifactAskInput.value.trim();
@@ -393,9 +420,6 @@ export function wireMediaArtifactEvents() {
     appHooks.sendAdvisorMessage(q, { lesson: artLesson });
   });
   els.artifactDeleteBtn.addEventListener("click", handleArtifactDelete);
-  if (els.artifactMenuDeleteBtn) {
-    els.artifactMenuDeleteBtn.addEventListener("click", handleArtifactDelete);
-  }
 
   // postMessage bridge from isolated interactive HTML artifacts
   window.addEventListener("message", (ev) => {

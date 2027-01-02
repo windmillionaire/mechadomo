@@ -1,4 +1,4 @@
-import { preserveViewportState, scrollIntoViewSafe, tbIcon } from "toolbox-ui";
+import { closeActionMenu, createCardActions, createOverflowButton, preserveViewportState, scrollIntoViewSafe, tbIcon } from "toolbox-ui";
 import { api } from "../api.js";
 import { $, confirmAction, formatBadgeLabel, formatMonthLabel, llcLabel, scopeLabel, showToast } from "../dom.js";
 import { actions, state } from "../state.js";
@@ -63,6 +63,7 @@ async function deleteAccountWithConfirm(acc) {
 }
 
 export function renderStatementCoverage() {
+  closeActionMenu();
   const card = $("statement-coverage-card");
   const list = $("statement-coverage-list");
   if (!card || !list) return;
@@ -223,48 +224,55 @@ export function renderStatementCoverage() {
       monthsWrap.append(box);
     }
 
-    const rowActs = document.createElement("div");
-    rowActs.className = "cov-actions";
+    const rowBody = document.createElement("div");
+    rowBody.className = "cov-row-body";
+    rowBody.append(info, monthsWrap);
 
-    const uploadBtn = document.createElement("button");
-    uploadBtn.type = "button";
-    uploadBtn.className = "btn btn-sm";
-    uploadBtn.title = `Upload CSV statement for ${acc.name}`;
-    const upLbl = document.createElement("span");
-    upLbl.textContent = "Upload";
-    uploadBtn.append(tbIcon("upload", "sm"), upLbl);
-    uploadBtn.addEventListener("click", () => {
-      const impSel = $("import-account-select");
-      if (impSel) impSel.value = acc.account_id;
-      const dz = $("csv-dropzone");
-      if (dz) scrollIntoViewSafe(dz, { behavior: "smooth", block: "center" });
-      $("csv-file-input")?.click();
+    /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+    const covPrimary = [
+      {
+        label: "Upload",
+        icon: "upload",
+        title: `Upload CSV statement for ${acc.name}`,
+        onClick: () => {
+          const impSel = $("import-account-select");
+          if (impSel) impSel.value = acc.account_id;
+          const dz = $("csv-dropzone");
+          if (dz) scrollIntoViewSafe(dz, { behavior: "smooth", block: "center" });
+          $("csv-file-input")?.click();
+        },
+      },
+    ];
+
+    /** @type {import("toolbox-ui").ActionMenuItem[]} */
+    const accMenuItems = [
+      {
+        label: "Edit",
+        icon: "edit",
+        onSelect: () => actions.openAccountDialog(fullAcc),
+      },
+      {
+        label: "Archive",
+        icon: "archive",
+        onSelect: () => archiveOrRestoreAccount(acc, true),
+      },
+      { divider: true },
+      {
+        label: "Delete",
+        icon: "trash",
+        tone: "danger",
+        onSelect: () => deleteAccountWithConfirm(acc),
+      },
+    ];
+
+    const rowActs = createCardActions({
+      primary: covPrimary,
+      overflow: accMenuItems,
+      ariaLabel: `Actions for ${acc.name}`,
+      moreLabel: `More actions for ${acc.name}`,
     });
 
-    const editBtn = document.createElement("button");
-    editBtn.type = "button";
-    editBtn.className = "btn btn-sm";
-    editBtn.textContent = "Edit";
-    editBtn.title = `Edit ${acc.name}`;
-    editBtn.addEventListener("click", () => actions.openAccountDialog(fullAcc));
-
-    const archBtn = document.createElement("button");
-    archBtn.type = "button";
-    archBtn.className = "btn btn-ghost btn-sm";
-    archBtn.title = `Archive ${acc.name} (keeps history, hides from coverage)`;
-    archBtn.textContent = "Archive";
-    archBtn.addEventListener("click", () => archiveOrRestoreAccount(acc, true));
-
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
-    delBtn.title = `Delete ${acc.name}`;
-    delBtn.setAttribute("aria-label", `Delete account ${acc.name}`);
-    delBtn.append(tbIcon("close"));
-    delBtn.addEventListener("click", () => deleteAccountWithConfirm(acc));
-
-    rowActs.append(uploadBtn, editBtn, archBtn, delBtn);
-    row.append(info, monthsWrap, rowActs);
+    row.append(rowBody, rowActs);
     list.append(row);
   }
 }
@@ -339,27 +347,35 @@ export function renderSettingsTab() {
       left.append(noteEl);
     }
 
-    const actBtns = document.createElement("div");
-    actBtns.className = "list-item-actions";
-    const editBtn = document.createElement("button");
-    editBtn.type = "button";
-    editBtn.className = "btn btn-sm";
-    editBtn.textContent = "Edit";
-    editBtn.addEventListener("click", () => actions.openAccountDialog(a));
+    /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+    const archPrimary = [
+      {
+        label: "Restore",
+        icon: "undo",
+        title: `Restore "${a.name}" to active accounts`,
+        onClick: () => archiveOrRestoreAccount(a, false),
+      },
+      {
+        label: "Edit",
+        icon: "edit",
+        title: `Edit "${a.name}"`,
+        onClick: () => actions.openAccountDialog(a),
+      },
+      {
+        icon: "trash",
+        variant: "danger",
+        ariaLabel: `Delete ${a.name}`,
+        title: `Delete "${a.name}"`,
+        onClick: () => deleteAccountWithConfirm(a),
+      },
+    ];
 
-    const restoreBtn = document.createElement("button");
-    restoreBtn.type = "button";
-    restoreBtn.className = "btn btn-sm";
-    restoreBtn.textContent = "Restore";
-    restoreBtn.title = `Restore "${a.name}" to active accounts`;
-    restoreBtn.addEventListener("click", () => archiveOrRestoreAccount(a, false));
+    const actBtns = createCardActions({
+      primary: archPrimary,
+      ariaLabel: `Actions for archived account ${a.name}`,
+      className: "list-item-actions",
+    });
 
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    delBtn.className = "btn btn-ghost btn-sm text-danger";
-    delBtn.textContent = "Delete";
-    delBtn.addEventListener("click", () => deleteAccountWithConfirm(a));
-    actBtns.append(editBtn, restoreBtn, delBtn);
     item.append(left, actBtns);
     return item;
   };
@@ -506,6 +522,7 @@ export function syncRuleSortHeaders() {
 }
 
 export function renderRulesManager() {
+  closeActionMenu();
   preserveViewportState($("workspace-main"), () =>
     preserveViewportState($("rules-table-wrapper"), _renderRulesManagerBody),
   );
@@ -705,25 +722,12 @@ function _renderRulesManagerBody() {
     tdDate.className = "num tx-date-td";
     tdDate.textContent = (r.created_at || "").slice(0, 10) || "—";
 
-    // Actions
+    // Actions (compact overflow on desktop, flush .tb-card-actions footer on mobile stacked cards)
     const tdAct = document.createElement("td");
     tdAct.className = "col-act";
     tdAct.dataset.label = "Actions";
-    const actWrap = document.createElement("div");
-    actWrap.className = "tx-act-row";
-    const editBtn = document.createElement("button");
-    editBtn.type = "button";
-    editBtn.className = "btn btn-sm";
-    editBtn.textContent = "Edit";
-    editBtn.addEventListener("click", () => actions.openRuleDialogFromRule(r));
 
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger tx-del-btn";
-    delBtn.title = `Delete rule "${r.pattern}"`;
-    delBtn.setAttribute("aria-label", `Delete rule ${r.pattern}`);
-    delBtn.append(tbIcon("close"));
-    delBtn.addEventListener("click", async () => {
+    const handleDeleteRule = async () => {
       const ruleSnapshot = {
         pattern: r.pattern,
         match_type: r.match_type || "contains",
@@ -750,9 +754,55 @@ function _renderRulesManagerBody() {
       } catch (err) {
         showToast(err.message, { tone: "danger" });
       }
-    });
-    actWrap.append(editBtn, delBtn);
-    tdAct.append(actWrap);
+    };
+
+    /** @type {import("toolbox-ui").ActionMenuItem[]} */
+    const ruleMenuItems = [
+      {
+        label: "Edit",
+        icon: "edit",
+        onSelect: () => actions.openRuleDialogFromRule(r),
+      },
+      { divider: true },
+      {
+        label: "Delete",
+        icon: "trash",
+        tone: "danger",
+        onSelect: handleDeleteRule,
+      },
+    ];
+
+    /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+    const ruleCardPrimary = [
+      {
+        label: "Edit",
+        icon: "edit",
+        ariaLabel: `Edit rule ${r.pattern}`,
+        onClick: () => actions.openRuleDialogFromRule(r),
+      },
+      {
+        icon: "trash",
+        variant: "danger",
+        ariaLabel: `Delete rule ${r.pattern}`,
+        title: `Delete rule "${r.pattern}"`,
+        onClick: handleDeleteRule,
+      },
+    ];
+
+    tdAct.append(
+      createOverflowButton({
+        items: ruleMenuItems,
+        ariaLabel: `Actions for rule ${r.pattern}`,
+        title: `Actions for rule ${r.pattern}`,
+        className: "rules-row-more-desktop",
+        align: "end",
+      }),
+      createCardActions({
+        primary: ruleCardPrimary,
+        ariaLabel: `Actions for rule ${r.pattern}`,
+        className: "rules-row-actions-mobile",
+      }),
+    );
 
     tr.append(tdPat, tdMap, tdScope, tdSrc, tdDate, tdAct);
     tbody.append(tr);

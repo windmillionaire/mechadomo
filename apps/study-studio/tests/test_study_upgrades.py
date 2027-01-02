@@ -1230,3 +1230,234 @@ def test_study3_workspace_state_snapshot_on_turns_and_test_generation(tmp_path: 
     gen_prompt_cleared = runner.calls[-1]["prompt"]
     assert "all 2 prior mistake(s) are CLEARED" in gen_prompt_cleared
     assert "practice-test-1/q1" not in gen_prompt_cleared
+
+
+def test_wave4_card_actions_overflow_menu_and_hairline_cohesion(tmp_path: Path) -> None:
+    """Verify Wave 4 .tb-card-actions, shared overflow menu migration, and flat hairline cohesion."""
+    app_root = Path(__file__).resolve().parents[1]
+    static_dir = app_root / "app" / "static"
+
+    settings = make_settings(tmp_path)
+    client = TestClient(create_studio_app(settings, runner=FakeAgentRunner()))
+    idx = client.get("/")
+    assert idx.status_code == 200
+    html = idx.text
+
+    # Test-asserted popovers & Cornell Study Sheet remain intact; hand-rolled action menus removed
+    for keep_id in (
+        'id="new-artifact-popover"',
+        'id="practice-print-popover"',
+        'id="selection-ask-popover"',
+        'id="study-sheet-view"',
+        'id="topic-actions-btn"',
+        'id="artifact-more-btn"',
+    ):
+        assert keep_id in html
+    for removed_id in ('id="topic-actions-menu"', 'id="artifact-more-popover"', "study-menu-item"):
+        assert removed_id not in html
+
+    mistakes_js = (static_dir / "js" / "mistakes.js").read_text(encoding="utf-8")
+    uploads_js = (static_dir / "js" / "uploads.js").read_text(encoding="utf-8")
+    events_js = (static_dir / "js" / "events.js").read_text(encoding="utf-8")
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+
+    # 1. Error Log mistake cards use createCardActions + closeActionMenu with JSDoc types
+    assert "createCardActions(" in mistakes_js
+    assert "closeActionMenu()" in mistakes_js
+    assert 'import("toolbox-ui").CardPrimaryAction[]' in mistakes_js
+    assert 'import("toolbox-ui").ActionMenuItem[]' in mistakes_js
+    assert "mistake-card-body" in mistakes_js
+    assert "mistake-card-actions" not in mistakes_js
+
+    # 2. Sidebar upload rows use createOverflowButton + closeActionMenu
+    assert "createOverflowButton(" in uploads_js
+    assert "closeActionMenu()" in uploads_js
+    assert 'import("toolbox-ui").ActionMenuItem[]' in uploads_js
+
+    # 3. Topic actions & mobile study tool actions use shared openActionMenu
+    assert "openActionMenu(" in events_js
+    assert 'import("toolbox-ui").ActionMenuItem[]' in events_js
+
+    # 4. Single-source --tb-card-pad-* tokens, zero 3px card fingernails, flattened mobile Overview
+    assert "--tb-card-pad-t:" in css
+    assert "--tb-card-pad-x:" in css
+    assert "--tb-card-pad-b:" in css
+    assert "--tb-card-radius:" in css
+    assert "corner-shape: squircle;" in css
+    assert ".mistake-card-body {" in css
+    assert ".mistake-card-actions" not in css
+    assert ".topic-actions-popover" not in css
+    assert ".artifact-more-popover" not in css
+    assert ".study-menu-item" not in css
+    assert "border-inline-start: 3px" not in css
+    assert '.workspace[data-mobile-view="files"]:not(.drawer-open) .sidebar-topic-group {' in css
+
+    # 5. Runtime check in Node: 4-action split (Memory ON) vs 3-action zero-overflow (Memory OFF)
+    node_script = f"""
+import assert from "node:assert/strict";
+import fs from "node:fs";
+
+const src = fs.readFileSync({json.dumps(str((static_dir / "js" / "mistakes.js").resolve()))}, "utf8");
+const cardActionCalls = [];
+
+function makeEl(tag) {{
+  const el = {{
+    tagName: tag.toUpperCase(),
+    className: "",
+    textContent: "",
+    value: "",
+    htmlFor: "",
+    id: "",
+    type: "",
+    maxLength: 0,
+    placeholder: "",
+    disabled: false,
+    dataset: {{}},
+    style: {{ setProperty() {{}} }},
+    attrs: {{}},
+    children: [],
+    childNodes: [],
+    setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+    getAttribute(k) {{ return this.attrs[k] ?? null; }},
+    addEventListener() {{}},
+    append(...nodes) {{
+      for (const n of nodes) {{
+        this.children.push(n);
+        this.childNodes.push(n);
+      }}
+    }},
+    replaceChildren(...nodes) {{
+      this.children.length = 0;
+      this.childNodes.length = 0;
+      this.append(...nodes);
+    }},
+  }};
+  return el;
+}}
+
+const state = {{
+  activeTopicId: "top1",
+  activeTopic: {{ id: "top1", title: "AP Calc BC" }},
+  artifacts: [],
+  mistakes: [],
+  mistakesSummary: {{ graded_test_count: 1 }},
+  memoryEnabled: true,
+  memoryMistakeRefs: new Set(),
+}};
+const els = {{ errorLogView: makeEl("div") }};
+
+const stripped = src
+  .replace(/^import[\\s\\S]*?from\\s+"[^"]+";\\s*$/gm, "")
+  .replace(/export\\s+/g, "");
+
+const renderErrorLogView = new Function(
+  "ariaNotify",
+  "closeActionMenu",
+  "createCardActions",
+  "createQueryEpoch",
+  "disableAutofill",
+  "fetchMemoryRefs",
+  "openRememberDialog",
+  "printSection",
+  "showToast",
+  "tbIcon",
+  "api",
+  "memoryApiFetch",
+  "els",
+  "setMobileView",
+  "renderStudyMarkdown",
+  "ERROR_LOG_PATH",
+  "state",
+  "document",
+  "window",
+  stripped + "\\nreturn renderErrorLogView;",
+)(
+  () => {{}},
+  () => {{}},
+  (opts) => {{
+    cardActionCalls.push(opts);
+    const bar = makeEl("div");
+    bar.className = "tb-card-actions" + (opts.className ? " " + opts.className : "");
+    return bar;
+  }},
+  () => ({{ next: () => ({{ isCurrent: () => true }}) }}),
+  () => {{}},
+  async () => ({{ configured: false, cards: [] }}),
+  async () => {{}},
+  () => true,
+  () => {{}},
+  (name) => makeEl("tb-icon-" + name),
+  async () => ({{}}),
+  async () => ({{}}),
+  els,
+  () => {{}},
+  () => {{}},
+  "__error-log__",
+  state,
+  {{ createElement: makeEl, createTextNode: (t) => ({{ textContent: String(t) }}) }},
+  {{ location: {{ origin: "https://study.example.com" }}, setTimeout, clearTimeout }},
+);
+
+const sampleMistake = {{
+  test_slug: "practice-test-1",
+  test_number: 1,
+  question_id: "q2",
+  question_number: 2,
+  topic_tag: "Chain Rule",
+  prompt: "Differentiate sin(x^2)",
+  result_status: "incorrect",
+  earned_points: 0,
+  max_points: 10,
+  submitted: {{ text: "cos(x^2)", photos: [] }},
+  feedback: "Missing 2x",
+  solution: "2x cos(x^2)",
+  cause: "slip",
+  prevention_note: "Apply inner derivative.",
+  status: "open",
+  cleared_by_slug: "",
+}};
+
+// Case 1: Memory ON + linked test -> 4 total actions: 2 primary [Ask Tutor, Mark Cleared] + 2 overflow [Remember, Open Test #1]
+state.memoryEnabled = true;
+state.mistakes = [{{ ...sampleMistake }}];
+renderErrorLogView();
+assert.equal(cardActionCalls.length, 1);
+assert.deepEqual(cardActionCalls[0].primary.map((a) => a.label), ["Ask Tutor", "Mark Cleared"]);
+assert.equal(cardActionCalls[0].primary[0].variant, "ai");
+assert.equal(cardActionCalls[0].primary[0].icon, "robot");
+assert.equal(cardActionCalls[0].primary[1].icon, "check");
+assert.deepEqual(cardActionCalls[0].overflow.map((a) => a.label), ["Remember", "Open Test #1"]);
+assert.deepEqual(cardActionCalls[0].overflow.map((a) => a.icon), ["memory", "arrow-right"]);
+assert.equal(cardActionCalls[0].className, "tb-no-print");
+
+// Case 2: Memory OFF + linked test -> 3 total actions directly in primary, ZERO overflow
+cardActionCalls.length = 0;
+state.memoryEnabled = false;
+state.mistakes = [{{ ...sampleMistake }}];
+renderErrorLogView();
+assert.equal(cardActionCalls.length, 1);
+assert.deepEqual(cardActionCalls[0].primary.map((a) => a.label), ["Ask Tutor", "Mark Cleared", "Test #1"]);
+assert.equal(cardActionCalls[0].overflow.length, 0);
+
+// Case 3: Memory ON + no linked test -> 3 total actions directly in primary, ZERO overflow
+cardActionCalls.length = 0;
+state.memoryEnabled = true;
+state.mistakes = [{{ ...sampleMistake, test_slug: "" }}];
+renderErrorLogView();
+assert.equal(cardActionCalls.length, 1);
+assert.deepEqual(cardActionCalls[0].primary.map((a) => a.label), ["Ask Tutor", "Mark Cleared", "Remember"]);
+assert.equal(cardActionCalls[0].overflow.length, 0);
+
+console.log("OK");
+"""
+    node_bin = shutil.which("node")
+    assert node_bin is not None
+    proc = subprocess.run(
+        [node_bin, "--input-type=module", "-e", node_script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Wave 4 mistakes runtime check failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    assert proc.stdout.strip() == "OK"
+

@@ -128,20 +128,33 @@ test("Schedule queues rejected fetches and retains changes until acknowledged", 
   assert.equal(queue.length, 0);
 });
 
-test("Learn ignores duplicate grading inputs during a request and retries the same ID", async () => {
-  const state = { reviewQueue: [{ id: "A" }, { id: "B" }], reviewIndex: 0, dueCount: 2,
-    reviewReviewedToday: 0, reviewShownAt: Date.now(), reviewFlipped: true, pendingSyncCount: 0 };
+test("Memory ignores duplicate grading inputs during a request and retries the same ID", async () => {
+  const state = {
+    user: { id: "u1" },
+    reviewQueue: [{ id: "A", deck_id: "d1" }, { id: "B", deck_id: "d1" }],
+    decks: [{ id: "d1", due_total: 2 }],
+    reviewIndex: 0,
+    dueTotal: 2,
+    reviewedToday: 0,
+    cardShownAt: Date.now(),
+    reviewRevealed: true,
+    grading: false,
+    pendingSyncCount: 0,
+  };
   const requests = [];
   const stored = [];
   let saving = false;
-  const { gradeCurrentCard } = handlers("learn", ["gradeCurrentCard"], {
-    state, apiJson: async (_, { body }) => { requests.push(body); throw new Error("offline"); },
+  const { gradeCurrentCard } = handlers("memory", ["gradeCurrentCard"], {
+    state,
+    stopActiveAudio: () => {},
+    apiJson: async (_, { body }) => { requests.push(body); throw new Error("offline"); },
     enqueuePendingReview: async (payload) => {
       if (!saving) throw new Error("storage unavailable");
       stored.push(payload);
     },
-    showToast: () => {}, setOfflineBanner: () => {}, updateDueBadges: () => {},
-    renderReviewSession: () => { state.reviewFlipped = false; },
+    showToast: () => {},
+    renderDeckChips: () => {},
+    renderReviewStage: () => { state.reviewRevealed = false; },
   });
   await Promise.all([gradeCurrentCard(3), gradeCurrentCard(4)]);
   assert.equal(requests.length, 1);
@@ -153,28 +166,30 @@ test("Learn ignores duplicate grading inputs during a request and retries the sa
   assert.equal(stored[0].client_review_id, requests[0].client_review_id);
   assert.equal(state.reviewIndex, 1);
   assert.equal(state.reviewQueue[state.reviewIndex].id, "B");
-  assert.equal(state.reviewReviewedToday, 1);
+  assert.equal(state.reviewedToday, 1);
 });
 
-test("Language batches, retains rejected IDs and resumes after an interrupted sync", async () => {
+test("Memory batches, retains rejected IDs and resumes after an interrupted sync", async () => {
   for (const size of [199, 200, 201]) {
     let pending = Array.from({ length: size }, (_, index) => ({
       user_scope: "owner", client_id: String(index), payload: { client_review_id: String(index) },
     }));
     const batches = [];
-    const { syncPendingReviews } = handlers("language-lab", ["syncPendingReviews"], {
-      reviewQueue: {
-        list: async () => [...pending],
+    const state = { user: { id: "owner" }, pendingSyncCount: 0, offlineMode: false };
+    const { syncPendingReviews } = handlers("memory", ["syncPendingReviews"], {
+      state,
+      listPendingReviews: async () => [...pending],
+      reviewOfflineQueue: {
         remove: async (ids) => { pending = pending.filter((item) => !ids.includes(item.client_id)); },
       },
-      checkServerAwake: async () => true, refreshOfflineBadge: () => {}, showToast: () => {},
+      checkServerAwake: async () => true, updateOfflinePill: () => {}, showToast: () => {},
       apiJson: async (_, { headers, body }) => {
-        const ids = JSON.parse(body).reviews.map((item) => item.client_review_id);
+        const ids = body.reviews.map((item) => item.client_review_id);
         batches.push(ids.length);
         assert.equal(headers["X-Toolbox-Queue-Owner"], "owner");
         if (batches.length === 2) throw new Error("disconnected");
         return { accepted_ids: ids.filter((id) => !["0", "1"].includes(id)),
-          duplicate_ids: ["1"], rejected_ids: ["0"] };
+          duplicate_ids: ["1"], rejected_ids: ["0"], synced: ids.length - 1 };
       },
     });
     await syncPendingReviews();
@@ -240,10 +255,13 @@ test("Study streamTurnRequest coalesces deltas via rafThrottle and cancels pendi
           append: (node) => appendedErrors.push(node.textContent),
         },
         renderSteps: noop,
+        renderProposals: noop,
+        proposalsHost: {},
         updateFooter: noop,
         setLiveStatus: noop,
         collapseSteps: noop,
       }),
+      syncPendingProposalPlaceholder: noop,
       renderProseSafe: (_el, md, opts) => renders.push({ md, isFinal: Boolean(opts?.isFinal) }),
       renderArtifacts: noop, renderPinnedTrigger: noop, updateComposerPlaceholder: noop,
       refreshMemberQuota: noop, renderTopicList: noop, openPreview: async () => {},
@@ -305,8 +323,9 @@ test("Study streamTurnRequest coalesces deltas via rafThrottle and cancels pendi
         wrap: { dataset: {}, getBoundingClientRect },
         promptText: { textContent: "" },
         prose: { replaceChildren: noop, append: (node) => appendedErrors.push(node.textContent) },
-        renderSteps: noop, updateFooter: noop, setLiveStatus: noop, collapseSteps: noop,
+        renderSteps: noop, renderProposals: noop, proposalsHost: {}, updateFooter: noop, setLiveStatus: noop, collapseSteps: noop,
       }),
+      syncPendingProposalPlaceholder: noop,
       renderProseSafe: (_el, md, opts) => renders.push({ md, isFinal: Boolean(opts?.isFinal) }),
       renderArtifacts: noop, renderPinnedTrigger: noop, updateComposerPlaceholder: noop,
       refreshMemberQuota: noop, renderTopicList: noop, openPreview: async () => {},

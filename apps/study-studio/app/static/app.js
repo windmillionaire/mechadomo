@@ -39,8 +39,6 @@ import { clearStagedFiles, configureUploadsHandlers } from "./js/uploads.js";
 initSentry();
 wireStudioSplitPane("study", 50);
 wireAnchoredPopover(els.newArtifactBtn, els.newArtifactPopover, "artifact-pop", { alignEnd: false, maxWidth: 300 });
-wireAnchoredPopover(els.topicActionsBtn, els.topicActionsMenu, "topic-actions-pop", { alignEnd: true, maxWidth: 230 });
-wireAnchoredPopover(els.artifactMoreBtn, els.artifactMorePopover, "artifact-more-pop", { alignEnd: true, maxWidth: 240 });
 wireAnchoredPopover(els.artifactPrintBtn, els.practicePrintPopover, "print-pop", {
   alignEnd: true,
   maxWidth: 280,

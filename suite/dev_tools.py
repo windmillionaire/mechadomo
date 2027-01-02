@@ -564,6 +564,104 @@ def _pick_free_loopback_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def _app_venv_python(app_dir: Path) -> Path:
+    unix_py = app_dir / ".venv" / "bin" / "python"
+    if unix_py.is_file():
+        return unix_py
+    win_py = app_dir / ".venv" / "Scripts" / "python.exe"
+    if win_py.is_file():
+        return win_py
+    return win_py if sys.platform == "win32" else unix_py
+
+
+def _read_python_version_pin(root_dir: Path) -> str:
+    pin_file = root_dir / ".python-version"
+    if not pin_file.is_file():
+        return ""
+    try:
+        return pin_file.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _ensure_dev_app_venv(app_dir: Path, root_dir: Path) -> Path:
+    """Create ``app_dir/.venv`` and install local ``toolbox-core`` + app deps when missing."""
+    venv_dir = app_dir / ".venv"
+    venv_py = _app_venv_python(app_dir)
+    has_uv = shutil.which("uv") is not None
+    announced = False
+
+    def _announce() -> None:
+        nonlocal announced
+        if not announced:
+            print(f"Preparing {app_dir.name} Python environment...", file=sys.stderr, flush=True)
+            announced = True
+
+    if not venv_py.is_file():
+        _announce()
+        if has_uv:
+            py_pin = _read_python_version_pin(root_dir)
+            venv_cmd = ["uv", "venv", *(["--python", py_pin] if py_pin else []), str(venv_dir)]
+            proc = subprocess.run(venv_cmd, capture_output=True, text=True, check=False)
+            if proc.returncode != 0 and py_pin:
+                proc = subprocess.run(["uv", "venv", str(venv_dir)], capture_output=True, text=True, check=False)
+        else:
+            proc = subprocess.run(
+                [sys.executable, "-m", "venv", str(venv_dir)], capture_output=True, text=True, check=False
+            )
+        if proc.returncode != 0:
+            raise RuntimeError(f"Failed creating .venv for {app_dir.name}: {(proc.stderr or proc.stdout).strip()[:300]}")
+        venv_py = _app_venv_python(app_dir)
+
+    core_dir = (root_dir / "packages" / "toolbox-core").resolve()
+    has_core = (core_dir / "pyproject.toml").is_file()
+
+    chk = subprocess.run([str(venv_py), "-c", "import fastapi, uvicorn"], capture_output=True, check=False)
+    if chk.returncode != 0:
+        _announce()
+        install_specs = ["-e", str(core_dir), "-e", "."] if has_core else ["-e", "."]
+        cmd = (
+            ["uv", "pip", "install", "--quiet", "--python", str(venv_py), *install_specs]
+            if has_uv
+            else [str(venv_py), "-m", "pip", "install", "--quiet", *install_specs]
+        )
+        proc = subprocess.run(cmd, cwd=app_dir, capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"Failed installing dependencies for {app_dir.name}: {(proc.stderr or proc.stdout).strip()[:300]}"
+            )
+
+    if has_core:
+        core_chk = subprocess.run(
+            [
+                str(venv_py),
+                "-c",
+                "import pathlib, toolbox_core; print(pathlib.Path(toolbox_core.__file__).resolve())",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        already_editable = core_chk.returncode == 0 and core_chk.stdout.strip().startswith(str(core_dir))
+        if not already_editable:
+            _announce()
+            core_cmd = (
+                ["uv", "pip", "install", "--quiet", "--python", str(venv_py), "--no-deps", "-e", str(core_dir)]
+                if has_uv
+                else [str(venv_py), "-m", "pip", "install", "--quiet", "--no-deps", "-e", str(core_dir)]
+            )
+            core_proc = subprocess.run(core_cmd, cwd=root_dir, capture_output=True, text=True, check=False)
+            if core_proc.returncode != 0:
+                raise RuntimeError(
+                    f"Failed installing personal-toolbox-core into {app_dir.name} .venv: "
+                    f"{(core_proc.stderr or core_proc.stdout).strip()[:300]}"
+                )
+
+    if announced:
+        print(f"[OK] {app_dir.name} .venv ready.", file=sys.stderr, flush=True)
+    return venv_py
+
+
 def run_dev_server(
     root_dir: Path,
     app_key: str,
@@ -571,8 +669,12 @@ def run_dev_server(
     port: int | None = None,
     ephemeral: bool = True,
     email: str = "dev@example.com",
+    sample: str | None = None,
+    sample_role: str = "member",
+    bootstrap_venv: bool = True,
     dry_run: bool = False,
     runner: Callable[..., Any] | None = None,
+    venv_bootstrapper: Callable[[Path, Path], Path] | None = None,
 ) -> dict[str, Any]:
     """Launch an app locally with dev-bypass auth without touching prod .env or SQLite DB."""
     root = root_dir.resolve()
@@ -586,6 +688,13 @@ def run_dev_server(
     if "@" not in norm_email:
         raise ValueError(f"Invalid dev bypass email: {email!r}")
 
+    norm_sample: str | None = None
+    norm_sample_role = (sample_role or "member").strip().lower() or "member"
+    if sample is not None:
+        norm_sample = sample.strip().lower() or "default"
+        if norm_sample_role not in {"member", "admin"}:
+            raise ValueError(f"Invalid sample role: {sample_role!r} (expected 'member' or 'admin')")
+
     if port is None:
         chosen_port = _pick_free_loopback_port()
     else:
@@ -593,7 +702,18 @@ def run_dev_server(
             raise ValueError(f"Invalid port: {port!r}")
         chosen_port = int(port)
 
-    venv_py = app_dir / ".venv" / "bin" / "python"
+    venv_py = _app_venv_python(app_dir)
+    venv_existed = venv_py.is_file()
+    has_pyproject = (app_dir / "pyproject.toml").is_file()
+    venv_bootstrapped = False
+    if not dry_run and bootstrap_venv:
+        if venv_bootstrapper is not None:
+            venv_py = venv_bootstrapper(app_dir, root)
+            venv_bootstrapped = True
+        elif runner is None and has_pyproject:
+            venv_py = _ensure_dev_app_venv(app_dir, root)
+            venv_bootstrapped = not venv_existed
+
     python_exe = str(venv_py) if venv_py.is_file() else sys.executable
     cmd = [python_exe, "-m", spec.run_module]
     origin = f"http://127.0.0.1:{chosen_port}"
@@ -624,6 +744,9 @@ def run_dev_server(
         spec.activity_env: str(activity_path),
         "APP_SECRET_KEY": secrets.token_hex(32),
     }
+    if norm_sample is not None:
+        env_overrides["TOOLBOX_DEV_SAMPLE_SCENARIO"] = norm_sample
+        env_overrides["TOOLBOX_DEV_SAMPLE_ROLE"] = norm_sample_role
     used_ports = {chosen_port}
     extra_ports_out: dict[str, int] = {}
     extra_origins_out: dict[str, str] = {}
@@ -667,9 +790,17 @@ def run_dev_server(
         "data_dir": str(data_dir),
         "db_path": str(db_path),
         "email": norm_email,
+        "venv_ready": venv_py.is_file(),
+        "venv_bootstrapped": venv_bootstrapped,
+        "bootstrap_venv": bootstrap_venv,
         "command": cmd,
         "env_keys_set": sorted(env_overrides.keys()),
     }
+    if dry_run:
+        info["will_bootstrap_venv"] = bool(bootstrap_venv and not venv_existed and has_pyproject)
+    if norm_sample is not None:
+        info["sample"] = norm_sample
+        info["sample_role"] = norm_sample_role
     if extra_ports_out:
         info["extra_ports"] = extra_ports_out
         info["extra_origins"] = extra_origins_out

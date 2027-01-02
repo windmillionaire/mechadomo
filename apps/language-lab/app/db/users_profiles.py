@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from app.db.base import DatabaseBase
 from app.db.schema import _json_loads, _new_id, utc_now
 from app.fsrs import to_iso_utc, utc_now_dt
-from app.starter_decks import PRESET_CATALOG, get_starter_cards, get_starter_drills
+from app.starter_decks import PRESET_CATALOG, get_starter_drills
 from toolbox_core.sample_workspace import is_sample_email
 from toolbox_core.tz import local_day_bounds_utc, today_in_tz
 
@@ -338,10 +338,7 @@ class UsersProfilesMixin(DatabaseBase):
                     (pid, now, user_id),
                 )
 
-            # Seed starter cards and drills for the preset
-            starter_cards = get_starter_cards(preset_key)
-            if starter_cards:
-                self.add_cards_bulk(user_id, pid, starter_cards, source="starter")
+            # Seed starter speaking drills locally (starter flashcards push to Memory via bridge)
             starter_drills = get_starter_drills(preset_key)
             for drill in starter_drills:
                 self.add_speak_drill(

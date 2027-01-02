@@ -528,11 +528,18 @@ def test_habits_v2_frontend_hygiene_icons_and_contracts() -> None:
     assert "tb-stacked-bar" in exp_js
     assert "tb-delta-pos" in exp_js
 
-    # HABITS-2 contracts
+    # HABITS-2 & Wave 3 Card Action Footer / Shared Overflow contracts
     assert 'id="habits-toolbar"' in html
     assert 'id="habits-pocket-sheet"' in html
     assert "printSection" in exp_js
-    assert 'tbIcon("more"' in exp_js
+    assert "createCardActions" in exp_js
+    assert "createOverflowButton" in exp_js
+    assert "habit-overflow" not in html
+    assert "habit-overflow" not in exp_js
+    assert ".habit-overflow" not in css
+    assert ".playbook-actions" not in css
+    assert ".exp-card-chevron" not in css
+    assert "--tb-card-pad-t" in css
     assert "Weekly Ledger" in html
     assert ".habits-pocket-sheet" in css
     assert ".doctor-sheet {" not in css.split("@media print")[1]

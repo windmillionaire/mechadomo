@@ -51,7 +51,7 @@ def build_picks_share_handlers(
                 item_id=str(item["id"]),
                 title=str(item.get("title") or ""),
                 subtitle=_format_picks_subtitle(item),
-                badge="Book Pick" if item_type == "book" else "Movie Pick",
+                badge="",
                 rating=str(item.get("rating") or ""),
                 notes=str(item.get("notes") or ""),
             )
@@ -103,7 +103,7 @@ def build_picks_share_handlers(
             lookup = google_search_url(item_type, title, creator)
             actions.append(
                 ShareAction(
-                    "Look up Book" if is_book else "Look up Movie",
+                    "Google",
                     lookup,
                     primary=not actions,
                 )
@@ -111,7 +111,7 @@ def build_picks_share_handlers(
 
             return ShareCard(
                 kind=item_type,
-                badge="Book Pick" if is_book else "Movie Pick",
+                badge="",
                 title=title,
                 subtitle=_format_picks_subtitle(item),
                 rating=rating,

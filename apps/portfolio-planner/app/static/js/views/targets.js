@@ -593,20 +593,20 @@ export function renderOutsideAssetsEditor() {
           { className: "outside-asset-top" },
           el("div", { className: "field" }, el("label", { textContent: "Asset" }), nameIn),
           el("div", { className: "field" }, el("label", { textContent: "Category" }), catSel),
-          el(
-            "button",
-            {
-              type: "button",
-              className: "btn-icon btn-icon-danger outside-asset-del",
-              "aria-label": `Remove ${a.name || "asset"}`,
-              onClick: () => {
-                state.outsideAssetsDraft.splice(idx, 1);
-                setSectionDirty("context", true);
-                renderOutsideAssetsEditor();
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn-icon btn-icon-danger outside-asset-del",
+                "aria-label": `Remove ${a.name || "asset"}`,
+                onClick: () => {
+                  state.outsideAssetsDraft.splice(idx, 1);
+                  setSectionDirty("context", true);
+                  renderOutsideAssetsEditor();
+                },
               },
-            },
-            makeUiIcon("close"),
-          ),
+              tbIcon("trash"),
+            ),
         ),
         el(
           "div",

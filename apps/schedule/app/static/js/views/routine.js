@@ -3,6 +3,8 @@
 import {
   ariaNotify,
   closeDialog,
+  confirmDialog,
+  createCardActions,
   createQueryEpoch,
   disableAutofill,
   focusIfFinePointer,
@@ -468,16 +470,41 @@ export function summarizePresetWeekGroups(weekdayMins, bufferPct) {
 
 // ── Routine Presets List & Structured Anchor Editor ──────────────────────────
 
+export async function deletePresetWithConfirm(preset) {
+  if (!preset?.id || state.presets.length <= 1) return false;
+  const ok = await confirmDialog({
+    title: `Delete "${preset.name}"?`,
+    message: "Your scheduled tasks will stay intact.",
+    confirmLabel: "Delete",
+    danger: true,
+  });
+  if (!ok) return false;
+  try {
+    await apiFetch(`/api/presets/${encodeURIComponent(preset.id)}`, { method: "DELETE" });
+    await loadBoard({ silent: true });
+    if (state.activeTab === "routine") loadRhythm({ silent: true });
+    showToast("Routine deleted.", { tone: "ok" });
+    return true;
+  } catch (err) {
+    showToast(err.message || "Could not delete routine.", { tone: "danger" });
+    return false;
+  }
+}
+
 export function renderRoutineView() {
   renderRhythmCard();
 
   const grid = $("presets-grid");
   if (grid) {
     grid.replaceChildren();
+    const canDelete = state.presets.length > 1;
     for (const preset of state.presets) {
       const isActive = preset.id === state.profile?.active_preset_id;
-      const card = document.createElement("div");
+      const card = document.createElement("article");
       card.className = `preset-card${isActive ? " active" : ""}`;
+
+      const body = document.createElement("div");
+      body.className = "preset-card-body";
 
       const head = document.createElement("div");
       head.className = "preset-card-head";
@@ -544,29 +571,69 @@ export function renderRoutineView() {
         ? `Fixed: ${formattedAnchors.join(" · ")}`
         : "No fixed recurring blocks";
 
-      const actions = document.createElement("div");
-      actions.className = "preset-card-actions";
-      if (!isActive) {
-        const useBtn = document.createElement("button");
-        useBtn.type = "button";
-        useBtn.className = "btn btn-primary btn-sm";
-        useBtn.textContent = "Switch to this";
-        useBtn.addEventListener("click", async () => {
-          await apiFetch(`/api/presets/${encodeURIComponent(preset.id)}/activate`, { method: "POST" });
-          await loadBoard({ silent: true });
-          if (state.activeTab === "routine") loadRhythm({ silent: true });
-          showToast(`Switched routine to ${preset.name}.`, { tone: "ok" });
-        });
-        actions.append(useBtn);
-      }
-      const editBtn = document.createElement("button");
-      editBtn.type = "button";
-      editBtn.className = "btn btn-secondary btn-sm";
-      editBtn.textContent = "Edit";
-      editBtn.addEventListener("click", () => openPresetDialog(preset));
-      actions.append(editBtn);
+      body.append(head, weekStrip, groupsWrap, anc);
 
-      card.append(head, weekStrip, groupsWrap, anc, actions);
+      let activeMeta = null;
+      if (isActive) {
+        activeMeta = document.createElement("span");
+        activeMeta.className = "preset-active-meta";
+        const activeTxt = document.createElement("span");
+        activeTxt.textContent = "Current routine";
+        activeMeta.append(tbIcon("check", "sm"), activeTxt);
+      }
+
+      /** @type {import("toolbox-ui").ActionMenuItem[]} */
+      const presetOverflow = [
+        {
+          label: "Edit",
+          icon: "edit",
+          onSelect: () => openPresetDialog(preset),
+        },
+      ];
+      if (canDelete) {
+        presetOverflow.push(
+          { divider: true },
+          {
+            label: "Delete",
+            icon: "trash",
+            tone: "danger",
+            onSelect: () => {
+              void deletePresetWithConfirm(preset);
+            },
+          },
+        );
+      }
+
+      const actions = createCardActions({
+        ariaLabel: `Actions for ${preset.name}`,
+        moreLabel: `More actions for ${preset.name}`,
+        meta: activeMeta,
+        primary: isActive
+          ? []
+          : [
+              {
+                label: "Switch to this",
+                variant: "primary",
+                onClick: async (_ev, btn) => {
+                  btn.disabled = true;
+                  try {
+                    await apiFetch(`/api/presets/${encodeURIComponent(preset.id)}/activate`, {
+                      method: "POST",
+                    });
+                    await loadBoard({ silent: true });
+                    if (state.activeTab === "routine") loadRhythm({ silent: true });
+                    showToast(`Switched routine to ${preset.name}.`, { tone: "ok" });
+                  } catch (err) {
+                    btn.disabled = false;
+                    showToast(err.message || "Could not switch routine.", { tone: "danger" });
+                  }
+                },
+              },
+            ],
+        overflow: presetOverflow,
+      });
+
+      card.append(body, actions);
       grid.append(card);
     }
   }

@@ -464,10 +464,10 @@ export function wireEvents() {
     }
   });
 
-  // Light-dismiss open overflow/export <details> menus on outside click or Escape
+  // Light-dismiss open export <details> menu on outside click or Escape
   document.addEventListener("click", (e) => {
     const target = e.target instanceof Node ? e.target : null;
-    for (const menu of document.querySelectorAll("details.med-overflow-menu[open], details.doctor-export-menu[open]")) {
+    for (const menu of document.querySelectorAll("details.doctor-export-menu[open]")) {
       if (!target || !menu.contains(target)) {
         menu.removeAttribute("open");
       }
@@ -475,7 +475,7 @@ export function wireEvents() {
   });
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
-    for (const menu of document.querySelectorAll("details.med-overflow-menu[open], details.doctor-export-menu[open]")) {
+    for (const menu of document.querySelectorAll("details.doctor-export-menu[open]")) {
       menu.removeAttribute("open");
     }
   });

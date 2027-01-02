@@ -3,8 +3,51 @@
 import { flashAutofilled } from "./autofill.js";
 import { tbIcon } from "./icons.js";
 import { copyText, renderMarkdown } from "./markdown.js";
+import { fetchMemoryDecks, openRememberDialog } from "./memory.js";
 import { animateExit, focusIfFinePointer, rafThrottle } from "./motion.js";
 import { showToast } from "./toast.js";
+
+/** @type {{ fetchedAt: number, decks: string[] } | null} */
+let _memoryDeckCache = null;
+
+/**
+ * Fetch and briefly cache existing Memory deck names for inline proposal pickers.
+ * @returns {Promise<string[]>}
+ */
+async function getCachedMemoryDecks() {
+  if (_memoryDeckCache && Date.now() - _memoryDeckCache.fetchedAt < 30000) {
+    return _memoryDeckCache.decks;
+  }
+  const res = await fetchMemoryDecks();
+  const names = (res.decks || [])
+    .map((d) => String(d?.name || "").trim())
+    .filter(Boolean);
+  _memoryDeckCache = { fetchedAt: Date.now(), decks: names };
+  return names;
+}
+
+/**
+ * Normalize a `save_memory_card` proposal payload into displayable card entries.
+ * @param {Record<string, any>} payload
+ * @returns {{ deck: string, cards: Array<Record<string, any>> }}
+ */
+function normalizeMemoryProposalPreview(payload) {
+  const p = payload && typeof payload === "object" ? payload : {};
+  const deck = String(p.deck || "General").trim() || "General";
+  if (Array.isArray(p.cards) && p.cards.length) {
+    return {
+      deck,
+      cards: p.cards.filter((c) => c && typeof c === "object" && String(c.front || "").trim()),
+    };
+  }
+  if (String(p.front || "").trim()) {
+    return {
+      deck,
+      cards: [p],
+    };
+  }
+  return { deck, cards: [] };
+}
 
 /**
  * @typedef {object} PaneResizerOptions
@@ -75,6 +118,7 @@ import { showToast } from "./toast.js";
  * @property {string} [action_type]
  * @property {string} [proposal_type]
  * @property {string} [actionLabel]
+ * @property {string} [_selectedDeck]
  * @property {string} [title]
  * @property {string} [summary]
  * @property {string} [state]
@@ -1132,6 +1176,89 @@ export function renderProposalCard(
       if (previewNode) card.append(previewNode);
     }
 
+    const isMemoryCard =
+      String(proposal?.action || proposal?.action_type || proposal?.proposal_type || "")
+        .trim()
+        .toLowerCase() === "save_memory_card";
+    /** @type {Record<string, any> | null} */
+    let singleMemoryCard = null;
+    if (isMemoryCard) {
+      const memInfo = normalizeMemoryProposalPreview(proposal?.payload || {});
+      if (memInfo.cards.length === 1) singleMemoryCard = memInfo.cards[0];
+      if (memInfo.cards.length > 0) {
+        const preview = document.createElement("div");
+        preview.className = "tb-memory-proposal-preview";
+        for (const item of memInfo.cards.slice(0, 5)) {
+          const row = document.createElement("div");
+          row.className = "tb-memory-proposal-item";
+          const frontEl = document.createElement("div");
+          frontEl.className = "tb-memory-proposal-front";
+          frontEl.textContent = String(item.front || "");
+          row.append(frontEl);
+          if (item.back) {
+            const backEl = document.createElement("div");
+            backEl.className = "tb-memory-proposal-back";
+            backEl.textContent = String(item.back);
+            row.append(backEl);
+          }
+          if (item.hint) {
+            const hintEl = document.createElement("div");
+            hintEl.className = "tb-memory-proposal-hint";
+            hintEl.textContent = `Hint: ${String(item.hint)}`;
+            row.append(hintEl);
+          }
+          preview.append(row);
+        }
+        if (memInfo.cards.length > 5) {
+          const more = document.createElement("div");
+          more.className = "tb-memory-proposal-hint";
+          more.textContent = `+${memInfo.cards.length - 5} more card${memInfo.cards.length - 5 === 1 ? "" : "s"}`;
+          preview.append(more);
+        }
+        card.append(preview);
+      }
+
+      if (state === "ready" || state === "failed") {
+        const initialDeck = String(
+          /** @type {any} */ (proposal)._selectedDeck || memInfo.deck || "General",
+        ).trim() || "General";
+        /** @type {any} */ (proposal)._selectedDeck = initialDeck;
+
+        const deckRow = document.createElement("div");
+        deckRow.className = "tb-memory-deck-row";
+        const deckLbl = document.createElement("span");
+        deckLbl.className = "tb-memory-deck-label";
+        deckLbl.textContent = "Deck";
+        const deckSel = document.createElement("select");
+        deckSel.className = "tb-select tb-memory-deck-select";
+        deckSel.setAttribute("aria-label", "Target Memory deck");
+        const initOpt = document.createElement("option");
+        initOpt.value = initialDeck;
+        initOpt.textContent = initialDeck;
+        deckSel.append(initOpt);
+        deckSel.value = initialDeck;
+        deckSel.addEventListener("change", () => {
+          /** @type {any} */ (proposal)._selectedDeck = deckSel.value;
+        });
+        deckRow.append(deckLbl, deckSel);
+        card.append(deckRow);
+
+        void getCachedMemoryDecks().then((names) => {
+          if (!deckSel.isConnected) return;
+          const current = deckSel.value || initialDeck;
+          const merged = [current, ...names.filter((n) => n !== current)];
+          deckSel.replaceChildren();
+          for (const name of merged) {
+            const opt = document.createElement("option");
+            opt.value = name;
+            opt.textContent = name;
+            deckSel.append(opt);
+          }
+          deckSel.value = current;
+        });
+      }
+    }
+
     if (state === "ready" || state === "applying" || state === "failed") {
       const actions = document.createElement("div");
       actions.className = "tb-proposal-actions";
@@ -1147,8 +1274,8 @@ export function renderProposalCard(
       const applyContent = document.createElement("span");
       applyContent.className = "btn-content";
       const applyLabel = document.createElement("span");
-      applyLabel.textContent = state === "failed" ? "Retry Apply" : "Apply";
-      applyContent.append(tbIcon("check", "sm"), applyLabel);
+      applyLabel.textContent = state === "failed" ? "Retry Apply" : isMemoryCard ? "Save to Memory" : "Apply";
+      applyContent.append(tbIcon(isMemoryCard ? "memory" : "check", "sm"), applyLabel);
       const sp = document.createElement("progress");
       sp.className = "tb-spinner tb-spinner-sm";
       sp.setAttribute("aria-label", "Applying");
@@ -1181,7 +1308,49 @@ export function renderProposalCard(
         render();
       });
 
-      actions.append(applyBtn, dismissBtn);
+      actions.append(applyBtn);
+      if (isMemoryCard && singleMemoryCard && state !== "applying") {
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "btn btn-secondary btn-sm";
+        const eSpan = document.createElement("span");
+        eSpan.textContent = "Edit";
+        editBtn.append(tbIcon("edit", "sm"), eSpan);
+        editBtn.addEventListener("click", () => {
+          const item = singleMemoryCard || {};
+          const p = proposal?.payload || {};
+          const targetDeck = String(
+            /** @type {any} */ (proposal)._selectedDeck || item.deck || p.deck || "General",
+          );
+          void openRememberDialog({
+            defaultDeck: targetDeck,
+            cardType: item.card_type === "cloze" ? "cloze" : "basic",
+            front: String(item.front || ""),
+            back: String(item.back || ""),
+            hint: String(item.hint || ""),
+            notes: String(item.notes || ""),
+            tags: Array.isArray(item.tags) ? item.tags : Array.isArray(p.tags) ? p.tags : [],
+            ttsDialect: String(item.tts_dialect || p.tts_dialect || ""),
+            audioFirst: Boolean(item.audio_first || p.audio_first),
+            sourceLabel: String(p.source_label || ""),
+            sourceUrl: String(p.source_url || ""),
+            onSaved: async () => {
+              if (typeof onDismiss === "function") {
+                try {
+                  await onDismiss(proposal, card);
+                } catch {
+                  // Card is already saved in Memory; ignore proposal dismiss failure
+                }
+              }
+              undoRemaining = 0;
+              state = "applied";
+              render();
+            },
+          });
+        });
+        actions.append(editBtn);
+      }
+      actions.append(dismissBtn);
       card.append(actions);
       if (typeof decorateCard === "function") decorateCard(card, proposal, state);
       restoreCardFocus(applyBtn);
@@ -2406,12 +2575,22 @@ export function createAdvisorController({
         onApply: async (p) => {
           try {
             const url = typeof applyProposalUrl === "function" ? applyProposalUrl(p) : applyProposalUrl;
-            const body =
+            const baseBody =
               typeof getApplyBody === "function"
                 ? getApplyBody(p, messageId)
                 : p?.id
                   ? { proposal_id: p.id, proposal: p }
                   : { proposal: p };
+            const selectedDeck = String(/** @type {any} */ (p)?._selectedDeck || "").trim();
+            const body = selectedDeck
+              ? {
+                  ...baseBody,
+                  payload_overrides: {
+                    ...baseBody?.payload_overrides,
+                    deck: selectedDeck,
+                  },
+                }
+              : baseBody;
             const data = await postJson(url, body, "apply");
             if (data.proposal && typeof data.proposal === "object") {
               Object.assign(rawProp, data.proposal);
@@ -2646,7 +2825,21 @@ export function createAdvisorController({
 
   function renderStarterPrompts() {
     if (typeof onContextRefresh === "function") onContextRefresh();
+    if (!streaming && messages.length === 0) showEmptyStateIfNeeded();
     if (!starterPromptsEl) return;
+    if (starterPrompts == null && starterPromptsEl.childElementCount > 0) {
+      // Preserve static HTML prompt chips when starterPrompts option is omitted
+      for (const el of starterPromptsEl.querySelectorAll("[data-quick-prompt]")) {
+        if (/** @type {HTMLElement} */ (el).dataset.tbPromptWired === "1") continue;
+        /** @type {HTMLElement} */ (el).dataset.tbPromptWired = "1";
+        el.addEventListener("click", () => {
+          const text = String(el.getAttribute("data-quick-prompt") || "").trim();
+          if (text) void send(text);
+        });
+      }
+      syncStarterPromptsVisibility();
+      return;
+    }
     const prompts = typeof starterPrompts === "function" ? starterPrompts() : starterPrompts || [];
     starterPromptsEl.replaceChildren();
     for (const rawItem of prompts) {

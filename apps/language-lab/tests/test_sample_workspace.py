@@ -9,7 +9,14 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from app.main import create_language_app
-from tests.conftest import FakeAudioCoach, FakeRunner, FakeTTS, FakeYouTube, make_settings
+from tests.conftest import (
+    FakeAudioCoach,
+    FakeMemoryBridge,
+    FakeRunner,
+    FakeTTS,
+    FakeYouTube,
+    make_settings,
+)
 from toolbox_core.sample_workspace import (
     SAMPLE_LAUNCH_KEY_FILENAME,
     clear_sample_caches,
@@ -38,27 +45,30 @@ def test_language_sample_workspace_launch_scenarios_role_reset_and_isolation(tmp
     (al_dir / SAMPLE_LAUNCH_KEY_FILENAME).write_text(launch_key + "\n", encoding="utf-8")
 
     cfg = replace(make_settings(tmp_path), allowlist_file=al_file)
+    mem = FakeMemoryBridge()
     app = create_language_app(
         cfg,
         audio_coach=FakeAudioCoach(cfg),
         tts_client=FakeTTS(cfg),
         youtube_curator=FakeYouTube(cfg),
         runner=FakeRunner(),  # type: ignore[arg-type]
+        memory_client=mem,
     )
     client = TestClient(app, base_url="http://127.0.0.1:8140", follow_redirects=False)
 
-    # Create real personal card in admin's own workspace first
+    # Create real personal speaking drill in admin's own workspace first
     assert client.post("/api/auth/dev").status_code == 200
-    real_card = client.post(
-        "/api/cards",
+    real_drill = client.post(
+        "/api/speak/drills",
         json={
-            "deck": "Personal Deck",
-            "card_type": "recall",
-            "front": "Real personal card front",
-            "back": "Real personal card back",
+            "title": "Real personal drill title",
+            "category": "scenario",
+            "difficulty": "B1",
+            "prompt": "Personal scenario prompt",
+            "target_phrase": "Hola, buenas tardes.",
         },
-    ).json()["card"]
-    assert real_card["front"] == "Real personal card front"
+    ).json()["drill"]
+    assert real_drill["title"] == "Real personal drill title"
 
     # Launch sample workspace via signed Wake Hub ticket (1-click flow)
     ticket = sign_sample_launch_ticket(
@@ -91,36 +101,27 @@ def test_language_sample_workspace_launch_scenarios_role_reset_and_isolation(tmp
     assert boot["profile"]["cefr_level"] == "B1"
     assert any(p["target_lang"] == "ja" for p in profiles)
 
-    # Verify FSRS cards across states (due, new, mastered, leech) & review streak
-    cards = client.get("/api/cards").json()["cards"]
-    assert len(cards) == 10
-    assert all(c["front"] != "Real personal card front" for c in cards)
-    assert any(c["is_leech"] for c in cards)
-    assert any(c["state"] == "new" for c in cards)
-    assert any(float(c["interval_days"]) >= 21.0 for c in cards)
-
-    queue = client.get("/api/review/queue").json()
-    assert queue["due_review_count"] >= 3
-    assert queue["new_available_count"] >= 2
-    assert queue["streak_days"] >= 5
-
-    # Verify speaking drills, attempts, trouble spots & saved videos
+    # Verify speaking drills, attempts, trouble spots & saved videos (isolated from real personal drill)
     from app.audio_coach import VALID_INTELLIGIBILITY
 
     speak_payload = client.get("/api/speak/drills").json()
     assert len(speak_payload["drills"]) >= 3
+    assert all(d["title"] != "Real personal drill title" for d in speak_payload["drills"])
     assert len(speak_payload["attempts"]) >= 2
     assert len(speak_payload["trouble_spots"]) >= 1
     valid_clarity = {"immediate", "minor_effort", "hard", "unintelligible", ""}
     for att in speak_payload["attempts"]:
         assert att["intelligibility"] in VALID_INTELLIGIBILITY
         assert att["first_listen_clarity"] in valid_clarity
-    assert any(a["intelligibility"] == "clear_natural" and a["first_listen_clarity"] == "immediate" for a in speak_payload["attempts"])
+    assert any(
+        a["intelligibility"] == "clear_natural" and a["first_listen_clarity"] == "immediate"
+        for a in speak_payload["attempts"]
+    )
     videos = client.get("/api/videos").json()["videos"]
     assert len(videos) == 2
     assert any(v["status"] == "watched" and v["breakdown"] for v in videos)
 
-    # Verify pre-seeded AI Tutor thread with live pending proposal -> Apply works!
+    # Verify pre-seeded AI Tutor thread with live pending proposal -> Apply writes to sample Memory namespace!
     threads = client.get("/api/tutor/threads").json()["threads"]
     assert len(threads) == 1
     msgs = client.get(f"/api/tutor/threads/{threads[0]['id']}/messages").json()["messages"]
@@ -134,7 +135,8 @@ def test_language_sample_workspace_launch_scenarios_role_reset_and_isolation(tmp
         json={"message_id": asst["id"], "proposal_id": prop["id"]},
     )
     assert applied.status_code == 200
-    assert len(client.get("/api/cards").json()["cards"]) == 12
+    assert len(client.get("/api/memory/refs").json()["cards"]) == 2
+    assert len(mem.list_source_cards("learner+sample@example.com", source_app="language")) == 2
 
     # Role toggle (member -> admin -> member) works without allowlist rejection
     sw_admin = client.post("/api/sample-workspace/switch", json={"role": "admin"})
@@ -152,7 +154,7 @@ def test_language_sample_workspace_launch_scenarios_role_reset_and_isolation(tmp
     rst = client.post("/api/sample-workspace/reset", json={"scenario": "rich"})
     assert rst.status_code == 200
     assert not sample_file.exists()
-    assert len(client.get("/api/cards").json()["cards"]) == 10
+    assert len(client.get("/api/speak/drills").json()["drills"]) >= 3
 
     # Switch to near_cap -> sample user gets synthetic usage near member cap
     sw_cap = client.post("/api/sample-workspace/switch", json={"scenario": "near_cap"})
@@ -161,10 +163,9 @@ def test_language_sample_workspace_launch_scenarios_role_reset_and_isolation(tmp
     assert sample_usage["me"]["cost_usd"] > 0
     assert sample_usage["me"]["total_tokens"] > 0
 
-    # Switch to empty -> clean blank workspace (0 cards, 0 drills, 0 videos)
+    # Switch to empty -> clean blank workspace (0 drills, 0 videos)
     sw_empty = client.post("/api/sample-workspace/switch", json={"scenario": "empty"})
     assert sw_empty.status_code == 200
-    assert client.get("/api/cards").json()["cards"] == []
     assert client.get("/api/speak/drills").json()["drills"] == []
     assert client.get("/api/videos").json()["videos"] == []
 
@@ -175,8 +176,8 @@ def test_language_sample_workspace_launch_scenarios_role_reset_and_isolation(tmp
     real_boot = client.get("/api/bootstrap").json()
     assert real_boot["user"]["email"] == "learner@example.com"
     assert real_boot["user"]["role"] == "admin"
-    real_cards = client.get("/api/cards").json()["cards"]
-    assert any(c["front"] == "Real personal card front" for c in real_cards)
+    real_drills = client.get("/api/speak/drills").json()["drills"]
+    assert any(d["title"] == "Real personal drill title" for d in real_drills)
     real_usage = client.get("/api/usage").json()
     assert real_usage["app"]["cost_usd"] == 0.0
     assert real_usage["app"]["by_user"] == []

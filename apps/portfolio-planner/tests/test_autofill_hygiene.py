@@ -882,3 +882,21 @@ def test_wave1_consolidation_ui_contracts() -> None:
     assert "reset-all-data-btn" not in html and "reset-all-data-btn" not in auth_js and "reset-all-data-btn" not in app_js
     assert "mark-reviewed-btn" not in html and "mark-reviewed-btn" not in targets_js
     assert 'id="open-checkup-from-targets-btn"' in html
+
+
+def test_wave5_card_actions_and_overflow_menu_contracts() -> None:
+    """Wave 5: Verify shared .tb-card-actions & overflow menu adoption and visual hygiene."""
+    holdings_js = (APP_DIR / "app" / "static" / "js" / "views" / "holdings.js").read_text(encoding="utf-8")
+    rebalance_js = (APP_DIR / "app" / "static" / "js" / "views" / "rebalance.js").read_text(encoding="utf-8")
+    whatif_js = (APP_DIR / "app" / "static" / "js" / "views" / "whatif.js").read_text(encoding="utf-8")
+    css = (APP_DIR / "app" / "static" / "styles.css").read_text(encoding="utf-8")
+
+    # Shared action_menu primitives wired across holdings, rebalance checklist, and saved what-if rows
+    assert "createOverflowButton" in holdings_js and "createCardActions" in holdings_js
+    assert "createCardActions" in rebalance_js and "tb-copy-chip" in rebalance_js
+    assert "createCardActions" in whatif_js
+
+    # Zero 3px/4px screen card/callout accent border stripes
+    assert "border-left: 4px solid" not in css
+    assert "border-inline-start: 3px solid var(--accent)" not in css
+

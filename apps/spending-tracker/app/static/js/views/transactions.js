@@ -1,4 +1,13 @@
-import { closeDialog, disableAutofill, openDialog, rafThrottle, tbIcon } from "toolbox-ui";
+import {
+  closeActionMenu,
+  closeDialog,
+  createOverflowButton,
+  disableAutofill,
+  openActionMenu,
+  openDialog,
+  rafThrottle,
+  tbIcon,
+} from "toolbox-ui";
 import { fmtExactUsd, fmtUsd } from "../../charts.js";
 import { api, downloadExport } from "../api.js";
 import { $, confirmAction, formatBadgeLabel, formatMonthLabel, llcLabel, scopeLabel, showToast } from "../dom.js";
@@ -6,9 +15,6 @@ import { parseSmartTxSearch } from "../nl_parser.js";
 import { refreshPendingOfflineActions, removeOfflineActions } from "../offline.js";
 import { buildCategoryPickerOptions, closeActivePicker, createCategoryPicker } from "../picker.js";
 import { actions, controllers, state } from "../state.js";
-
-const SUPPORTS_POPOVER =
-  typeof HTMLElement !== "undefined" && Object.hasOwn(HTMLElement.prototype, "popover");
 
 const SHORT_MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -33,50 +39,6 @@ function fmtCompactStripUsd(value, signed = false) {
     return `${prefix}$${k}k`;
   }
   return fmtUsd(num, signed);
-}
-
-function hideActionPopover(pop) {
-  if (!pop) return;
-  if (SUPPORTS_POPOVER) {
-    try {
-      if (pop.matches(":popover-open")) pop.hidePopover();
-    } catch {
-      // ignore if disconnected
-    }
-  }
-  pop.classList.remove(":popover-open");
-}
-
-function showActionPopover(pop, anchorEl) {
-  if (!pop || !anchorEl) return;
-  if (SUPPORTS_POPOVER) {
-    try {
-      if (!pop.matches(":popover-open")) pop.showPopover();
-    } catch {
-      pop.classList.add(":popover-open");
-    }
-  } else {
-    pop.classList.add(":popover-open");
-  }
-  const pad = 8;
-  const vv = window.visualViewport;
-  const vvLeft = vv ? vv.offsetLeft : 0;
-  const vvTop = vv ? vv.offsetTop : 0;
-  const vvW = vv ? vv.width : window.innerWidth;
-  const vvH = vv ? vv.height : window.innerHeight;
-  const aRect = anchorEl.getBoundingClientRect();
-  const pRect = pop.getBoundingClientRect();
-  const pW = pRect.width || 200;
-  const pH = pRect.height || 180;
-  let x = aRect.right - pW;
-  let y = aRect.bottom + 6;
-  if (y + pH > vvTop + vvH - pad) {
-    y = aRect.top - pH - 6;
-  }
-  x = Math.max(vvLeft + pad, Math.min(x, vvLeft + vvW - pW - pad));
-  y = Math.max(vvTop + pad, Math.min(y, vvTop + vvH - pH - pad));
-  pop.style.left = `${Math.round(x)}px`;
-  pop.style.top = `${Math.round(y)}px`;
 }
 
 function countActiveTxFilters() {
@@ -242,101 +204,147 @@ export function openTxEditDialog(tx) {
   openDialog(dlg);
 }
 
-function openRowActionsPopover(tx, anchorEl) {
-  const pop = $("tx-row-actions-popover");
-  if (!pop || !tx) return;
+/**
+ * Build shared overflow action menu items for a desktop ledger transaction row.
+ * @param {any} tx
+ * @returns {import("toolbox-ui").ActionMenuItem[]}
+ */
+function buildTxRowMenuItems(tx) {
+  if (!tx) return [];
   const txSplits = Array.isArray(tx.splits) ? tx.splits : [];
   const isSplit = Boolean(tx.is_split && txSplits.length >= 2);
-  pop.replaceChildren();
-
-  const addItem = (label, iconName, onClick, { danger = false } = {}) => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = `tx-action-pop-item${danger ? " is-danger" : ""}`;
-    if (iconName) btn.append(tbIcon(iconName, "sm"));
-    const sp = document.createElement("span");
-    sp.textContent = label;
-    btn.append(sp);
-    btn.addEventListener("click", () => {
-      hideActionPopover(pop);
-      onClick();
-    });
-    pop.append(btn);
-  };
-
-  addItem("Edit Details", "edit", () => openTxEditDialog(tx));
+  /** @type {import("toolbox-ui").ActionMenuItem[]} */
+  const items = [
+    {
+      label: "Edit Details",
+      icon: "edit",
+      onSelect: () => openTxEditDialog(tx),
+    },
+  ];
   if (Math.abs(Number(tx.amount_usd || 0)) >= 0.01) {
-    addItem(isSplit ? "Edit Split" : "Split Transaction", "plus", () => actions.openSplitDialog(tx));
-  }
-  addItem("Create Rule", "filter", () => actions.openRuleDialogFromTx(tx));
-  addItem("Merchant History", "search", () => actions.openMerchantDrilldown(tx));
-  if (!isSplit) {
-    addItem(tx.is_one_off ? "Clear One-off Flag" : "Flag as One-off", "bookmark", async () => {
-      const prevOneOff = Boolean(tx.is_one_off);
-      try {
-        await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { is_one_off: !prevOneOff } });
-        await actions.refreshAll({ preserveTxScroll: true });
-        showToast(!prevOneOff ? "Flagged as one-off." : "Cleared one-off flag.", {
-          onUndo: async () => {
-            await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { is_one_off: prevOneOff } });
-            await actions.refreshAll({ preserveTxScroll: true });
-          },
-        });
-      } catch (err) {
-        showToast(err.message, { tone: "danger" });
-      }
+    items.push({
+      label: isSplit ? "Edit Split" : "Split Transaction",
+      icon: "plus",
+      onSelect: () => actions.openSplitDialog(tx),
     });
   }
-  const sep = document.createElement("div");
-  sep.className = "tx-action-pop-sep";
-  pop.append(sep);
-  addItem("Delete", "trash", () => deleteTransactionWithConfirm(tx), { danger: true });
-
-  showActionPopover(pop, anchorEl);
-}
-
-function openMobileActionsPopover(anchorEl) {
-  const pop = $("tx-mobile-actions-popover");
-  if (!pop) return;
-  pop.replaceChildren();
-
-  const addItem = (label, iconName, onClick, { accent = false } = {}) => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = `tx-action-pop-item${accent ? " is-accent" : ""}`;
-    if (iconName) btn.append(tbIcon(iconName, "sm"));
-    const sp = document.createElement("span");
-    sp.textContent = label;
-    btn.append(sp);
-    btn.addEventListener("click", () => {
-      hideActionPopover(pop);
-      onClick();
-    });
-    pop.append(btn);
-  };
-
-  addItem(
-    state.txMobileSelectMode ? "Done Selecting" : "Select Multiple",
-    "check",
-    () => {
-      state.txMobileSelectMode = !state.txMobileSelectMode;
-      if (!state.txMobileSelectMode) state.selectedTxIds.clear();
-      renderTransactionsTable();
+  items.push(
+    {
+      label: "Create Rule",
+      icon: "filter",
+      onSelect: () => actions.openRuleDialogFromTx(tx),
+    },
+    {
+      label: "Merchant History",
+      icon: "search",
+      onSelect: () => actions.openMerchantDrilldown(tx),
     },
   );
+  if (!isSplit) {
+    items.push({
+      label: tx.is_one_off ? "Clear One-Off" : "Mark One-Off",
+      icon: "check",
+      onSelect: async () => {
+        const prevOneOff = Boolean(tx.is_one_off);
+        try {
+          await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { is_one_off: !prevOneOff } });
+          await actions.refreshAll({ preserveTxScroll: true });
+          showToast(!prevOneOff ? "Flagged as one-off." : "Cleared one-off flag.", {
+            onUndo: async () => {
+              await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { is_one_off: prevOneOff } });
+              await actions.refreshAll({ preserveTxScroll: true });
+            },
+          });
+        } catch (err) {
+          showToast(err.message, { tone: "danger" });
+        }
+      },
+    });
+  }
+  items.push(
+    { divider: true },
+    {
+      label: "Delete",
+      icon: "trash",
+      tone: "danger",
+      onSelect: () => deleteTransactionWithConfirm(tx),
+    },
+  );
+  return items;
+}
+
+/**
+ * Build shared overflow action menu items for the Transactions mobile toolbar.
+ * @returns {import("toolbox-ui").ActionMenuItem[]}
+ */
+function buildMobileLedgerMenuItems() {
+  /** @type {import("toolbox-ui").ActionMenuItem[]} */
+  const items = [
+    {
+      label: state.txMobileSelectMode ? "Done Selecting" : "Select Multiple",
+      icon: "check",
+      onSelect: () => {
+        state.txMobileSelectMode = !state.txMobileSelectMode;
+        if (!state.txMobileSelectMode) state.selectedTxIds.clear();
+        renderTransactionsTable();
+      },
+    },
+  ];
   const aiBtn = $("tx-ai-categorize-btn");
   if (aiBtn && !aiBtn.hidden) {
-    addItem("Categorize Unknowns", "robot", () => actions.launchInlineCategorizer({ autoStart: false }), { accent: true });
+    items.push({
+      label: "Categorize Unknowns",
+      icon: "robot",
+      tone: "accent",
+      onSelect: () => actions.launchInlineCategorizer({ autoStart: false }),
+    });
   }
-  addItem("Export CSV", "download", () => downloadExport("csv"));
+  items.push({
+    label: "Export CSV",
+    icon: "download",
+    onSelect: () => downloadExport("csv"),
+  });
   if (countActiveTxFilters() > 0 || state.txFilters.search) {
-    const sep = document.createElement("div");
-    sep.className = "tx-action-pop-sep";
-    pop.append(sep);
-    addItem("Reset Filters", "close", () => $("tx-reset-filters-btn")?.click());
+    items.push(
+      { divider: true },
+      {
+        label: "Reset Filters",
+        icon: "close",
+        onSelect: () => $("tx-reset-filters-btn")?.click(),
+      },
+    );
   }
+  return items;
+}
 
-  showActionPopover(pop, anchorEl);
+/**
+ * Attach click + ArrowDown keyboard trigger behavior to a static overflow button.
+ * @param {HTMLButtonElement | null} btn
+ * @param {() => import("toolbox-ui").ActionMenuItem[]} getItems
+ * @param {{ ariaLabel?: string, align?: "start" | "end" }} [opts]
+ */
+function wireStaticOverflowTrigger(btn, getItems, { ariaLabel = "More actions", align = "end" } = {}) {
+  if (!btn) return;
+  btn.setAttribute("aria-haspopup", "menu");
+  btn.setAttribute("aria-expanded", "false");
+  btn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    openActionMenu(btn, getItems(), {
+      ariaLabel,
+      align,
+      keyboard: ev.detail === 0,
+    });
+  });
+  btn.addEventListener("keydown", (ev) => {
+    if (ev.key !== "ArrowDown") return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    openActionMenu(btn, getItems(), {
+      ariaLabel,
+      align,
+      keyboard: true,
+    });
+  });
 }
 
 function renderMobileTransactionsList(rows, queuedTxs) {
@@ -432,18 +440,21 @@ function renderMobileTransactionsList(rows, queuedTxs) {
     const isSplit = Boolean(tx.is_split && txSplits.length >= 2);
     const isSelected = state.selectedTxIds.has(tx.id);
 
-    const card = document.createElement("button");
-    card.type = "button";
+    const card = document.createElement("div");
     card.className = `tx-mob-card${isSelected ? " is-selected" : ""}`;
+
+    const mainBtn = document.createElement("button");
+    mainBtn.type = "button";
+    mainBtn.className = "tx-mob-card-main";
     if (state.txMobileSelectMode) {
-      card.setAttribute("aria-pressed", String(isSelected));
+      mainBtn.setAttribute("aria-pressed", String(isSelected));
     }
-    card.addEventListener("click", () => {
+    mainBtn.addEventListener("click", () => {
       if (state.txMobileSelectMode) {
         if (state.selectedTxIds.has(tx.id)) state.selectedTxIds.delete(tx.id);
         else state.selectedTxIds.add(tx.id);
         card.classList.toggle("is-selected", state.selectedTxIds.has(tx.id));
-        card.setAttribute("aria-pressed", String(state.selectedTxIds.has(tx.id)));
+        mainBtn.setAttribute("aria-pressed", String(state.selectedTxIds.has(tx.id)));
         syncTxBulkBar();
         return;
       }
@@ -525,7 +536,8 @@ function renderMobileTransactionsList(rows, queuedTxs) {
     }
 
     bot.append(meta, badges);
-    card.append(top, bot);
+    mainBtn.append(top, bot);
+    card.append(mainBtn);
     list.append(card);
   }
 }
@@ -676,6 +688,7 @@ export async function runBulkTxUpdate(patch, label) {
 }
 
 export function renderTransactionsTable() {
+  closeActionMenu();
   syncTxSortHeaders();
 
   // Sync filter dropdowns & searchable category pickers (scoped to active entity scope, incl. archived)
@@ -1213,58 +1226,18 @@ export function renderTransactionsTable() {
     tdAmt.className = `num strong tx-amt-td ${tx.amount_usd > 0 ? "text-ok" : ""}`;
     tdAmt.textContent = fmtExactUsd(tx.amount_usd, tx.amount_usd > 0);
 
-    // Actions (single compact row; condenses to overflow trigger under @container <= 1100px)
+    // Actions (shared anchored overflow menu across desktop widths)
     const tdAct = document.createElement("td");
     tdAct.dataset.label = "Actions";
     tdAct.className = "col-act";
-    const actWrap = document.createElement("div");
-    actWrap.className = "tx-act-row";
-
-    const inlineActs = document.createElement("span");
-    inlineActs.className = "tx-act-inline";
-
-    if (Math.abs(Number(tx.amount_usd || 0)) >= 0.01) {
-      const splitBtn = document.createElement("button");
-      splitBtn.type = "button";
-      splitBtn.className = "btn btn-sm";
-      splitBtn.title = isSplit ? "Edit split lines for this transaction" : "Split this transaction across categories or scopes";
-      splitBtn.textContent = isSplit ? "Edit Split" : "Split";
-      splitBtn.addEventListener("click", () => actions.openSplitDialog(tx));
-      inlineActs.append(splitBtn);
-    }
-
-    const ruleBtn = document.createElement("button");
-    ruleBtn.type = "button";
-    ruleBtn.className = "btn btn-sm";
-    ruleBtn.title = "Save merchant rule from this row";
-    ruleBtn.textContent = "Rule";
-    ruleBtn.addEventListener("click", () => actions.openRuleDialogFromTx(tx));
-
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger tx-del-btn";
-    delBtn.title = "Delete transaction";
-    delBtn.setAttribute("aria-label", `Delete ${tx.merchant_name}`);
-    delBtn.append(tbIcon("close"));
-    delBtn.addEventListener("click", () => deleteTransactionWithConfirm(tx));
-
-    inlineActs.append(ruleBtn, delBtn);
-
-    const moreBtn = document.createElement("button");
-    moreBtn.type = "button";
-    moreBtn.className = "btn-icon tx-row-more-btn";
-    moreBtn.title = "Transaction actions";
-    moreBtn.setAttribute("aria-label", `Actions for ${tx.merchant_name || tx.raw_description}`);
-    moreBtn.setAttribute("aria-haspopup", "menu");
-    moreBtn.setAttribute("aria-controls", "tx-row-actions-popover");
-    moreBtn.append(tbIcon("more", "sm"));
-    moreBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      openRowActionsPopover(tx, moreBtn);
-    });
-
-    actWrap.append(inlineActs, moreBtn);
-    tdAct.append(actWrap);
+    tdAct.append(
+      createOverflowButton({
+        items: () => buildTxRowMenuItems(tx),
+        ariaLabel: `Actions for ${tx.merchant_name || tx.raw_description}`,
+        title: "Transaction actions",
+        align: "end",
+      }),
+    );
 
     tr.append(tdSel, tdDate, tdMerch, tdAcct, tdCat, tdFlow, tdAmt, tdAct);
     tbody.append(tr);
@@ -1443,9 +1416,9 @@ export function wireTransactionsEvents() {
   });
 
   // Mobile overflow menu & Filter Bottom Sheet
-  $("tx-mobile-more-btn")?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    openMobileActionsPopover($("tx-mobile-more-btn"));
+  wireStaticOverflowTrigger($("tx-mobile-more-btn"), buildMobileLedgerMenuItems, {
+    ariaLabel: "More ledger actions",
+    align: "end",
   });
 
   const filtersDlg = $("tx-filters-dialog");
@@ -1616,24 +1589,6 @@ export function wireTransactionsEvents() {
     }
   });
   window.addEventListener("resize", onTxResize, { passive: true });
-
-  if (!SUPPORTS_POPOVER) {
-    document.addEventListener("click", (e) => {
-      const target = /** @type {HTMLElement | null} */ (e.target);
-      for (const popId of ["tx-row-actions-popover", "tx-mobile-actions-popover"]) {
-        const pop = $(popId);
-        if (!pop || !pop.classList.contains(":popover-open")) continue;
-        if (target && (pop.contains(target) || target.closest?.(".tx-row-more-btn, #tx-mobile-more-btn"))) continue;
-        hideActionPopover(pop);
-      }
-    });
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
-        hideActionPopover($("tx-row-actions-popover"));
-        hideActionPopover($("tx-mobile-actions-popover"));
-      }
-    });
-  }
 
   $("tx-month-chip").addEventListener("click", () => {
     state.txFilters.month = "";

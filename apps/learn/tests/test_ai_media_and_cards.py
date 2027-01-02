@@ -208,19 +208,18 @@ def test_illustration_nano_banana_3_replace_delete_and_guide_proposals(
     assert prop_rem.json()["all_media"] == []
     assert client.get(m3["url"]).status_code == 404
 
-    # 5. Direct Lightbox DELETE removes media & detaches flashcards referencing it
+    # 5. Direct Lightbox DELETE removes media cleanly, and Memory cards copy media bytes independently
     m4 = client.post(f"/api/lessons/{lsn['id']}/media/generate", json={"style": "diagram"}).json()["media"]
-    card = client.post(
-        "/api/cards",
-        json={"front": "Q", "back": "A", "lesson_id": lsn["id"], "media_id": m4["id"]},
+    mem_card = client.post(
+        "/api/memory/cards",
+        json={"front": "Q", "back": "A", "deck": "Science", "source_id": lsn["id"], "source_media_id": m4["id"]},
     ).json()["card"]
-    assert card["media_id"] == m4["id"]
+    assert mem_card["front_media_url"]
+    assert len(client.app.state.fake_memory.uploaded_media) == 1
     del_resp = client.delete(f"/api/lessons/{lsn['id']}/media/{m4['id']}")
     assert del_resp.status_code == 200
     assert del_resp.json()["all_media"] == []
     assert client.get(m4["url"]).status_code == 404
-    cards = client.get("/api/cards").json()["cards"]
-    assert next(c for c in cards if c["id"] == card["id"])["media_id"] == ""
 
 
 def test_admin_subscription_routing_for_lessons_and_deepen_with_member_api_split(

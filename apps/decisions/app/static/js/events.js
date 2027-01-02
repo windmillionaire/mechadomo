@@ -6,6 +6,7 @@ import { api, refreshDecisions, setCurrentBundle } from "./api.js";
 import { onAuthenticated, signOut } from "./auth.js";
 import { $ } from "./dom.js";
 import {
+  initItemEditDialog,
   initNewDecisionDialog,
   invalidateOutcomeCapsule,
   openNewDecisionDialog,
@@ -35,6 +36,7 @@ function handlePrimaryNav(tab) {
 
 export function bindEvents() {
   initNewDecisionDialog();
+  initItemEditDialog();
   initWorriesJarDialog();
 
   _shortcutsCtrl = initShortcutsDialog({

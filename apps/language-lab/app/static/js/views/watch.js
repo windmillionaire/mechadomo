@@ -1,5 +1,14 @@
-import { createQueryEpoch, scrollIntoViewSafe, showToast, showUndoToast, swapPanel, tbIcon } from "toolbox-ui";
-import { apiJson } from "../api.js";
+import {
+  createCardActions,
+  createQueryEpoch,
+  openRememberDialog,
+  scrollIntoViewSafe,
+  showToast,
+  showUndoToast,
+  swapPanel,
+  tbIcon,
+} from "toolbox-ui";
+import { apiJson, memoryApiFetch } from "../api.js";
 import { cancelRecording, evaluateAudioBlob, renderFeedbackCard, toggleRecording } from "../audio.js";
 import { $, formatDuration, setBtnLoading } from "../dom.js";
 import { actions, getActiveProfile, state } from "../state.js";
@@ -210,6 +219,7 @@ export function stopVideoLoop() {
   const bar = $("loop-status-bar");
   if (bar) bar.hidden = true;
   document.querySelectorAll(".phrase-item.looping").forEach((el) => el.classList.remove("looping"));
+  document.querySelectorAll(".phrase-loop-btn.is-active").forEach((el) => el.classList.remove("is-active"));
 }
 
 export function startVideoLoop(phrase) {
@@ -245,7 +255,9 @@ export function startVideoLoop(phrase) {
   updateLoopReadouts();
   $("loop-status-bar").hidden = false;
   for (const el of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".phrase-item"))) {
-    el.classList.toggle("looping", el.dataset.phraseId === state.activeLoopPhraseId);
+    const isLooping = el.dataset.phraseId === state.activeLoopPhraseId;
+    el.classList.toggle("looping", isLooping);
+    el.querySelector?.(".phrase-loop-btn")?.classList.toggle("is-active", isLooping);
   }
   state.loopTimer = window.setInterval(() => {
     if (sessionId !== state.loopSessionId || !state.loopPhrase) {
@@ -309,14 +321,29 @@ export async function mountVideoPlayer(youtubeId, { onReady = null } = {}) {
   const inner = document.createElement("div");
   inner.id = "yt-player-inner";
   mount.append(inner);
+
+  const applyIframeReferrerPolicy = (iframe) => {
+    if (!iframe) return;
+    iframe.referrerPolicy = "strict-origin-when-cross-origin";
+    iframe.setAttribute?.("referrerpolicy", "strict-origin-when-cross-origin");
+  };
+
   try {
     const YT = await loadYouTubeIframeApi();
+    const origin =
+      window.location?.origin && window.location.origin !== "null" ? window.location.origin : "";
+    const playerVars = origin
+      ? { rel: 0, modestbranding: 1, playsinline: 1, origin }
+      : { rel: 0, modestbranding: 1, playsinline: 1 };
     state.ytPlayer = new YT.Player("yt-player-inner", {
       host: "https://www.youtube-nocookie.com",
+      width: "100%",
+      height: "100%",
       videoId: youtubeId,
-      playerVars: { rel: 0, modestbranding: 1, playsinline: 1 },
+      playerVars,
       events: {
-        onReady: () => {
+        onReady: (ev) => {
+          applyIframeReferrerPolicy(ev?.target?.getIframe?.() || state.ytPlayer?.getIframe?.());
           applyWatchPlaybackRate(state.loopPlaybackRate);
           onReady?.();
         },
@@ -327,10 +354,13 @@ export async function mountVideoPlayer(youtubeId, { onReady = null } = {}) {
         },
       },
     });
+    applyIframeReferrerPolicy(state.ytPlayer?.getIframe?.());
   } catch {
     const iframe = document.createElement("iframe");
     const startSec = Number(state.pendingAutoLoop?.start_sec || 0);
     const startParam = startSec > 0 ? `&start=${Math.floor(startSec)}` : "";
+    iframe.referrerPolicy = "strict-origin-when-cross-origin";
+    iframe.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
     iframe.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(youtubeId)}?rel=0&playsinline=1${startParam}`;
     iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture";
     iframe.allowFullscreen = true;
@@ -535,29 +565,33 @@ export function renderWatchTab() {
       badges.append(b);
     }
 
-    const actionsRow = document.createElement("div");
-    actionsRow.className = "video-card-actions";
-    const openBtn = document.createElement("button");
-    openBtn.type = "button";
-    openBtn.className = v.breakdown?.key_phrases?.length
-      ? "btn btn-sm btn-primary video-open-btn"
-      : "btn btn-sm btn-secondary video-open-btn";
-    const oSpan = document.createElement("span");
-    oSpan.textContent = v.breakdown?.key_phrases?.length ? "Study & Shadow" : "Open Video";
-    openBtn.append(oSpan);
-    openBtn.addEventListener("click", () => openVideoTheater(v));
+    const hasPhrases = Boolean(v.breakdown?.key_phrases?.length);
+    /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+    const videoPrimary = [
+      {
+        label: hasPhrases ? "Study & Shadow" : "Open Video",
+        icon: "play",
+        variant: "primary",
+        onClick: () => openVideoTheater(v),
+      },
+      {
+        label: "Remove",
+        icon: "trash",
+        variant: "danger",
+        ariaLabel: `Remove ${v.title}`,
+        title: "Remove video",
+        onClick: () => scheduleDeleteVideo(v),
+      },
+    ];
+    const actionsBar = createCardActions({
+      ariaLabel: `Actions for ${v.title}`,
+      primary: videoPrimary,
+    });
 
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    delBtn.className = "btn-icon btn-icon-danger";
-    delBtn.setAttribute("aria-label", `Remove ${v.title}`);
-    delBtn.title = "Remove video";
-    delBtn.append(tbIcon("trash", "sm"));
-    delBtn.addEventListener("click", () => scheduleDeleteVideo(v));
-    actionsRow.append(openBtn, delBtn);
-
-    body.append(title, meta, badges, actionsRow);
-    card.append(thumbBtn, body);
+    body.append(title);
+    if (meta.textContent) body.append(meta);
+    if (badges.childElementCount) body.append(badges);
+    card.append(thumbBtn, body, actionsBar);
     grid.append(card);
   }
 }
@@ -717,9 +751,14 @@ export function renderTheaterHeaderAndSheet() {
   const list = document.createElement("div");
   list.className = "phrase-list";
   for (const kp of bd.key_phrases) {
-    const row = document.createElement("div");
-    row.className = "phrase-item";
-    row.dataset.phraseId = kp.id || kp.phrase;
+    const phraseId = kp.id || kp.phrase;
+    const isLooping = Boolean(state.activeLoopPhraseId && state.activeLoopPhraseId === phraseId);
+    const row = document.createElement("article");
+    row.className = `phrase-item${isLooping ? " looping" : ""}`;
+    row.dataset.phraseId = phraseId;
+
+    const itemBody = document.createElement("div");
+    itemBody.className = "phrase-item-body";
 
     const top = document.createElement("div");
     top.className = "row-between";
@@ -734,122 +773,149 @@ export function renderTheaterHeaderAndSheet() {
     mean.className = "small-copy";
     mean.textContent = kp.meaning;
 
-    row.append(top, mean);
+    itemBody.append(top, mean);
     if (kp.note) {
       const nt = document.createElement("div");
       nt.className = "muted tiny";
       nt.textContent = kp.note;
-      row.append(nt);
+      itemBody.append(nt);
     }
 
-    const btns = document.createElement("div");
-    btns.className = "row-inline wrap phrase-actions";
+    /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+    const phrasePrimary = [
+      {
+        label: "Loop Clip",
+        icon: "retry",
+        active: isLooping,
+        className: "phrase-loop-btn",
+        onClick: () => startVideoLoop(kp),
+      },
+      {
+        label: "Shadow",
+        icon: "play",
+        className: "record-btn phrase-shadow-btn",
+        onClick: (_ev, shadowBtn) => {
+          const targetVideoId = v.id;
+          const phraseKey = `shadow:${targetVideoId}:${phraseId}`;
+          /** @type {HTMLSpanElement | null} */
+          let liveLbl = null;
+          const resetShadowBtn = (labelText = "Shadow") => {
+            shadowBtn.classList.remove("recording");
+            const span = document.createElement("span");
+            span.textContent = labelText;
+            shadowBtn.replaceChildren(tbIcon("play", "md"), span);
+            liveLbl = span;
+          };
+          toggleRecording({
+            key: phraseKey,
+            onStart: () => {
+              state.shadowEvalSeq += 1;
+              $("shadow-feedback-host").hidden = true;
+              $("shadow-feedback-host").replaceChildren();
+              shadowBtn.classList.add("recording");
+              const dot = document.createElement("span");
+              dot.className = "rec-dot";
+              dot.setAttribute("aria-hidden", "true");
+              const span = document.createElement("span");
+              span.textContent = "Stop (0s)";
+              liveLbl = span;
+              shadowBtn.replaceChildren(dot, span);
+            },
+            onTick: (sec) => {
+              if (liveLbl) liveLbl.textContent = `Stop (${sec}s)`;
+            },
+            onCancel: () => {
+              shadowBtn.disabled = false;
+              resetShadowBtn("Shadow");
+            },
+            onError: (msg) => {
+              shadowBtn.disabled = false;
+              resetShadowBtn("Shadow");
+              showToast(msg, { tone: "danger" });
+            },
+            onStop: async ({ blob, mimeType, durationSec }) => {
+              const mySeq = ++state.shadowEvalSeq;
+              shadowBtn.disabled = true;
+              resetShadowBtn("Grading...");
+              try {
+                const res = await evaluateAudioBlob({
+                  blob,
+                  mimeType,
+                  durationSec,
+                  promptText: `Shadow phrase from YouTube video (${v.title}): ${kp.meaning}`,
+                  targetText: kp.phrase,
+                  videoId: targetVideoId,
+                  profileId: v.profile_id || state.profile?.id || "",
+                });
+                if (mySeq !== state.shadowEvalSeq || state.activeVideo?.id !== targetVideoId) return;
+                renderFeedbackCard($("shadow-feedback-host"), res, {
+                  targetText: kp.phrase,
+                  voiceDialect: state.profile?.spoken_dialect || "es-MX",
+                });
+              } catch (err) {
+                if (mySeq === state.shadowEvalSeq) showToast(err.message, { tone: "danger" });
+              } finally {
+                shadowBtn.disabled = false;
+                resetShadowBtn("Shadow");
+              }
+            },
+          });
+        },
+      },
+      {
+        label: "Mine Card",
+        icon: "memory",
+        variant: "primary",
+        hidden: !state.memoryEnabled,
+        onClick: (_ev, mineBtn) => {
+          const prof = getActiveProfile();
+          const pid = String(v.profile_id || prof?.id || "");
+          const cardType = String(kp.card_type || "speak").toLowerCase();
+          const isListen = cardType === "listen";
+          const dialect = isListen
+            ? prof?.listening_dialect || prof?.spoken_dialect || "es-MX"
+            : prof?.spoken_dialect || "es-MX";
+          const startSec = Math.max(0, Number(kp.start_sec || 0));
+          const endSec = Math.max(0, Number(kp.end_sec || 0));
+          const sourceUrl = `${window.location.origin}/#tab=watch&profile=${encodeURIComponent(pid)}&video=${encodeURIComponent(v.youtube_id)}&start=${startSec}&end=${endSec}`;
+          openRememberDialog({
+            defaultDeck: prof?.name || "Language",
+            cardType: cardType === "cloze" ? "cloze" : "basic",
+            front: isListen ? `«${kp.phrase}»` : kp.meaning,
+            back: isListen ? kp.meaning : kp.phrase,
+            notes: [kp.note || "", v.title ? `From YouTube: ${v.title}` : ""].filter(Boolean).join("\n\n"),
+            tags: ["YouTube Immersion", cardType],
+            ttsDialect: dialect,
+            audioFirst: isListen,
+            audioText: isListen ? kp.phrase : "",
+            sourceId: pid,
+            sourceRef: {
+              profile_id: pid,
+              video_id: v.youtube_id,
+              clip_start_sec: startSec,
+              clip_end_sec: endSec,
+            },
+            sourceLabel: v.title || prof?.name || "YouTube Immersion",
+            sourceUrl,
+            apiFetch: memoryApiFetch,
+            onSaved: () => {
+              const doneSpan = document.createElement("span");
+              doneSpan.textContent = "Mined";
+              mineBtn.replaceChildren(tbIcon("check", "md"), doneSpan);
+              mineBtn.classList.add("is-active");
+              actions.loadProfiles?.();
+            },
+          });
+        },
+      },
+    ];
 
-    const loopBtn = document.createElement("button");
-    loopBtn.type = "button";
-    loopBtn.className = "btn btn-secondary btn-sm";
-    const lSpan = document.createElement("span");
-    lSpan.textContent = "Loop Clip";
-    loopBtn.append(tbIcon("retry", "sm"), lSpan);
-    loopBtn.addEventListener("click", () => startVideoLoop(kp));
-
-    const shadowBtn = document.createElement("button");
-    shadowBtn.type = "button";
-    shadowBtn.className = "btn btn-secondary btn-sm record-btn";
-    const sDot = document.createElement("span");
-    sDot.className = "rec-dot";
-    const sLbl = document.createElement("span");
-    sLbl.textContent = "Shadow";
-    shadowBtn.append(sDot, sLbl);
-    shadowBtn.addEventListener("click", () => {
-      const targetVideoId = v.id;
-      const phraseKey = `shadow:${targetVideoId}:${kp.id || kp.phrase}`;
-      toggleRecording({
-        key: phraseKey,
-        onStart: () => {
-          state.shadowEvalSeq += 1;
-          $("shadow-feedback-host").hidden = true;
-          $("shadow-feedback-host").replaceChildren();
-          shadowBtn.classList.add("recording");
-          sLbl.textContent = "Stop (0s)";
-        },
-        onTick: (sec) => {
-          sLbl.textContent = `Stop (${sec}s)`;
-        },
-        onCancel: () => {
-          shadowBtn.classList.remove("recording");
-          shadowBtn.disabled = false;
-          sLbl.textContent = "Shadow";
-        },
-        onError: (msg) => {
-          shadowBtn.classList.remove("recording");
-          sLbl.textContent = "Shadow";
-          showToast(msg, { tone: "danger" });
-        },
-        onStop: async ({ blob, mimeType, durationSec }) => {
-          const mySeq = ++state.shadowEvalSeq;
-          shadowBtn.classList.remove("recording");
-          shadowBtn.disabled = true;
-          sLbl.textContent = "Grading...";
-          try {
-            const res = await evaluateAudioBlob({
-              blob,
-              mimeType,
-              durationSec,
-              promptText: `Shadow phrase from YouTube video (${v.title}): ${kp.meaning}`,
-              targetText: kp.phrase,
-              videoId: targetVideoId,
-              profileId: v.profile_id || state.profile?.id || "",
-            });
-            if (mySeq !== state.shadowEvalSeq || state.activeVideo?.id !== targetVideoId) return;
-            renderFeedbackCard($("shadow-feedback-host"), res, {
-              targetText: kp.phrase,
-              voiceDialect: state.profile?.spoken_dialect || "es-MX",
-            });
-          } catch (err) {
-            if (mySeq === state.shadowEvalSeq) showToast(err.message, { tone: "danger" });
-          } finally {
-            shadowBtn.disabled = false;
-            sLbl.textContent = "Shadow";
-          }
-        },
-      });
+    const phraseActionsBar = createCardActions({
+      ariaLabel: `Actions for ${kp.phrase}`,
+      primary: phrasePrimary,
     });
 
-    const mineBtn = document.createElement("button");
-    mineBtn.type = "button";
-    mineBtn.className = "btn btn-sm btn-primary";
-    const mSpan = document.createElement("span");
-    mSpan.textContent = "Mine Card";
-    mineBtn.append(tbIcon("plus", "sm"), mSpan);
-    mineBtn.addEventListener("click", async () => {
-      mineBtn.disabled = true;
-      try {
-        await apiJson(`/api/videos/${encodeURIComponent(v.id)}/mine`, {
-          method: "POST",
-          body: JSON.stringify({
-            phrase: kp.phrase,
-            meaning: kp.meaning,
-            note: kp.note || "",
-            card_type: kp.card_type || "speak",
-            deck: "YouTube Immersion",
-            start_sec: kp.start_sec || 0,
-            end_sec: kp.end_sec || 0,
-          }),
-        });
-        const doneSpan = document.createElement("span");
-        doneSpan.textContent = "Mined";
-        mineBtn.replaceChildren(tbIcon("check", "sm"), doneSpan);
-        showToast("Added phrase to YouTube Immersion deck.", { tone: "ok" });
-        actions.loadReviewQueue?.();
-      } catch (err) {
-        mineBtn.disabled = false;
-        showToast(err.message, { tone: "danger" });
-      }
-    });
-
-    btns.append(loopBtn, shadowBtn, mineBtn);
-    row.append(btns);
+    row.append(itemBody, phraseActionsBar);
     list.append(row);
   }
   sheet.append(list);

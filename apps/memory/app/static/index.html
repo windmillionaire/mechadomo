@@ -1,0 +1,632 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#146350" />
+    <title>Memory</title>
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
+    <link rel="apple-touch-icon" href="/static/icon-192.png" />
+    <!-- TOOLBOX_UI_HEAD -->
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css"
+      integrity="sha384-WwGtaC6ywCHxA5cstpj/3+xIZvTez8dq2IcBQaXRkenHZ7FVVq1ZROtURwfbtTlG"
+      crossorigin="anonymous"
+    />
+    <script
+      defer
+      src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js"
+      integrity="sha384-a1WQdjRj162i159OYq041X6I4K8NenkrI09LlPmiHg0YOb7CR+wJOraXwK9abpnE"
+      crossorigin="anonymous"
+    ></script>
+    <link rel="stylesheet" href="/static/styles.css" />
+    <script src="https://accounts.google.com/gsi/client" async defer></script>
+  </head>
+  <body>
+    <tb-sample-banner id="sample-banner"></tb-sample-banner>
+    <tb-toast-host id="toast-host"></tb-toast-host>
+    <tb-settings-modal id="settings-modal"></tb-settings-modal>
+
+    <!-- Sign-In Gate -->
+    <main id="auth-view" class="auth-gate" hidden>
+      <div class="auth-card card">
+        <div class="auth-brand">
+          <img src="/static/icon.svg" alt="" width="44" height="44" class="auth-logo" />
+          <div>
+            <h1>Memory</h1>
+            <p class="muted">Unified spaced-repetition flashcards and decks.</p>
+          </div>
+        </div>
+        <div id="google-signin-btn" class="gis-btn-wrap"></div>
+        <button type="button" id="dev-login-btn" class="btn btn-secondary" hidden>
+          <span>Sign in (Dev Bypass)</span>
+        </button>
+        <p id="auth-error" class="error-banner" hidden></p>
+      </div>
+    </main>
+
+    <!-- Main App Shell -->
+    <div id="app-view" class="app-shell" hidden>
+      <header class="topbar no-print">
+        <div class="topbar-left">
+          <button
+            type="button"
+            id="advisor-toggle-btn"
+            class="btn-icon advisor-toggle-btn"
+            aria-label="Toggle AI Memory Coach"
+            aria-expanded="false"
+            title="AI Memory Coach"
+          >
+            <tb-icon name="robot" size="lg"></tb-icon>
+          </button>
+          <span class="brand-name">Memory</span>
+          <span id="offline-pill" class="pill pill-warn" hidden>Offline Queue</span>
+        </div>
+
+        <div class="topbar-right">
+          <button
+            type="button"
+            id="topbar-add-btn"
+            class="btn-icon topbar-add-btn"
+            aria-label="Add card"
+            title="Add card (n)"
+          >
+            <tb-icon name="plus" size="md"></tb-icon>
+          </button>
+          <tb-suite-menu id="suite-menu"></tb-suite-menu>
+        </div>
+      </header>
+
+      <div id="workspace-layout" class="workspace-layout advisor-collapsed">
+        <!-- Collapsible Left AI Memory Coach Pane -->
+        <aside id="advisor-pane" class="advisor-pane no-print" aria-label="AI Memory Coach">
+          <div class="advisor-head">
+            <div class="advisor-head-copy">
+              <div class="advisor-head-title">
+                <tb-icon name="robot" size="md"></tb-icon>
+                <span>Memory Coach</span>
+              </div>
+              <div class="muted tiny truncate">Build decks, audit cards, fix leeches</div>
+            </div>
+            <div class="advisor-header-actions">
+              <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="New thread">
+                <tb-icon name="plus" size="sm"></tb-icon>
+                <span>New</span>
+              </button>
+              <button type="button" id="chat-close-btn" class="btn-icon" aria-label="Close Memory Coach" title="Close">
+                <tb-icon name="close"></tb-icon>
+              </button>
+            </div>
+          </div>
+
+          <div id="advisor-thread-bar" class="advisor-thread-bar" hidden>
+            <label for="chat-thread-select" class="visually-hidden">Saved coach threads</label>
+            <select id="chat-thread-select" aria-label="Switch saved thread"></select>
+            <button type="button" id="chat-delete-thread-btn" class="btn btn-danger-ghost btn-sm" hidden>
+              <span>Delete</span>
+            </button>
+          </div>
+
+          <div id="advisor-messages" class="chat-messages" aria-live="polite"></div>
+
+          <div id="advisor-prompts" class="advisor-prompts tb-chip-bar">
+            <button type="button" class="tb-chip" data-quick-prompt="Look at my leech cards in memory_state.json and propose clearer rewrites so they stick.">
+              <span>Fix leech cards</span>
+            </button>
+            <button type="button" class="tb-chip" data-quick-prompt="Audit my recent cards for vague prompts or overloaded facts and propose tighter edits.">
+              <span>Audit card quality</span>
+            </button>
+            <button type="button" class="tb-chip" data-quick-prompt="Help me turn notes into a concise 8-card cloze and basic deck. Ask what topic I want to study.">
+              <span>Build a deck</span>
+            </button>
+          </div>
+
+          <form id="advisor-form" class="chat-composer" autocomplete="off" aria-label="Message Memory Coach">
+            <label for="advisor-input" class="visually-hidden">Ask Memory Coach</label>
+            <textarea
+              id="advisor-input"
+              class="chat-input"
+              name="message"
+              rows="1"
+              enterkeyhint="send"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+              placeholder="Ask for cards, audits, or leech rewrites..."
+            ></textarea>
+            <div class="row-between">
+              <span id="advisor-status" class="muted tiny" role="status" aria-live="polite">Ready</span>
+              <div class="row-inline">
+                <button type="button" id="chat-cancel-btn" class="btn btn-danger-ghost btn-sm" hidden>
+                  <span>Stop</span>
+                </button>
+                <button type="submit" id="chat-send-btn" class="btn btn-primary btn-sm">
+                  <span>Send</span>
+                </button>
+              </div>
+            </div>
+          </form>
+        </aside>
+
+        <div
+          id="advisor-resizer"
+          class="pane-resizer no-print"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize AI Coach panel"
+          tabindex="0"
+        ></div>
+
+        <div id="advisor-scrim" class="drawer-scrim no-print" hidden></div>
+
+        <main class="workspace-main" id="main-workspace">
+          <div class="tabs-bar-wrap desktop-tabs-wrap no-print">
+            <div class="tabs-bar" role="tablist" aria-label="Memory views">
+              <button type="button" role="tab" id="tab-review" class="tab-btn active" data-tab="review" aria-selected="true">
+                <span>Review</span>
+                <span id="tab-due-badge" class="tb-count tb-count-accent" hidden><span>0</span></span>
+              </button>
+              <button type="button" role="tab" id="tab-decks" class="tab-btn" data-tab="decks" aria-selected="false">
+                <span>Decks</span>
+                <span id="tab-decks-badge" class="tb-count" hidden><span>0</span></span>
+              </button>
+            </div>
+          </div>
+
+          <!-- TAB 1: REVIEW -->
+          <section id="panel-review" class="tab-panel" role="tabpanel" aria-labelledby="tab-review">
+            <div class="review-header-strip">
+              <div class="kpi-strip">
+                <div class="kpi-item">
+                  <span class="kpi-label">Due</span>
+                  <strong id="kpi-due" class="kpi-val num">0</strong>
+                </div>
+                <div class="kpi-item">
+                  <span class="kpi-label">Today</span>
+                  <strong id="kpi-reviewed" class="kpi-val num">0</strong>
+                </div>
+                <div class="kpi-item">
+                  <span class="kpi-label">Streak</span>
+                  <strong id="kpi-streak" class="kpi-val num">0d</strong>
+                </div>
+              </div>
+              <div class="row-inline">
+                <label for="review-source-filter" class="visually-hidden">Filter by source app</label>
+                <select id="review-source-filter" class="compact-select" aria-label="Filter review by source app">
+                  <option value="">All sources</option>
+                  <option value="learn">Learn</option>
+                  <option value="study">Study</option>
+                  <option value="language">Language</option>
+                </select>
+                <button type="button" id="review-undo-btn" class="btn btn-ghost btn-sm" hidden>
+                  <tb-icon name="undo" size="sm"></tb-icon>
+                  <span>Undo</span>
+                </button>
+              </div>
+            </div>
+
+            <div id="review-deck-chips" class="tb-chip-bar review-deck-chips" role="group" aria-label="Filter by deck"></div>
+
+            <div id="review-card-host" class="review-card-host"></div>
+
+            <div id="review-empty" class="empty-state card" hidden>
+              <div class="empty-state-icon">
+                <tb-icon name="memory" size="xl"></tb-icon>
+              </div>
+              <h2 id="review-empty-title">All caught up</h2>
+              <p id="review-empty-sub" class="muted">No cards due right now.</p>
+              <div class="row-inline wrap justify-center">
+                <button type="button" id="practice-upcoming-btn" class="btn btn-secondary btn-sm" hidden>
+                  <span>Practice upcoming</span>
+                </button>
+                <button type="button" id="empty-add-card-btn" class="btn btn-primary btn-sm">
+                  <tb-icon name="plus" size="sm"></tb-icon>
+                  <span>Add card</span>
+                </button>
+              </div>
+            </div>
+
+            <div id="review-insights-host" class="insights-host" hidden></div>
+          </section>
+
+          <!-- TAB 2: DECKS & CARD BROWSER -->
+          <section id="panel-decks" class="tab-panel" role="tabpanel" aria-labelledby="tab-decks" hidden>
+            <div class="section-head">
+              <h2>Decks</h2>
+              <div class="row-inline">
+                <button type="button" id="new-deck-btn" class="btn btn-secondary btn-sm">
+                  <tb-icon name="plus" size="sm"></tb-icon>
+                  <span>New deck</span>
+                </button>
+                <button type="button" id="decks-add-card-btn" class="btn btn-primary btn-sm">
+                  <tb-icon name="plus" size="sm"></tb-icon>
+                  <span>Add card</span>
+                </button>
+              </div>
+            </div>
+
+            <div id="decks-grid" class="decks-grid"></div>
+            <div id="decks-insights-host" class="insights-host" hidden></div>
+
+            <div class="section-head cards-section-head">
+              <h2>Cards</h2>
+              <span id="cards-count-label" class="muted tiny num">0 cards</span>
+            </div>
+
+            <div class="cards-toolbar">
+              <div class="search-wrap">
+                <label for="cards-search-input" class="visually-hidden">Search cards</label>
+                <input
+                  id="cards-search-input"
+                  type="search"
+                  placeholder="Search cards..."
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                />
+              </div>
+              <div class="cards-toolbar-filters">
+                <label for="cards-deck-filter" class="visually-hidden">Filter by deck</label>
+                <select id="cards-deck-filter" class="compact-select" aria-label="Filter cards by deck">
+                  <option value="">All decks</option>
+                </select>
+                <button type="button" id="cards-leech-filter" class="tb-chip" aria-pressed="false">
+                  <span>Needs care</span>
+                  <span id="cards-leech-count" class="tb-count" hidden><span>0</span></span>
+                </button>
+              </div>
+            </div>
+
+            <div id="cards-list" class="cards-list"></div>
+          </section>
+        </main>
+      </div>
+
+      <nav class="tb-mobile-bottom-nav no-print" aria-label="Primary navigation">
+        <button type="button" class="bottom-nav-btn active" data-tab="review" aria-current="page">
+          <tb-icon name="memory" size="md"></tb-icon>
+          <span>Review</span>
+          <span id="mobile-due-badge" class="tb-count tb-count-accent" hidden><span>0</span></span>
+        </button>
+        <button type="button" class="bottom-nav-btn" data-tab="decks">
+          <tb-icon name="grid" size="md"></tb-icon>
+          <span>Decks</span>
+        </button>
+      </nav>
+    </div>
+
+    <!-- Add / Edit Card Dialog (native <dialog> + attachAutofillPane) -->
+    <dialog id="card-dialog" class="tb-dialog tb-dialog-lg" closedby="any" aria-labelledby="card-dialog-title">
+      <div class="tb-dialog-shell">
+        <div class="tb-dialog-head">
+          <h2 id="card-dialog-title">Add card</h2>
+          <button type="button" id="card-dialog-close" class="btn-icon" aria-label="Close">
+            <tb-icon name="close" size="sm"></tb-icon>
+          </button>
+        </div>
+
+        <div id="card-dialog-mode-bar" class="card-dialog-mode-bar">
+          <div class="tb-segmented" role="group" aria-label="Entry mode">
+            <button type="button" id="card-mode-autofill" data-autofill-mode="autofill" aria-pressed="false">
+              <tb-icon name="robot" size="sm"></tb-icon>
+              <span>Autofill</span>
+            </button>
+            <button type="button" id="card-mode-manual" data-autofill-mode="manual" aria-pressed="true">
+              <span>Manual</span>
+            </button>
+          </div>
+          <button type="button" id="card-preset-person" class="tb-chip" aria-pressed="false">
+            <span>Person / Face</span>
+          </button>
+        </div>
+
+        <!-- Autofill Pane -->
+        <div id="card-autofill-pane" class="tb-dialog-body" data-pane="autofill" hidden>
+          <div class="autofill-dropzone">
+            <label for="card-autofill-text" class="visually-hidden">Paste notes, quotes, or image</label>
+            <textarea
+              id="card-autofill-text"
+              data-autofill-text
+              rows="4"
+              placeholder="Paste notes, quote, or drop photo..."
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            ></textarea>
+            <div class="row-between wrap">
+              <label class="btn btn-ghost btn-sm" for="card-autofill-file">
+                <span>Attach photo / PDF</span>
+                <input id="card-autofill-file" data-autofill-file type="file" accept="image/*,.pdf" hidden />
+              </label>
+              <button type="button" data-autofill-submit class="btn btn-primary btn-sm btn-loadable">
+                <span class="btn-content"><span>Extract cards</span></span>
+                <progress class="tb-spinner tb-spinner-sm" aria-label="Extracting"></progress>
+              </button>
+            </div>
+            <div data-autofill-chip-slot></div>
+            <div data-autofill-status class="muted tiny" role="status" aria-live="polite"></div>
+          </div>
+          <div id="card-extracted-preview" class="extracted-preview" hidden></div>
+        </div>
+
+        <!-- Manual Form Pane -->
+        <form id="card-form" class="card-form" data-pane="manual" autocomplete="off">
+          <div class="tb-dialog-body card-form-body">
+            <div class="form-row-2">
+              <div class="field-group">
+                <label for="card-deck-select" class="field-label">Deck</label>
+                <select id="card-deck-select" aria-label="Deck"></select>
+                <input
+                  id="card-new-deck-input"
+                  type="text"
+                  maxlength="80"
+                  placeholder="New deck name"
+                  hidden
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                />
+              </div>
+              <div class="field-group">
+                <span class="field-label">Type</span>
+                <div class="tb-segmented" role="group" aria-label="Card type">
+                  <button type="button" id="card-type-basic" aria-pressed="true"><span>Basic</span></button>
+                  <button type="button" id="card-type-cloze" aria-pressed="false"><span>Cloze</span></button>
+                </div>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label for="card-front-input" id="card-front-label" class="field-label">Front</label>
+              <textarea
+                id="card-front-input"
+                class="tb-autogrow"
+                rows="3"
+                placeholder="Question or prompt..."
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              ></textarea>
+            </div>
+
+            <div class="field-group">
+              <label for="card-back-input" id="card-back-label" class="field-label">Back</label>
+              <textarea
+                id="card-back-input"
+                class="tb-autogrow"
+                rows="3"
+                placeholder="Concise answer..."
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              ></textarea>
+            </div>
+
+            <div class="form-row-2">
+              <div class="field-group">
+                <span class="field-label">Front image</span>
+                <div class="card-media-picker">
+                  <input id="card-media-input" type="file" accept="image/*" hidden />
+                  <button type="button" id="card-media-trigger" class="btn btn-secondary card-media-trigger">
+                    <tb-icon name="upload" size="sm"></tb-icon>
+                    <span>Choose image</span>
+                  </button>
+                  <span id="card-media-preview" class="muted tiny card-media-status">No image</span>
+                </div>
+              </div>
+              <div class="field-group">
+                <label for="card-tags-input" class="field-label">Tags</label>
+                <input
+                  id="card-tags-input"
+                  type="text"
+                  maxlength="200"
+                  placeholder="verbs, chapter-3"
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                />
+              </div>
+            </div>
+
+            <details class="tb-disclosure">
+              <summary>Hint, notes &amp; audio</summary>
+              <div class="disclosure-inner">
+                <div class="field-group">
+                  <label for="card-hint-input" class="field-label">Hint</label>
+                  <input
+                    id="card-hint-input"
+                    type="text"
+                    maxlength="300"
+                    placeholder="Short memory cue"
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  />
+                </div>
+                <div class="field-group">
+                  <label for="card-notes-input" class="field-label">Notes</label>
+                  <textarea
+                    id="card-notes-input"
+                    class="tb-autogrow"
+                    rows="2"
+                    placeholder="Context or pronunciation note..."
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  ></textarea>
+                </div>
+                <div class="form-row-2">
+                  <div class="field-group">
+                    <label for="card-tts-select" class="field-label">TTS voice override</label>
+                    <select id="card-tts-select" aria-label="TTS voice override">
+                      <option value="">Use deck default</option>
+                    </select>
+                  </div>
+                  <div class="field-group">
+                    <label for="card-audio-first" class="tb-switch-row">
+                      <span>Audio-first (hide front)</span>
+                      <input id="card-audio-first" type="checkbox" role="switch" class="tb-switch" />
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </details>
+
+            <p id="card-form-error" class="error-banner" hidden></p>
+          </div>
+
+          <div class="tb-dialog-foot">
+            <button type="button" id="card-cancel-btn" class="btn btn-ghost"><span>Cancel</span></button>
+            <button type="submit" id="card-save-btn" class="btn btn-primary btn-loadable">
+              <span class="btn-content"><span>Save card</span></span>
+              <progress class="tb-spinner tb-spinner-sm" aria-label="Saving"></progress>
+            </button>
+          </div>
+        </form>
+      </div>
+    </dialog>
+
+    <!-- Create / Edit Deck Dialog -->
+    <dialog id="deck-dialog" class="tb-dialog tb-dialog-sm" closedby="any" aria-labelledby="deck-dialog-title">
+      <div class="tb-dialog-shell">
+        <div class="tb-dialog-head">
+          <h2 id="deck-dialog-title">New deck</h2>
+          <button type="button" id="deck-dialog-close" class="btn-icon" aria-label="Close">
+            <tb-icon name="close" size="sm"></tb-icon>
+          </button>
+        </div>
+        <form id="deck-form" autocomplete="off">
+          <div class="tb-dialog-body card-form-body">
+            <div class="field-group">
+              <label for="deck-name-input" class="field-label">Name</label>
+              <input
+                id="deck-name-input"
+                type="text"
+                maxlength="80"
+                required
+                placeholder="Spanish (MX)"
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              />
+            </div>
+            <div class="field-group">
+              <label for="deck-desc-input" class="field-label">Description</label>
+              <input
+                id="deck-desc-input"
+                type="text"
+                maxlength="300"
+                placeholder="Optional short note"
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              />
+            </div>
+            <div class="form-row-2">
+              <div class="field-group">
+                <label for="deck-new-limit-input" class="field-label">New cards / day</label>
+                <input
+                  id="deck-new-limit-input"
+                  type="number"
+                  min="1"
+                  max="200"
+                  placeholder="Unlimited"
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                />
+              </div>
+              <div class="field-group">
+                <label for="deck-tts-select" class="field-label">Default TTS voice</label>
+                <select id="deck-tts-select" aria-label="Default TTS voice">
+                  <option value="">Off</option>
+                </select>
+              </div>
+            </div>
+            <p id="deck-form-error" class="error-banner" hidden></p>
+          </div>
+          <div class="tb-dialog-foot">
+            <button type="button" id="deck-delete-btn" class="btn btn-danger-ghost" hidden>
+              <tb-icon name="trash" size="sm"></tb-icon>
+              <span>Delete</span>
+            </button>
+            <div class="row-inline">
+              <button type="button" id="deck-cancel-btn" class="btn btn-ghost"><span>Cancel</span></button>
+              <button type="submit" id="deck-save-btn" class="btn btn-primary"><span>Save deck</span></button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </dialog>
+
+    <!-- Leech Rewrite Dialog -->
+    <dialog id="leech-dialog" class="tb-dialog tb-dialog-md" closedby="any" aria-labelledby="leech-dialog-title">
+      <div class="tb-dialog-shell">
+        <div class="tb-dialog-head">
+          <h2 id="leech-dialog-title">Rewrite leech card</h2>
+          <button type="button" id="leech-dialog-close" class="btn-icon" aria-label="Close">
+            <tb-icon name="close" size="sm"></tb-icon>
+          </button>
+        </div>
+        <div id="leech-dialog-body" class="tb-dialog-body"></div>
+        <div class="tb-dialog-foot">
+          <button type="button" id="leech-cancel-btn" class="btn btn-ghost"><span>Cancel</span></button>
+          <button type="button" id="leech-apply-btn" class="btn btn-primary" hidden><span>Apply rewrite</span></button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- Keyboard Shortcuts Dialog -->
+    <dialog id="shortcuts-dialog" class="tb-dialog tb-dialog-sm" closedby="any" aria-labelledby="shortcuts-title">
+      <div class="tb-dialog-shell">
+        <div class="tb-dialog-head">
+          <h2 id="shortcuts-title">Keyboard shortcuts</h2>
+          <button type="button" id="shortcuts-close-btn" class="btn-icon" aria-label="Close">
+            <tb-icon name="close" size="sm"></tb-icon>
+          </button>
+        </div>
+        <div class="tb-dialog-body">
+          <dl class="shortcuts-list">
+            <div><dt><kbd>Space</kbd> / <kbd>↓</kbd></dt><dd>Reveal answer</dd></div>
+            <div><dt><kbd>←</kbd> / <kbd>→</kbd></dt><dd>Skip or previous card · select rating</dd></div>
+            <div><dt><kbd>↑</kbd></dt><dd>Show hint or peek text</dd></div>
+            <div><dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>Rate Again / Hard / Good / Easy</dd></div>
+            <div><dt><kbd>R</kbd> / <kbd>S</kbd></dt><dd>Play audio normal / slow</dd></div>
+            <div><dt><kbd>Z</kbd></dt><dd>Undo last rating</dd></div>
+            <div><dt><kbd>N</kbd></dt><dd>Add new card</dd></div>
+            <div><dt><kbd>,</kbd></dt><dd>Open Settings</dd></div>
+            <div><dt><kbd>?</kbd></dt><dd>Show shortcuts</dd></div>
+          </dl>
+        </div>
+      </div>
+    </dialog>
+
+    <script type="module" src="/static/app.js"></script>
+  </body>
+</html>

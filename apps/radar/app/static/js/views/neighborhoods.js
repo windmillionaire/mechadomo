@@ -1,6 +1,6 @@
 /* Radar — Tab 2 (Saved -> Places): Neighborhood Gazetteer Index & Printable Pocket Outing Sheet (RADAR-3) */
 
-import { printSection, tbIcon } from "toolbox-ui";
+import { createCardActions, printSection, tbIcon } from "toolbox-ui";
 import { formatEventDateLabel, formatPlainDate, getEventDeadlineInfo, localTodayIso } from "../dates.js";
 import { $, formatShortCost } from "../dom.js";
 import { appHooks, state } from "../state.js";
@@ -555,49 +555,37 @@ export function renderNeighborhoodsView() {
         }
       }
 
-      const foot = document.createElement("div");
-      foot.className = "nb-card-foot";
-      const totalMeta = document.createElement("span");
+      const totalMeta = document.createElement("div");
       totalMeta.className = "nb-ledger-sub num";
       const countParts = [`${nb.places.length} spot${nb.places.length === 1 ? "" : "s"}`];
       if (nb.eventCount) countParts.push(`${nb.eventCount} event${nb.eventCount === 1 ? "" : "s"}`);
       totalMeta.textContent = countParts.join(" · ");
 
-      const footActions = document.createElement("div");
-      footActions.className = "nb-card-actions";
-
-      const listBtn = document.createElement("button");
-      listBtn.type = "button";
-      listBtn.className = "btn btn-ghost btn-sm";
-      const lSp = document.createElement("span");
-      lSp.textContent = "List";
-      listBtn.append(lSp);
-      listBtn.addEventListener("click", () => _drillDownNeighborhood(nb, "list"));
-
-      const mapBtn = document.createElement("button");
-      mapBtn.type = "button";
-      mapBtn.className = "btn btn-ghost btn-sm";
-      const mSp = document.createElement("span");
-      mSp.textContent = "Map";
-      mapBtn.append(mSp);
-      mapBtn.addEventListener("click", () => _drillDownNeighborhood(nb, "map"));
-
-      const soloBtn = document.createElement("button");
-      soloBtn.type = "button";
-      soloBtn.className = "btn btn-secondary btn-sm nb-solo-sheet-btn";
-      const sSp = document.createElement("span");
-      sSp.textContent = "Sheet";
-      soloBtn.append(sSp);
-      soloBtn.addEventListener("click", () => {
-        state.gazetteer.selectedKeys = [nb.key];
-        state.gazetteer.sheetOpen = true;
-        renderNeighborhoodsView();
+      const foot = createCardActions({
+        ariaLabel: `Actions for ${nb.label}`,
+        primary: [
+          {
+            label: "List",
+            onClick: () => _drillDownNeighborhood(nb, "list"),
+          },
+          {
+            label: "Map",
+            onClick: () => _drillDownNeighborhood(nb, "map"),
+          },
+          {
+            label: "Sheet",
+            variant: "primary",
+            className: "nb-solo-sheet-btn",
+            onClick: () => {
+              state.gazetteer.selectedKeys = [nb.key];
+              state.gazetteer.sheetOpen = true;
+              renderNeighborhoodsView();
+            },
+          },
+        ],
       });
 
-      footActions.append(listBtn, mapBtn, soloBtn);
-      foot.append(totalMeta, footActions);
-
-      card.append(head, counts, ledger, foot);
+      card.append(head, counts, ledger, totalMeta, foot);
       grid.append(card);
     }
 

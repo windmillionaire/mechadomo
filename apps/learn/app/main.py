@@ -25,8 +25,8 @@ from toolbox_core.app_routes import (
 )
 from toolbox_core.auth import install_origin_csrf_middleware
 from toolbox_core.csp import CSPPolicy, expand_loopback_origin_twin
-from toolbox_core.preferences import SuitePrefsDB, effective_suite_tz, resolve_settings_suite_prefs_db
-from toolbox_core.tz import resolve_request_tz
+from toolbox_core.memory import MemoryBridgeClient, register_memory_routes
+from toolbox_core.preferences import SuitePrefsDB, resolve_settings_suite_prefs_db
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -45,12 +45,14 @@ def create_learn_app(
     runner = agent_runner or LearnAgentRunner(cfg, proposal_registry=proposal_registry)
 
     app = FastAPI(title="Learn", docs_url=None, redoc_url=None, openapi_url=None)
+    mem_client = MemoryBridgeClient(settings=cfg)
     app.state.settings = cfg
     app.state.db = db
     app.state.suite_prefs_db = suite_prefs_db
     app.state.signer = signer
     app.state.proposal_registry = proposal_registry
     app.state.runner = runner
+    app.state.memory_bridge_client = mem_client
 
     install_origin_csrf_middleware(
         app,
@@ -128,17 +130,64 @@ def create_learn_app(
 
     def _bootstrap_extra_for_user(user: dict[str, Any], request: Request | None = None) -> dict[str, Any]:
         prefs = db.get_preferences(user["id"])
-        suite_tz = effective_suite_tz(suite_prefs_db.get_prefs(user["email"]))
-        tz_name = resolve_request_tz(request, suite_tz=suite_tz)
-        due = db.get_due_queue(user["id"], limit=1, tz_name=tz_name)
+        if mem_client.is_configured:
+            summary = mem_client.get_summary(str(user["email"]), source_app="learn")
+            due_count = int(summary.get("due_count") or 0)
+            total_cards = int(summary.get("total_cards") or 0)
+        else:
+            due_count = 0
+            total_cards = 0
         return {
             "ok": True,
             **public_config_payload(cfg, request=request),
             "preferences": prefs,
             "continue_lesson": db.get_continue_lesson(user["id"]),
-            "due_count": due["due_count"],
-            "total_cards": due["total_cards"],
+            "due_count": due_count,
+            "total_cards": total_cards,
         }
+
+    def _resolve_lesson_media(
+        user: dict[str, Any],
+        media_id: str,
+        *,
+        source_id: str = "",
+    ) -> tuple[bytes, str, str] | None:
+        clean_mid = (media_id or "").strip()
+        if not clean_mid:
+            return None
+        item: dict[str, Any] | None = None
+        if source_id:
+            item = db.get_lesson_media_item(user["id"], source_id.strip(), clean_mid)
+        if item is None:
+            with db.connect() as conn:
+                row = conn.execute(
+                    "SELECT * FROM lesson_media WHERE id = ? AND user_id = ? LIMIT 1",
+                    (clean_mid, user["id"]),
+                ).fetchone()
+            if row is not None:
+                item = dict(row)
+        if not item:
+            return None
+        lid = str(item.get("lesson_id") or "")
+        fname = str(item.get("filename") or "")
+        if not lid or not fname:
+            return None
+        media_dir = (cfg.users_dir / user["id"] / "lessons" / lid / "media").resolve()
+        target = (media_dir / fname).resolve()
+        try:
+            target.relative_to(media_dir)
+        except ValueError:
+            return None
+        if not target.is_file():
+            return None
+        try:
+            return (
+                target.read_bytes(),
+                str(item.get("mime_type") or "image/png"),
+                fname,
+            )
+        except OSError:
+            return None
 
     def _on_login(user: dict[str, Any]) -> dict[str, Any]:
         email = str(user["email"])
@@ -204,6 +253,15 @@ def create_learn_app(
         proposal_registry=proposal_registry,
         get_current_user_dep=_require_user,
         suite_prefs_db=suite_prefs_db,
+    )
+
+    register_memory_routes(
+        app,
+        settings=cfg,
+        get_current_user=_require_user,
+        app_key="learn",
+        client=mem_client,
+        resolve_media_fn=_resolve_lesson_media,
     )
 
     for router in ALL_ROUTERS:

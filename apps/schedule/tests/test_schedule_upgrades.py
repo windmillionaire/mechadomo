@@ -334,12 +334,57 @@ def test_schedule_upgrades_markup_css_and_core4_primitives(tmp_path: Path) -> No
     assert re.search(r"\.anchor-time-input\s*\{[^}]*font-size:\s*1rem;", css, re.DOTALL)
     assert re.search(r"\.wrapup-split-mins\s*\{[^}]*font-size:\s*1rem;", css, re.DOTALL)
 
+    # Wave 3: Routine Preset, Today, Carryover & Empty State flush .tb-card-actions, Quick-Add flush footer,
+    # un-nested mobile Routine sections, and 44x44 mobile Tag Palette delete targets
+    today_js = (STATIC_DIR / "js" / "views" / "today.js").read_text(encoding="utf-8")
+    routine_js = (STATIC_DIR / "js" / "views" / "routine.js").read_text(encoding="utf-8")
+    state_js = (STATIC_DIR / "js" / "state.js").read_text(encoding="utf-8")
+
+    assert ".today-actions-more-btn" not in css
+    assert ".is-actions-open" not in css
+    assert ".preset-card-actions" not in css
+    assert "today-actions-more-btn" not in today_js
+    assert "expandedTodayActionsTaskId" not in today_js
+    assert "expandedTodayActionsTaskId" not in state_js
+    assert "createCardActions" in today_js
+    assert "createCardActions" in routine_js
+    assert "tb-card-drawer" in today_js
+    assert 'class="tb-card-actions empty-card-actions"' in html
+    assert 'id="today-start-plan-btn" class="tb-card-act is-primary"' in html
+    assert 'id="today-open-upcoming-btn" class="tb-card-act"' in html
+    assert re.search(
+        r"\.quick-add\s*\{[^}]*--tb-card-pad-t:[^}]*--tb-card-pad-x:[^}]*--tb-card-pad-b:[^}]*--tb-card-radius:[^}]*corner-shape:\s*squircle;[^}]*gap:\s*0;",
+        css,
+        re.DOTALL,
+    )
+    assert re.search(
+        r"\.empty-card\s*\{[^}]*--tb-card-pad-t:[^}]*--tb-card-pad-x:[^}]*--tb-card-pad-b:[^}]*--tb-card-radius:[^}]*corner-shape:\s*squircle;[^}]*gap:\s*0;",
+        css,
+        re.DOTALL,
+    )
+    assert re.search(
+        r"\.preset-card\s*\{[^}]*--tb-card-pad-t:[^}]*--tb-card-pad-x:[^}]*--tb-card-pad-b:[^}]*--tb-card-radius:[^}]*corner-shape:\s*squircle;[^}]*gap:\s*0;",
+        css,
+        re.DOTALL,
+    )
+    assert re.search(
+        r"#prof-tags-widget\s+\.tb-chip\.tag-chip-pill\s*>\s*\.btn-chip-close\s*\{[^}]*inline-size:\s*44px;[^}]*block-size:\s*44px;",
+        css,
+        re.DOTALL,
+    )
+    # Flat 1px borders on Today task cards (zero 3px left fingernail)
+    task_card_block = re.search(r"\.task-card\s*\{[^}]*\}", css, re.DOTALL)
+    assert task_card_block is not None
+    assert "border-left:" not in task_card_block.group(0)
+    assert "border-inline-start: 3px" not in task_card_block.group(0)
+
 
 def test_schedule_frontend_helpers_via_node() -> None:
     dom_path = STATIC_DIR / "js" / "dom.js"
     matrix_path = STATIC_DIR / "js" / "views" / "matrix.js"
     wrapup_path = STATIC_DIR / "js" / "modals" / "wrapup.js"
     routine_path = STATIC_DIR / "js" / "views" / "routine.js"
+    today_path = STATIC_DIR / "js" / "views" / "today.js"
 
     script = f"""
 import assert from "node:assert/strict";
@@ -352,6 +397,7 @@ registerHooks({{
       return {{ shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(`
         export function ariaNotify() {{}}
         export function closeDialog() {{}}
+        export function confirmDialog() {{ return Promise.resolve(true); }}
         export function openDialog() {{}}
         export function showToast() {{}}
         export function showUndoToast() {{}}
@@ -360,6 +406,51 @@ registerHooks({{
         export function getTimezoneHeaders() {{ return {{}}; }}
         export function checkServerAwake() {{ return Promise.resolve(true); }}
         export function preserveViewportState(_, fn) {{ return fn(); }}
+        export function printSection() {{ return true; }}
+        export function openActionMenu() {{ return true; }}
+        export function createOverflowButton(opts) {{
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "btn-icon btn-icon-ghost tb-row-more-btn" + (opts?.className ? " " + opts.className : "");
+          btn.setAttribute("aria-label", opts?.ariaLabel || "More actions");
+          btn.setAttribute("aria-haspopup", "menu");
+          btn._overflowItems = opts?.items;
+          return btn;
+        }}
+        export function createCardActions(opts = {{}}) {{
+          const bar = document.createElement("div");
+          bar.className = "tb-card-actions" + (opts.className ? " " + opts.className : "");
+          bar._opts = opts;
+          if (opts.meta) {{
+            const metaEl = document.createElement("span");
+            metaEl.className = "tb-card-actions-meta";
+            metaEl.append(opts.meta);
+            bar.append(metaEl);
+          }}
+          for (const act of opts.primary || []) {{
+            if (!act || act.hidden) continue;
+            const b = document.createElement("button");
+            b.type = "button";
+            const extraCls = [
+              act.variant === "primary" ? "is-primary" : "",
+              act.active ? "is-active" : "",
+              act.className || "",
+            ].filter(Boolean).join(" ");
+            b.className = "tb-card-act" + (extraCls ? " " + extraCls : "");
+            if (act.dataset) Object.assign(b.dataset, act.dataset);
+            b.textContent = act.label;
+            bar.append(b);
+          }}
+          if (typeof opts.overflow === "function" || (Array.isArray(opts.overflow) && opts.overflow.length)) {{
+            const m = document.createElement("button");
+            m.type = "button";
+            m.className = "tb-card-act tb-card-act-more";
+            m.setAttribute("aria-label", opts.moreLabel || "More actions");
+            m._overflowItems = opts.overflow;
+            bar.append(m);
+          }}
+          return bar;
+        }}
         export function createOfflineQueue() {{
           return {{
             setUserScope() {{}},
@@ -389,7 +480,7 @@ registerHooks({{
           return el;
         }}
         export function tbIcon(name) {{
-          return {{ tagName: "SVG", name }};
+          return {{ tagName: "SVG", name, className: "", children: [] }};
         }}
       `) }};
     }}
@@ -413,6 +504,7 @@ const domMod = await import(pathToFileURL({json.dumps(str(dom_path))}).href);
 const matrixMod = await import(pathToFileURL({json.dumps(str(matrix_path))}).href);
 const wrapupMod = await import(pathToFileURL({json.dumps(str(wrapup_path))}).href);
 const routineMod = await import(pathToFileURL({json.dumps(str(routine_path))}).href);
+const todayMod = await import(pathToFileURL({json.dumps(str(today_path))}).href);
 
 // 1. SCHEDULE-2: setStackedCapacityBar truthfully plots done_mins ahead of open tiers
 const bar = new FakeEl();
@@ -543,10 +635,26 @@ class MiniDomNode {{
     this.styles = new Map();
     this.children = [];
     this.style = {{ setProperty: (k, v) => this.styles.set(k, v) }};
-    this.classList = {{ toggle: () => {{}} }};
+    this.classList = {{
+      add: (...names) => {{
+        const cur = new Set(String(this.className || "").split(/\\s+/).filter(Boolean));
+        for (const n of names) cur.add(n);
+        this.className = Array.from(cur).join(" ");
+      }},
+      remove: (...names) => {{
+        const cur = new Set(String(this.className || "").split(/\\s+/).filter(Boolean));
+        for (const n of names) cur.delete(n);
+        this.className = Array.from(cur).join(" ");
+      }},
+      toggle: () => {{}},
+    }};
   }}
   setAttribute(k, v) {{ this.attrs.set(k, String(v)); }}
   getAttribute(k) {{ return this.attrs.get(k) ?? null; }}
+  querySelector(sel) {{
+    const cls = sel.startsWith(".") ? sel.slice(1) : "";
+    return this.findAll((n) => (cls ? String(n.className || "").split(/\\s+/).includes(cls) : false))[0] || null;
+  }}
   addEventListener() {{}}
   append(...nodes) {{
     for (const n of nodes) {{
@@ -631,6 +739,95 @@ assert.equal(
 );
 assert.equal(routineMod.computeNetUsableMins(150, 20), 120);
 assert.equal(routineMod.computeNetUsableMins(0, 20), 0);
+
+// 5. Wave 3: Routine Preset .tb-card-actions, Today row overflow menu, and Carryover row overflow menu
+const presetsGrid = new MiniDomNode("div");
+domById.set("presets-grid", presetsGrid);
+state.profile = {{ active_preset_id: "pre_1", tags: ["School"] }};
+state.presets = [
+  {{ id: "pre_1", name: "School Week", buffer_pct: 20, weekday_mins: {{ "0": 150, "1": 150, "2": 150, "3": 150, "4": 180, "5": 240, "6": 240 }}, anchors: [] }},
+  {{ id: "pre_2", name: "Open Days", buffer_pct: 15, weekday_mins: {{ "0": 240, "1": 240, "2": 240, "3": 240, "4": 240, "5": 240, "6": 240 }}, anchors: [] }},
+];
+routineMod.renderRoutineView();
+const presetCards = presetsGrid.findAll((n) => String(n.className || "").split(/\\s+/).includes("preset-card"));
+assert.equal(presetCards.length, 2);
+assert.equal(presetCards[0].tagName, "ARTICLE");
+const activeBar = presetCards[0].findAll((n) => n.className.includes("tb-card-actions"))[0];
+assert.ok(activeBar);
+assert.equal(activeBar.findAll((n) => n.className.includes("tb-card-actions-meta")).length, 1);
+const activeMore = activeBar.findAll((n) => n.className.includes("tb-card-act-more"))[0];
+assert.deepEqual(
+  activeMore._overflowItems.filter((i) => !i.divider).map((i) => [i.label, i.icon, i.tone || "default"]),
+  [["Edit", "edit", "default"], ["Delete", "trash", "danger"]],
+);
+const inactiveBar = presetCards[1].findAll((n) => n.className.includes("tb-card-actions"))[0];
+const switchBtn = inactiveBar.findAll((n) => n.className.includes("is-primary"))[0];
+assert.equal(switchBtn.textContent, "Switch to this");
+
+// Single remaining preset omits Delete from overflow menu
+state.presets = [state.presets[0]];
+routineMod.renderRoutineView();
+const soloMore = presetsGrid.findAll((n) => n.className.includes("tb-card-act-more"))[0];
+assert.deepEqual(
+  soloMore._overflowItems.filter((i) => !i.divider).map((i) => i.label),
+  ["Edit"],
+);
+
+// Today task card: .today-task-body + flush .tb-card-actions (slot toggle + Tmrw + overflow) + .tb-card-drawer
+const todoA = {{ id: "t_a", title: "Review PR", tier: "must", est_minutes: 45, time_slot: "morning", status: "todo", scheduled_date: "2026-12-30" }};
+const todoB = {{ id: "t_b", title: "Draft memo", tier: "should", est_minutes: 30, time_slot: "morning", status: "todo", scheduled_date: "2026-12-30" }};
+state.expandedSlotTaskId = "t_a";
+const cardA = todayMod.buildTodayTaskCard(todoA, 0, [todoA, todoB], "2026-12-30");
+assert.equal(cardA.findAll((n) => n.className.includes("today-actions-more-btn")).length, 0);
+assert.equal(cardA.findAll((n) => n.className.includes("today-task-body")).length, 1);
+assert.equal(cardA.findAll((n) => n.className.includes("today-task-head")).length, 1);
+assert.equal(cardA.findAll((n) => n.className.includes("today-task-meta")).length, 1);
+const todayBarA = cardA.findAll((n) => n.className.includes("tb-card-actions"))[0];
+assert.ok(todayBarA);
+const slotToggleA = todayBarA.findAll((n) => n.className.includes("today-slot-toggle-btn"))[0];
+assert.ok(slotToggleA);
+assert.equal(slotToggleA.getAttribute("aria-expanded"), "true");
+assert.equal(todayBarA.findAll((n) => n.className.includes("today-tmrw-btn")).length, 1);
+const drawerA = cardA.findAll((n) => n.className.includes("tb-card-drawer"))[0];
+assert.ok(drawerA);
+assert.equal(drawerA.findAll((n) => n.className.includes("today-slot-choice-btn")).length, 4);
+const todayMoreA = todayBarA.findAll((n) => n.className.includes("tb-card-act-more"))[0];
+assert.ok(todayMoreA);
+const menuA = todayMoreA._overflowItems().filter((i) => !i.divider);
+assert.deepEqual(
+  menuA.map((i) => [i.label, i.icon, Boolean(i.disabled), i.tone || "default"]),
+  [
+    ["Move…", "chevron-right", false, "default"],
+    ["Move up", "arrow-left", true, "default"],
+    ["Move down", "arrow-right", false, "default"],
+    ["Edit", "edit", false, "default"],
+    ["Delete", "trash", false, "danger"],
+  ],
+);
+state.expandedSlotTaskId = "";
+
+// Carryover card: flush .tb-card-actions (Today primary + Tomorrow + overflow Backlog/Drop)
+const stripEl = new MiniDomNode("section");
+const carryListEl = new MiniDomNode("div");
+domById.set("carryover-strip", stripEl);
+domById.set("carryover-list", carryListEl);
+state.carryover = [{{ id: "c_1", title: "Renew passport", est_minutes: 30, scheduled_date: "2026-12-28", rollover_count: 2 }}];
+todayMod.renderCarryoverStrip();
+const carryRow = carryListEl.findAll((n) => n.className.includes("carryover-item"))[0];
+assert.equal(carryRow.tagName, "ARTICLE");
+const carryBar = carryRow.findAll((n) => n.className.includes("tb-card-actions"))[0];
+assert.ok(carryBar);
+const carryActs = carryBar.findAll((n) => n.className.includes("carryover-act-btn"));
+assert.equal(carryActs.length, 2);
+assert.ok(carryActs[0].className.includes("is-primary"));
+assert.equal(carryActs[0].textContent, "Today");
+assert.equal(carryActs[1].textContent, "Tomorrow");
+const carryMore = carryBar.findAll((n) => n.className.includes("tb-card-act-more"))[0];
+assert.ok(carryMore);
+assert.deepEqual(
+  carryMore._overflowItems().filter((i) => !i.divider).map((i) => [i.label, i.icon, i.tone || "default"]),
+  [["Backlog", "archive", "default"], ["Drop", "trash", "danger"]],
+);
 """
     res = subprocess.run(
         ["node", "--input-type=module", "-e", script],

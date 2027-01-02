@@ -425,13 +425,8 @@ export function renderStagedImports() {
         }
 
         const acctBox = el("div", {
+          className: "staged-import-acct",
           style: {
-            border: "1px solid var(--border)",
-            borderRadius: "10px",
-            padding: "0.85rem",
-            display: "flex",
-            flexDirection: "column",
-            gap: "0.65rem",
             opacity: included ? "1" : "0.55",
           },
         });

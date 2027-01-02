@@ -28,10 +28,15 @@ def _migrate_v3_schedule_local_address(conn: sqlite3.Connection) -> None:
     ensure_columns(conn, "schedule_items", (("local_address", "TEXT NOT NULL DEFAULT ''"),))
 
 
+def _migrate_v4_turn_proposals(conn: sqlite3.Connection) -> None:
+    ensure_columns(conn, "turns", (("proposals_json", "TEXT NOT NULL DEFAULT '[]'"),))
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
     Migration(2, "add_api_usage_table", _migrate_v2_api_usage_table),
     Migration(3, "add_schedule_local_address", _migrate_v3_schedule_local_address),
+    Migration(4, "add_turn_proposals", _migrate_v4_turn_proposals),
 )
 
 

@@ -29,7 +29,7 @@
     "z_index": ["--z-tabs", "--z-resizer", "--z-topbar", "--z-scrim", "--z-drawer", "--z-toast"]
   },
   "atom_classes": {
-    "surfaces": [".card", ".tb-card", ".card-well"],
+    "surfaces": [".card", ".tb-card", ".card-well", ".tb-card-actions", ".tb-card-drawer", ".tb-card-act", ".tb-card-act-more", ".tb-row-more-btn", ".tb-action-menu"],
     "buttons": [".btn", ".btn-sm", ".btn-primary", ".btn-secondary", ".btn-ghost", ".btn-danger", ".btn-danger-ghost", ".btn-ai", ".btn-loadable", ".btn[data-loading=\"true\"]", "progress.tb-spinner"],
     "icons": [".ui-icon", ".ui-icon-sm", ".ui-icon-md", ".ui-icon-lg", ".robot-icon", ".btn-icon", ".btn-icon-ghost", ".btn-icon-danger", ".btn-chip-close"],
     "toggles": ["input[type=\"checkbox\"][role=\"switch\"]", ".tb-switch", ".tb-switch-row", ".tb-segmented"],
@@ -111,13 +111,19 @@
       "settings",
       "bell",
       "share",
-      "flask"
+      "flask",
+      "memory",
+      "pause",
+      "play",
+      "archive",
+      "ban"
     ],
     "forbidden": ["sparkles", "star"]
   },
   "js_modules": {
     "ui.js": ["initToolboxUI", "printSection", "wireSortableTable", "sortRows", "wireCopyButtons", "...re-exports all modules"],
     "motion.js": ["initViewportSync", "commitTransition", "createQueryEpoch", "focusIfFinePointer", "isFinePointer", "prefersReducedMotion", "scrollIntoViewSafe", "animateExit", "canTransitionDisplay", "canTransitionTopLayerExit", "swapPanel", "preserveViewportState", "rafThrottle", "observeResize"],
+    "action_menu.js": ["openActionMenu", "closeActionMenu", "createCardActions", "createOverflowButton"],
     "icons.js": ["ICON_NAMES", "getUiBase", "tbIcon", "makeUiIcon", "TbIconElement", "registerIconElement"],
     "suite.js": ["initSuiteSwitcher", "TbSuiteMenuElement", "registerSuiteMenuElement"],
     "dialog.js": ["openDialog", "closeDialog", "confirmDialog", "attachBackdropDismiss", "initShortcutsDialog", "installCommandPolyfill"],
@@ -127,6 +133,7 @@
     "tz.js": ["detectBrowserTimezone", "getEffectiveTimezone", "syncTimezoneCookie", "getTimezoneHeaders", "initToolboxTimezone", "isValidIanaTimezone"],
     "push.js": ["renderPushSettingsSection", "syncPushSubscriptionOnLoad", "disablePushOnThisDevice", "detectDeviceLabel", "isIosBrowser", "isStandalonePwa", "getCurrentBrowserPushSubscription", "subIdForEndpoint", "urlBase64ToUint8Array"],
     "share.js": ["openShareModal", "renderShareSettingsSection"],
+    "memory.js": ["isMemoryEnabled", "getMemoryOrigin", "fetchMemoryDecks", "fetchMemoryRefs", "openRememberDialog"],
     "settings.js": ["TbSettingsModalElement", "registerSettingsModalElement", "initSettingsModal", "openSettingsModal"],
     "markdown.js": ["renderMarkdown", "renderInlineMarkdown", "copyText"],
     "url.js": ["safeHttpUrl"],

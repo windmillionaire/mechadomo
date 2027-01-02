@@ -61,6 +61,12 @@ class TroubleUpdatePayload(BaseModel):
     profile_id: str = ""
 
 
+class TTSPhrasePayload(BaseModel):
+    text: str
+    voice_dialect: str = "es-MX"
+    speed: str = "normal"
+
+
 @router.post("/api/speak/evaluate")
 async def speak_evaluate(
     request: Request,
@@ -96,10 +102,6 @@ async def speak_evaluate(
                 drill = rt.db.get_speak_drill(user["id"], drill_id)
                 if not drill or str(drill["profile_id"]) != str(found["id"]):
                     raise HTTPException(status_code=404, detail="Speaking drill not found in this profile.")
-            if card_id:
-                card = rt.db.get_card(user["id"], card_id)
-                if not card or str(card["profile_id"]) != str(found["id"]):
-                    raise HTTPException(status_code=404, detail="Card not found in this profile.")
             if video_id:
                 video = rt.db.get_video(user["id"], video_id) or rt.db.get_video_by_youtube_id(
                     user["id"], str(found["id"]), video_id
@@ -114,12 +116,6 @@ async def speak_evaluate(
             drill_prof = rt.db.get_profile(user["id"], str(drill["profile_id"]))
             if drill_prof:
                 return drill_prof
-        if card_id:
-            card = rt.db.get_card(user["id"], card_id)
-            if card:
-                card_prof = rt.db.get_profile(user["id"], str(card["profile_id"]))
-                if card_prof:
-                    return card_prof
         if video_id:
             video = rt.db.get_video(user["id"], video_id)
             if not video:
@@ -321,3 +317,35 @@ def update_trouble_spot(
     if not rt.db.toggle_trouble_spot_resolved(user["id"], trouble_id, body.resolved, profile_id=pid):
         raise HTTPException(status_code=404, detail="Trouble spot not found.")
     return {"ok": True}
+
+
+@router.post("/api/tts/phrase")
+def tts_phrase(
+    body: TTSPhrasePayload,
+    rt: AppRuntime = Depends(get_runtime),
+    user: dict[str, Any] = Depends(get_current_user),
+) -> FileResponse:
+    enforce_usage_caps(rt, user)
+    try:
+        wav_path, cached, usage = rt.tts.synthesize_or_get_cached(
+            user_id=user["id"],
+            text=body.text,
+            voice_dialect=body.voice_dialect,
+            speed=body.speed,
+        )
+    except AudioCoachError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    if not cached and usage:
+        rt.db.log_usage(
+            user_id=user["id"],
+            workflow="tts",
+            model=rt.cfg.tts_model,
+            input_tokens=usage.get("input_tokens", 0),
+            output_tokens=usage.get("output_tokens", 0),
+        )
+    return FileResponse(
+        wav_path,
+        media_type="audio/wav",
+        headers={"Cache-Control": "private, max-age=604800", "X-TTS-Cached": "1" if cached else "0"},
+    )

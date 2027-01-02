@@ -13,7 +13,7 @@ from app.config import Settings
 from app.db import Database
 from app.prompts import build_atlas_summary, list_lesson_artifacts, write_workspace_context
 from app.proposals import LearnProposalContext
-from app.routes.deps import check_usage_caps, make_proposal_ctx
+from app.routes.deps import check_usage_caps, get_memory_client, make_proposal_ctx
 from toolbox_core.agent_runner import ToolboxAgentRunner
 from toolbox_core.app_routes import TurnPrepResult, register_advisor_routes
 from toolbox_core.preferences import SuitePrefsDB
@@ -129,13 +129,20 @@ def register_learn_advisor_routes(
 
     def _proposal_ctx(
         user: dict[str, Any],
-        _request: Request,
+        request: Request,
         body: Any = None,
     ) -> LearnProposalContext:
         extra = dict(getattr(body, "model_extra", None) or {}) if body is not None else {}
         raw_lid = extra.get("lesson_id")
         clean_lid = str(raw_lid).strip() if raw_lid else None
-        return make_proposal_ctx(cfg, db, signer, user, lesson_id=clean_lid or None)
+        return make_proposal_ctx(
+            cfg,
+            db,
+            signer,
+            user,
+            lesson_id=clean_lid or None,
+            memory_client=get_memory_client(request),
+        )
 
     def _proposal_error_status(exc: ProposalError, ctx: Any) -> int:
         return int(getattr(ctx, "last_http_status", 0) or exc.status_code)

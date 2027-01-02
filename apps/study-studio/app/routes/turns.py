@@ -10,6 +10,7 @@ from typing import Any
 import sentry_sdk
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict
 
 from app.artifact_auth import ArtifactTokenSigner
 from app.config import Settings
@@ -40,9 +41,63 @@ from app.routes.deps import (
 from app.routes.schemas import TurnCreateRequest, TurnUpdateRequest
 from app.uploads import discover_artifacts
 from toolbox_core.agent_runner import ToolboxAgentRunner, format_recovery_transcript
+from toolbox_core.memory import (
+    SAVE_MEMORY_CARD_ACTION,
+    MemoryBridgeClient,
+    SaveMemoryCardPayload,
+    apply_save_memory_card,
+    undo_save_memory_card,
+)
 from toolbox_core.overrides import load_custom_prompt
+from toolbox_core.proposals import (
+    ProposalError,
+    ProposalRegistry,
+    ProposalUndoExpiredError,
+    extract_proposals_from_text,
+    normalize_proposal,
+)
 
 router = APIRouter()
+
+
+class _StudyProposalActionPayload(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    proposal_id: str = ""
+    proposal: dict[str, Any] | None = None
+    payload_overrides: dict[str, Any] | None = None
+    reason: str = ""
+
+
+def _build_study_proposal_registry(
+    *,
+    email: str,
+    client: MemoryBridgeClient,
+    deck_override: str = "",
+    source_url: str = "",
+) -> ProposalRegistry:
+    reg = ProposalRegistry(app_key="study", fence_tag="study-proposal", undo_window_seconds=10.0)
+    reg.register(
+        SAVE_MEMORY_CARD_ACTION,
+        schema=SaveMemoryCardPayload,
+        description="Save 1 or more spaced-repetition flashcards to Memory.",
+        apply_fn=lambda payload, _ctx: apply_save_memory_card(
+            payload,
+            email=email,
+            app_key="study",
+            client=client,
+            deck_override=deck_override,
+            source_url=source_url,
+        ),
+        undo_fn=lambda undo_payload, _ctx: undo_save_memory_card(
+            undo_payload,
+            email=email,
+            client=client,
+        ),
+        risk="low",
+        refresh_hints=("memory",),
+    )
+    return reg
 
 
 async def stream_topic_turn(
@@ -84,12 +139,14 @@ async def stream_topic_turn(
         )
         deltas: list[str] = []
         steps: list[dict[str, Any]] = []
+        proposals: list[dict[str, Any]] = []
         conv_id = topic["agy_conversation_id"]
         final_status = "ERROR"
         final_response = ""
         final_error = ""
         usage_obj: dict[str, Any] = {}
         duration_s = 0.0
+        mem_configured = bool(cfg.memory_configured)
 
         def _build_recovery_prompt() -> str:
             prior = [t for t in db.list_turns(topic_id) if t.get("id") != turn["id"]]
@@ -120,6 +177,7 @@ async def stream_topic_turn(
             "effort": effort,
         }
         if isinstance(agent_runner, ToolboxAgentRunner):
+            run_kwargs["user_email"] = user["email"]
             run_kwargs["fallback_prompt"] = _build_recovery_prompt
             if user_suite_notes:
                 run_kwargs["user_suite_notes"] = user_suite_notes
@@ -142,6 +200,25 @@ async def stream_topic_turn(
                     text = str(ev.get("text") or "")
                     deltas.append(text)
                     yield sse_event("delta", {"text": text})
+                elif etype == "proposal_building":
+                    yield sse_event(
+                        "proposal_building",
+                        {
+                            "building": bool(ev.get("building")),
+                            "count": int(ev.get("count") or 0),
+                            "titles": list(ev.get("titles") or []),
+                        },
+                    )
+                elif etype == "proposals":
+                    if mem_configured:
+                        items = [
+                            p
+                            for p in (ev.get("items") or [])
+                            if isinstance(p, dict)
+                            and str(p.get("action") or "").strip().lower() == SAVE_MEMORY_CARD_ACTION
+                        ]
+                        if items:
+                            proposals = items
                 elif etype == "step":
                     step = ev["step"]
                     idx = step.get("index")
@@ -170,6 +247,27 @@ async def stream_topic_turn(
                         )
                     final_status = str(ev.get("status") or "SUCCESS")
                     final_response = str(ev.get("response") or "".join(deltas))
+                    if mem_configured:
+                        ev_props = [
+                            p
+                            for p in (ev.get("proposals") or [])
+                            if isinstance(p, dict)
+                            and str(p.get("action") or "").strip().lower() == SAVE_MEMORY_CARD_ACTION
+                        ]
+                        if ev_props:
+                            proposals = ev_props
+                        elif not proposals and "```study-proposal" in final_response:
+                            cleaned, extracted, _bad = extract_proposals_from_text(
+                                final_response, "study-proposal"
+                            )
+                            filtered = [
+                                p
+                                for p in extracted
+                                if str(p.get("action") or "").strip().lower() == SAVE_MEMORY_CARD_ACTION
+                            ]
+                            if filtered:
+                                proposals = filtered
+                                final_response = cleaned
                     final_error = str(ev.get("error") or "")
                     raw_usage = ev.get("usage") or {}
                     if ev.get("usage_is_cumulative"):
@@ -201,6 +299,7 @@ async def stream_topic_turn(
                 status=final_status,
                 response_md=final_response or "".join(deltas),
                 steps=steps,
+                proposals=proposals,
                 error=final_error,
                 input_tokens=int(usage_obj.get("input_tokens") or 0),
                 output_tokens=int(usage_obj.get("output_tokens") or 0),
@@ -230,6 +329,7 @@ async def stream_topic_turn(
             "level": topic_level,
             "tutor_mode": topic_tutor_mode,
             "response": final_response or "".join(deltas),
+            "proposals": proposals,
             "error": final_error,
             "steps": steps,
             "usage": usage_obj,
@@ -304,6 +404,140 @@ async def cancel_turn(
         raise HTTPException(status_code=404, detail="Topic not found.")
     canceled = await agent_runner.cancel(topic_id)
     return {"canceled": canceled}
+
+
+def _study_mem_client(request: Request) -> MemoryBridgeClient:
+    attached = getattr(request.app.state, "memory_bridge_client", None)
+    if attached is not None and hasattr(attached, "is_configured"):
+        return attached
+    return MemoryBridgeClient(settings=get_settings(request))
+
+
+@router.post("/api/topics/{topic_id}/proposals/apply")
+def apply_topic_proposal(
+    request: Request,
+    topic_id: str,
+    body: _StudyProposalActionPayload,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = get_settings(request)
+    db = get_db(request)
+    topic = db.get_topic(topic_id, user["id"])
+    if not topic:
+        raise HTTPException(status_code=404, detail="Topic not found.")
+    mem_client = _study_mem_client(request)
+    if not mem_client.is_configured:
+        raise HTTPException(status_code=503, detail="Memory bridge is not configured.")
+
+    pid = (
+        body.proposal_id
+        or (str(body.proposal.get("id") or "") if isinstance(body.proposal, dict) else "")
+    ).strip()
+    found = db.find_turn_proposal(topic_id, pid) if pid else None
+    turn_id = found[0] if found else ""
+    if found is not None:
+        envelope = found[1]
+        if envelope.get("status") == "applied":
+            return {"ok": True, "already_applied": True, "proposal": envelope, "summary": "Already applied."}
+    elif isinstance(body.proposal, dict):
+        try:
+            envelope = normalize_proposal(body.proposal)
+        except ProposalError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    else:
+        raise HTTPException(status_code=404, detail="Proposal not found.")
+
+    deck_override = (
+        str(body.payload_overrides.get("deck") or "").strip()
+        if isinstance(body.payload_overrides, dict)
+        else ""
+    )
+    if deck_override:
+        updated_payload = dict(envelope.get("payload") or {})
+        updated_payload["deck"] = deck_override
+        envelope = {**envelope, "payload": updated_payload}
+
+    source_url = (
+        f"{cfg.study_origin.rstrip('/')}/#topic={topic_id}&turn={turn_id}"
+        if turn_id
+        else f"{cfg.study_origin.rstrip('/')}/#topic={topic_id}"
+    )
+    reg = _build_study_proposal_registry(
+        email=str(user["email"]),
+        client=mem_client,
+        deck_override=deck_override,
+        source_url=source_url,
+    )
+    try:
+        res = reg.apply_one(envelope, raise_on_error=True)
+    except ProposalError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    applied_prop = res["proposal"]
+    db.replace_turn_proposal(topic_id, str(applied_prop["id"]), applied_prop)
+    return {
+        "ok": True,
+        "action": applied_prop["action"],
+        "proposal": applied_prop,
+        "summary": res.get("summary", ""),
+        "undoable": bool(res.get("undoable")),
+        "undo_window_seconds": float(res.get("undo_window_seconds") or 0.0),
+        **dict(res.get("data") or {}),
+    }
+
+
+@router.post("/api/topics/{topic_id}/proposals/dismiss")
+def dismiss_topic_proposal(
+    request: Request,
+    topic_id: str,
+    body: _StudyProposalActionPayload,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    db = get_db(request)
+    if not db.get_topic(topic_id, user["id"]):
+        raise HTTPException(status_code=404, detail="Topic not found.")
+    pid = (
+        body.proposal_id
+        or (str(body.proposal.get("id") or "") if isinstance(body.proposal, dict) else "")
+    ).strip()
+    found = db.find_turn_proposal(topic_id, pid) if pid else None
+    if found is None:
+        raise HTTPException(status_code=404, detail="Proposal not found.")
+    reg = ProposalRegistry(app_key="study", fence_tag="study-proposal")
+    res = reg.dismiss_one(found[1], reason=body.reason)
+    db.replace_turn_proposal(topic_id, pid, res["proposal"])
+    return {"ok": True, "proposal": res["proposal"]}
+
+
+@router.post("/api/topics/{topic_id}/proposals/undo")
+def undo_topic_proposal(
+    request: Request,
+    topic_id: str,
+    body: _StudyProposalActionPayload,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    db = get_db(request)
+    if not db.get_topic(topic_id, user["id"]):
+        raise HTTPException(status_code=404, detail="Topic not found.")
+    mem_client = _study_mem_client(request)
+    if not mem_client.is_configured:
+        raise HTTPException(status_code=503, detail="Memory bridge is not configured.")
+    pid = (
+        body.proposal_id
+        or (str(body.proposal.get("id") or "") if isinstance(body.proposal, dict) else "")
+    ).strip()
+    found = db.find_turn_proposal(topic_id, pid) if pid else None
+    if found is None:
+        raise HTTPException(status_code=404, detail="Proposal not found.")
+    reg = _build_study_proposal_registry(email=str(user["email"]), client=mem_client)
+    try:
+        res = reg.undo_applied(found[1])
+    except ProposalUndoExpiredError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ProposalError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    db.replace_turn_proposal(topic_id, pid, res["proposal"])
+    return {"ok": True, "proposal": res["proposal"], "summary": res.get("summary", "")}
 
 
 @router.post("/api/topics/{topic_id}/turns")

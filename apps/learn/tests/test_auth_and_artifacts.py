@@ -174,10 +174,9 @@ def test_css_hidden_rule_and_cache_bust_parity() -> None:
     assert not (STATIC_DIR / "offline_queue.js").exists()
 
     assert 'viewBox="0 0 12 12"' not in html and "M2.5 2.5l7 7" not in js
-    assert 'id="card-mode-toggle"' in html and 'id="card-autofill-pane"' in html
-    assert 'id="card-autofill-dropzone"' in html and 'id="card-autofill-submit"' in html
-    assert "tb-segmented" in html and "attachAutofillPane" in js
-    assert "makeUiIcon(" in js and "runCardAutofill" in js
+    assert 'id="panel-review"' not in html and 'id="card-edit-dialog"' not in html
+    assert "openRememberDialog" in js and "isMemoryEnabled" in js and "fetchMemoryDecks" in js
+    assert "makeUiIcon(" in js
     assert "katex.min.css" in html and "katex.min.js" in html
     assert 'id="share-dialog"' in html and 'id="topbar-new-btn"' in html and 'id="shortcuts-dialog"' in html
     assert 'id="scroll-jump-controls"' in html and 'id="scroll-top-btn"' in html and 'id="scroll-bottom-btn"' in html

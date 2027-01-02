@@ -59,6 +59,7 @@ from suite.feedback import (
     list_feedback,
     resolve_feedback,
 )
+from suite.memory_migrate import run_memory_migrate
 from suite.process_ctl import (
     logs_app,
     reload_apps,
@@ -106,6 +107,7 @@ _SUBCOMMANDS = frozenset(
         "push-setup",
         "share-setup",
         "deploy",
+        "memory-migrate",
     }
 )
 
@@ -843,7 +845,7 @@ def _build_parser() -> _JSONArgumentParser:
         help="Fail if required linters/typecheckers (ruff, ty, node, oxlint, tsc) are unavailable.",
     )
 
-    # dev <app> [--port N] [--ephemeral|--no-ephemeral] [--email ...] [--dry-run]
+    # dev <app> [--port N] [--ephemeral|--no-ephemeral] [--email ...] [--sample [SCENARIO]] [--dry-run]
     p_dev = subparsers.add_parser(
         "dev",
         parents=[json_parent],
@@ -861,6 +863,26 @@ def _build_parser() -> _JSONArgumentParser:
         "--email",
         default="dev@example.com",
         help="Dev-bypass email address (default: dev@example.com).",
+    )
+    p_dev.add_argument(
+        "--sample",
+        nargs="?",
+        const="default",
+        default=None,
+        metavar="SCENARIO",
+        help="Auto-enter Sample Workspace on first browser load (default scenario, or e.g. rich/empty).",
+    )
+    p_dev.add_argument(
+        "--sample-role",
+        choices=("member", "admin"),
+        default="member",
+        help="Simulated role when --sample is enabled (default: member).",
+    )
+    p_dev.add_argument(
+        "--bootstrap-venv",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Auto-create/install apps/<dir>/.venv when missing (default: --bootstrap-venv).",
     )
     p_dev.add_argument(
         "--dry-run",
@@ -987,6 +1009,25 @@ def _build_parser() -> _JSONArgumentParser:
         action="store_true",
         default=False,
         help="Compute share host and commands without writing files.",
+    )
+
+    # memory-migrate [--source learn|language|all] [--dry-run]
+    p_mem = subparsers.add_parser(
+        "memory-migrate",
+        parents=[json_parent],
+        help="Idempotently migrate legacy Learn and Language Lab flashcards & FSRS state into Memory.",
+    )
+    p_mem.add_argument(
+        "--source",
+        choices=("learn", "language", "all"),
+        default="all",
+        help="Source app(s) to migrate from (default: all).",
+    )
+    p_mem.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Inspect source databases and report planned counts without writing to memory.db.",
     )
 
     # deploy [show|init|set|run]
@@ -2030,6 +2071,9 @@ def _dispatch(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, Any]
             port=args.port,
             ephemeral=args.ephemeral,
             email=args.email,
+            sample=args.sample,
+            sample_role=args.sample_role,
+            bootstrap_venv=args.bootstrap_venv,
             dry_run=args.dry_run,
         )
         return _status_to_exit_code(payload), payload, False
@@ -2069,6 +2113,14 @@ def _dispatch(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, Any]
             all_apps=args.all_apps,
             share_host=args.share_host,
             apply_apps=args.apply_apps,
+            dry_run=args.dry_run,
+        )
+        return _status_to_exit_code(payload), payload, False
+
+    if cmd == "memory-migrate":
+        payload = run_memory_migrate(
+            root,
+            source=args.source,
             dry_run=args.dry_run,
         )
         return _status_to_exit_code(payload), payload, False
@@ -2225,6 +2277,7 @@ def _render_human(args: argparse.Namespace, payload: dict[str, Any]) -> None:
         "wake-setup",
         "push-setup",
         "share-setup",
+        "memory-migrate",
     }:
         emit_agent_result(payload, json_output=True)
     else:

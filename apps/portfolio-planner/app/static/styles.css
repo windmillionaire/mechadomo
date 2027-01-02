@@ -324,9 +324,8 @@
   .callout {
     padding: 0.75rem 0.95rem;
     border-radius: var(--radius-sm);
-    border: 1px solid var(--border);
-    border-left: 4px solid var(--accent);
-    background: var(--surface);
+    border: 1px solid var(--accent-border);
+    background: var(--accent-tint);
     display: flex;
     flex-direction: column;
     gap: 0.2rem;
@@ -334,18 +333,18 @@
   }
 
   .callout.warn {
-    border-left-color: var(--warm);
-    background: color-mix(in oklab, var(--warm) 7%, var(--surface));
+    border-color: var(--warm-border);
+    background: var(--warm-tint);
   }
 
   .callout.ok {
-    border-left-color: var(--ok);
-    background: color-mix(in oklab, var(--ok) 7%, var(--surface));
+    border-color: var(--ok-border);
+    background: var(--ok-tint);
   }
 
   .callout.info {
-    border-left-color: var(--info);
-    background: color-mix(in oklab, var(--info) 7%, var(--surface));
+    border-color: color-mix(in oklab, var(--info) 36%, var(--border));
+    background: var(--info-soft);
   }
 
   /* Allocation & Drift Charts */
@@ -937,10 +936,20 @@
     max-width: 158px;
   }
 
+  .account-card-actions {
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0.45rem;
+    flex-shrink: 0;
+  }
+
+  .account-card-total {
+    font-size: 1.05rem;
+    white-space: nowrap;
+  }
+
   .holding-mobile-head-val,
   .holding-mobile-meta,
-  .holding-mobile-classify-btn,
-  .holding-mobile-accounts-btn,
   .holdings-mobile-import-btn,
   .holdings-mobile-filters-btn {
     display: none;
@@ -976,9 +985,59 @@
     padding: 0.16rem 0.32rem;
   }
 
-  .holding-actions-bar {
-    flex-wrap: nowrap;
+  /* Compact inline table-row actions on desktop; morphs to flush .tb-card-actions on stacked cards (<560px) */
+  .holding-card-actions {
+    margin: 0;
+    border-top: 0;
+    background: transparent;
+    border-radius: 0;
+    overflow: visible;
     justify-content: flex-end;
+    align-items: center;
+    gap: 0.3rem;
+  }
+
+  .holding-card-actions > .tb-card-act {
+    flex: 0 0 auto;
+    min-block-size: max(30px, var(--target-size));
+    min-inline-size: max(30px, var(--target-size));
+    padding: 0 0.52rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xs);
+    font-size: 0.78rem;
+  }
+
+  .holding-card-actions > .tb-card-act.is-ai,
+  .holding-card-actions > .tb-card-act.is-primary {
+    border-color: var(--accent-border);
+  }
+
+  .holding-card-actions > .tb-card-act-more {
+    margin-inline-start: 0;
+    flex: 0 0 max(30px, var(--target-size));
+    padding: 0;
+    border-color: transparent;
+  }
+
+  .holding-card-actions > .tb-card-act-more[aria-expanded="true"] {
+    background: var(--surface-2);
+    color: var(--text);
+  }
+
+  @media (hover: hover) {
+    .holding-card-actions > .tb-card-act-more:hover:where(:not(:disabled, [aria-disabled="true"])) {
+      background: var(--surface-2);
+      color: var(--text);
+    }
+  }
+
+  .staged-import-acct {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 0.85rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
   }
 
   .table-wrapper td.actions-cell,
@@ -1038,7 +1097,7 @@
     }
   }
 
-  @container (width < 680px) {
+  @container (width < 560px) {
     .table-wrapper.compact-table tbody th,
     .tb-table-wrapper.compact-table tbody th {
       min-width: 0;
@@ -1054,6 +1113,7 @@
     .table-wrapper.stackable tbody td .row-inline,
     .tb-table-wrapper.stackable tbody td .row-inline {
       justify-content: flex-end;
+      flex-wrap: wrap;
     }
 
     .table-wrapper.stackable tbody td .snapshot-rec-cell,
@@ -1061,7 +1121,7 @@
       align-items: flex-end;
     }
 
-    /* Full-width mobile holding cards matching Option A */
+    /* Full-width mobile holding cards matching Option A + canonical flush .tb-card-actions footer */
     :is(.holdings-account-table, .holdings-consolidated-table) .holding-th-row {
       display: flex;
       align-items: flex-start;
@@ -1104,8 +1164,7 @@
     }
 
     :is(.holdings-account-table, .holdings-consolidated-table) td.holding-col-tags,
-    :is(.holdings-account-table, .holdings-consolidated-table) td.holding-col-accounts,
-    :is(.holdings-account-table, .holdings-consolidated-table) td.holding-col-actions {
+    :is(.holdings-account-table, .holdings-consolidated-table) td.holding-col-accounts {
       display: block;
       padding: 0.45rem 0.75rem;
       border-top: 0;
@@ -1113,8 +1172,7 @@
     }
 
     :is(.holdings-account-table, .holdings-consolidated-table) td.holding-col-tags::before,
-    :is(.holdings-account-table, .holdings-consolidated-table) td.holding-col-accounts::before,
-    :is(.holdings-account-table, .holdings-consolidated-table) td.holding-col-actions::before {
+    :is(.holdings-account-table, .holdings-consolidated-table) td.holding-col-accounts::before {
       display: none;
     }
 
@@ -1132,43 +1190,65 @@
       max-inline-size: 100%;
     }
 
-    .holdings-account-table .holding-actions-bar {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
-      gap: 0.45rem;
-      inline-size: 100%;
+    :is(.holdings-account-table, .holdings-consolidated-table, .whatif-saved-table) td.actions-cell {
+      display: block;
+      padding: 0;
+      border-top: 0;
+      text-align: start;
     }
 
-    .holdings-consolidated-table .holding-actions-bar {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 0.45rem;
-      inline-size: 100%;
+    :is(.holdings-account-table, .holdings-consolidated-table, .whatif-saved-table) td.actions-cell::before {
+      display: none;
     }
 
-    :is(.holdings-account-table, .holdings-consolidated-table) .holding-mobile-classify-btn,
-    :is(.holdings-account-table, .holdings-consolidated-table) .holding-mobile-accounts-btn {
-      display: inline-flex;
-      justify-content: center;
+    :is(.holdings-account-table, .holdings-consolidated-table, .whatif-saved-table) .holding-card-actions {
+      margin: 0;
+      gap: 0;
+      border-top: 1px solid var(--border);
+      background: var(--surface-2);
+      border-radius: 0;
+      overflow: hidden;
+      justify-content: flex-start;
+      align-items: stretch;
     }
 
-    :is(.holdings-account-table, .holdings-consolidated-table) .holding-actions-bar > .btn {
-      inline-size: 100%;
-      min-inline-size: 0;
+    :is(.holdings-account-table, .holdings-consolidated-table, .whatif-saved-table) .holding-card-actions > .tb-card-act {
+      border: 0;
+      border-radius: 0;
+      border-inline-end: 1px solid var(--border);
       min-block-size: 44px;
-      justify-content: center;
-      padding-inline: 0.45rem;
-      font-size: 0.82rem;
+      font-size: 0.8125rem;
     }
 
-    :is(.holdings-account-table, .holdings-consolidated-table) .holding-edit-btn {
-      border: 1px solid var(--border);
-      background: var(--surface);
-    }
-
-    :is(.holdings-account-table, .holdings-consolidated-table) .holding-del-btn {
+    :is(.holdings-account-table, .holdings-consolidated-table, .whatif-saved-table) .holding-card-actions > .tb-card-act:not(.tb-card-act-more) {
+      flex: 1 1 0;
       min-inline-size: 44px;
+      padding: 0 0.75rem;
+    }
+
+    :is(.holdings-account-table, .holdings-consolidated-table, .whatif-saved-table) .holding-card-actions > .tb-card-act:not(.tb-card-act-more):has(+ .tb-card-act-more) {
+      border-inline-end: 0;
+    }
+
+    :is(.holdings-account-table, .holdings-consolidated-table, .whatif-saved-table) .holding-card-actions > .tb-card-act-more {
+      flex: 0 0 48px;
+      min-inline-size: 48px;
       min-block-size: 44px;
+      margin-inline-start: 0;
+      border-inline-start: 1px solid var(--border);
+      border-inline-end: 0;
+    }
+
+    :is(.holdings-account-table, .holdings-consolidated-table, .whatif-saved-table) .holding-card-actions > .tb-card-act-more[aria-expanded="true"] {
+      background: var(--surface);
+      color: var(--text);
+    }
+
+    @media (hover: hover) {
+      :is(.holdings-account-table, .holdings-consolidated-table, .whatif-saved-table) .holding-card-actions > .tb-card-act-more:hover:where(:not(:disabled, [aria-disabled="true"])) {
+        background: var(--surface);
+        color: var(--text);
+      }
     }
   }
 
@@ -1211,30 +1291,98 @@
   }
 
   .checklist-item {
-    padding: 0.75rem 0.85rem;
+    --tb-card-pad-x: 0px;
+    --tb-card-pad-b: 0px;
+    --tb-card-radius: 0px;
     border-top: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    background: var(--surface);
+  }
+
+  .checklist-item:last-child {
+    --tb-card-radius: var(--radius-sm);
+  }
+
+  .checklist-item-body {
+    padding: 0.75rem 0.85rem;
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
-    gap: 0.7rem;
+    gap: 0.55rem;
     align-items: start;
   }
 
   .checklist-item.completed {
-    opacity: 0.68;
     background: color-mix(in oklab, var(--ok) 5%, var(--surface));
   }
 
-  .checklist-item input[type="checkbox"] {
-    width: 19px;
-    height: 19px;
-    margin-top: 0.15rem;
+  .checklist-item.completed .checklist-item-body {
+    opacity: 0.72;
+  }
+
+  .checklist-check-wrap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-inline-size: max(28px, var(--target-size));
+    min-block-size: max(28px, var(--target-size));
+    margin: -0.2rem 0 0 -0.25rem;
     cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .checklist-item input[type="checkbox"] {
+    inline-size: 18px;
+    block-size: 18px;
+    margin: 0;
+    cursor: pointer;
+  }
+
+  .checklist-card-actions > .tb-card-actions-meta {
+    padding: 0;
+    margin-inline-end: 0;
+  }
+
+  .checklist-card-actions .tb-copy-chip {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    min-block-size: max(36px, var(--target-size));
+    padding: 0 0.85rem;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--muted);
+  }
+
+  @media (hover: hover) {
+    .checklist-card-actions .tb-copy-chip:hover:where(:not(:disabled)) {
+      background: var(--surface);
+      color: var(--text);
+    }
+  }
+
+  .checklist-card-actions .tb-copy-chip:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -3px;
+    color: var(--text);
+  }
+
+  .checklist-card-actions .tb-copy-chip[data-copied="true"] {
+    background: var(--ok-tint);
+    color: var(--ok);
+  }
+
+  .checklist-card-actions .tb-copy-chip[data-copy-failed="true"] {
+    background: var(--danger-tint);
+    color: var(--danger);
   }
 
   .checklist-meta {
     display: flex;
     flex-direction: column;
     gap: 0.3rem;
+    min-inline-size: 0;
   }
 
   .checklist-inline-input {
@@ -2092,7 +2240,12 @@
 
   /* ===== PORTFOLIO-1: Deterministic Cash-Flow & Tax-Aware Rebalance Worksheet ===== */
   .rebalance-worksheet-card {
+    --tb-card-pad-x: 1.05rem;
+    --tb-card-pad-b: 1.05rem;
+    --tb-card-radius: var(--radius);
+    border-radius: var(--tb-card-radius);
     padding: 0;
+    gap: 0;
   }
 
   .worksheet-summary {
@@ -2120,12 +2273,11 @@
   }
 
   .worksheet-body {
-    padding: 0 1.05rem 1.05rem;
+    padding: 0.9rem var(--tb-card-pad-x) var(--tb-card-pad-b);
     display: flex;
     flex-direction: column;
     gap: 0.85rem;
     border-top: 1px solid var(--border);
-    padding-top: 0.9rem;
   }
 
   .worksheet-form {
@@ -2151,14 +2303,12 @@
     padding: 0.62rem 0.8rem;
     border-radius: var(--radius-sm);
     border: 1px solid var(--accent-border);
-    border-inline-start: 3px solid var(--accent);
     background: var(--accent-tint);
     font-size: 0.82rem;
   }
 
   .worksheet-callout.is-warm {
     border-color: var(--warm-border);
-    border-inline-start-color: var(--warm);
     background: var(--warm-tint);
   }
 
@@ -2291,19 +2441,161 @@
   }
 
   .worksheet-order-row {
-    padding: 0.65rem 0.8rem;
-    border-bottom: 1px solid var(--border);
+    --tb-card-pad-x: 0px;
+    --tb-card-pad-b: 0px;
+    --tb-card-radius: 0px;
+    border-top: 1px solid var(--border);
     display: flex;
     flex-direction: column;
-    gap: 0.28rem;
+    gap: 0;
+    background: var(--surface);
   }
 
   .worksheet-order-row:last-child {
-    border-bottom: 0;
+    --tb-card-radius: var(--radius-sm);
   }
 
-  .worksheet-footer {
-    padding-top: 0.25rem;
+  .draft-order-body {
+    padding: 0.7rem 0.85rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.28rem;
+    min-inline-size: 0;
+  }
+
+  .draft-order-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.75rem;
+  }
+
+  .draft-order-primary {
+    gap: 0.4rem;
+    min-inline-size: 0;
+  }
+
+  .draft-order-shares {
+    font-size: 0.8rem;
+  }
+
+  .draft-order-sleeve {
+    font-size: 0.78rem;
+    font-weight: 550;
+  }
+
+  .draft-order-rationale {
+    font-size: 0.83rem;
+    line-height: 1.4;
+  }
+
+  .draft-order-tax {
+    font-size: 0.78rem;
+    line-height: 1.38;
+  }
+
+  .draft-order-actions > .tb-copy-chip {
+    flex: 0 0 auto;
+    border: 0;
+    border-inline-end: 1px solid var(--border);
+    border-radius: 0;
+    background: transparent;
+    min-block-size: max(36px, var(--target-size));
+    padding: 0 0.85rem;
+    font-family: inherit;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--muted);
+    gap: 0.4rem;
+  }
+
+  .draft-order-actions > .tb-copy-chip .draft-order-copy-code {
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    color: var(--text);
+  }
+
+  @media (hover: hover) {
+    .draft-order-actions > .tb-copy-chip:hover:where(:not(:disabled)) {
+      background: var(--surface);
+      color: var(--text);
+    }
+  }
+
+  .draft-order-actions > .tb-copy-chip:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -3px;
+    color: var(--text);
+  }
+
+  .draft-order-actions > .tb-copy-chip[data-copied="true"] {
+    background: var(--ok-tint);
+    color: var(--ok);
+  }
+
+  .draft-order-actions > .tb-copy-chip[data-copied="true"] .draft-order-copy-code {
+    color: var(--ok);
+  }
+
+  .draft-order-actions > .tb-copy-chip[data-copy-failed="true"] {
+    background: var(--danger-tint);
+    color: var(--danger);
+  }
+
+  .draft-order-actions > .tb-copy-chip[data-copy-failed="true"] .draft-order-copy-code {
+    color: var(--danger);
+  }
+
+  @media (max-width: 640px), (pointer: coarse) {
+    .draft-order-actions > .tb-copy-chip {
+      flex: 1 1 0;
+      min-block-size: 44px;
+      min-inline-size: 44px;
+      border-inline-end: 0;
+      padding-inline: 0.75rem;
+    }
+
+    .checklists-card-actions > .tb-card-act:not([hidden]):not(:has(~ .tb-card-act:not([hidden]))) {
+      border-inline-end: 0;
+    }
+  }
+
+  .worksheet-policy-meta {
+    margin: 0;
+    font-size: 0.78rem;
+    line-height: 1.4;
+  }
+
+  .worksheet-policy-meta:empty {
+    display: none;
+  }
+
+  .saved-plan-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.55rem 0.75rem;
+    padding-top: 0.15rem;
+  }
+
+  .saved-plan-select {
+    flex: 1 1 240px;
+    min-inline-size: 0;
+    max-inline-size: 420px;
+  }
+
+  .saved-plan-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+  }
+
+  .checklists-empty-hint {
+    margin: 0;
+    font-size: 0.86rem;
   }
 
   /* ===== PORTFOLIO-2: 3-Lens Portfolio X-Ray ===== */
@@ -2672,28 +2964,21 @@
     }
 
     #ws-preset-chips {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      display: flex;
+      flex-wrap: wrap;
       gap: 0.45rem;
       inline-size: 100%;
     }
 
     #ws-preset-chips .tb-chip {
+      flex: 1 1 auto;
       justify-content: center;
-      inline-size: 100%;
       min-inline-size: 0;
-      padding-inline: 0.35rem;
+      padding-inline: 0.7rem;
     }
 
     .worksheet-summary-strip {
       grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    .worksheet-footer .row-inline {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
-      gap: 0.5rem;
-      inline-size: 100%;
     }
   }
 
@@ -2767,7 +3052,9 @@
     }
 
     .card {
-      padding: 0.85rem;
+      --tb-card-pad-t: 0.85rem;
+      --tb-card-pad-x: 0.85rem;
+      --tb-card-pad-b: 0.85rem;
     }
 
     .review-ribbon {
@@ -2850,6 +3137,63 @@
     .alloc-bar-row.clickable {
       padding: 0.55rem 0.72rem 0.2rem;
       margin: 0;
+    }
+
+    .alloc-bar-row.is-child {
+      border-left: 1px solid var(--border);
+      padding-left: 0.72rem;
+      margin-left: 0.5rem;
+    }
+
+    /* Account card header & >= 44px mobile touch targets */
+    .staged-import-acct {
+      border: 0;
+      border-top: 1px solid var(--border);
+      border-radius: 0;
+      padding: 0.75rem 0 0;
+    }
+
+    .account-card > .card-header {
+      gap: 0.5rem;
+    }
+
+    .account-card-actions {
+      inline-size: 100%;
+      justify-content: flex-end;
+    }
+
+    .account-card-total {
+      margin-inline-end: auto;
+    }
+
+    .account-add-holding-btn,
+    .btn-icon,
+    .tb-row-more-btn,
+    .tb-copy-chip,
+    .checklist-inline-input {
+      min-block-size: 44px;
+    }
+
+    .btn-icon,
+    .tb-row-more-btn,
+    .tb-copy-chip {
+      min-inline-size: 44px;
+    }
+
+    .checklist-check-wrap {
+      min-inline-size: 44px;
+      min-block-size: 44px;
+      margin: -0.45rem 0 0 -0.45rem;
+    }
+
+    .checklist-card-actions .tb-copy-chip {
+      min-block-size: 44px;
+      padding: 0 0.7rem;
+    }
+
+    .checklist-exec-input {
+      max-width: none;
+      flex: 1 1 140px;
     }
 
     .alloc-bar-head {
@@ -2990,6 +3334,8 @@
     }
 
     .rebalance-worksheet-card {
+      --tb-card-pad-x: 0.85rem;
+      --tb-card-pad-b: 0.85rem;
       padding: 0;
     }
 
@@ -2998,11 +3344,55 @@
     }
 
     .worksheet-body {
-      padding: 0.75rem 0.85rem 0.85rem;
+      padding: 0.75rem var(--tb-card-pad-x) var(--tb-card-pad-b);
+    }
+
+    .saved-plan-toolbar {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0.5rem;
+    }
+
+    .saved-plan-select {
+      flex: none;
+      inline-size: 100%;
+      max-inline-size: none;
+      min-block-size: 44px;
+    }
+
+    .saved-plan-actions {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      gap: 0.45rem;
+      inline-size: 100%;
+    }
+
+    .saved-plan-actions > .btn {
+      min-block-size: 44px;
+      padding-inline: 0.65rem;
     }
 
     .review-step-items {
       padding-inline-start: 0.1rem;
+    }
+  }
+
+  @media (max-width: 600px) {
+    /* Eliminate double-nested card borders once stackable tables collapse (<560px container) */
+    .card :is(.table-wrapper, .tb-table-wrapper).stackable {
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      overflow: visible;
+      max-block-size: none;
+    }
+
+    .card :is(.table-wrapper, .tb-table-wrapper).stackable tr {
+      margin: 0 0 0.6rem 0;
+    }
+
+    .card :is(.table-wrapper, .tb-table-wrapper).stackable tr:last-child {
+      margin-bottom: 0;
     }
   }
 
@@ -3049,6 +3439,7 @@
     dialog,
     .btn,
     .btn-icon,
+    .tb-card-actions,
     .tb-copy-chip,
     #saved-plan-select {
       display: none !important;

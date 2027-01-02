@@ -146,8 +146,7 @@ export function isDecisionBusy(dec) {
     if (k.startsWith(prefix)) return true;
   }
   return Boolean(
-    state.generatingOptionsFor === dec.id ||
-      state.refiningOptionFor === dec.id ||
+    state.refiningOptionFor === dec.id ||
       Boolean(state.refiningOptionId) ||
       state.generatingPrioritiesFor === dec.id ||
       state.refiningPriorityFor === dec.id ||
@@ -170,7 +169,6 @@ export function busyReasonForDecision(dec) {
   ]) {
     if (state.guideLoading.has(guideKey(dec.id, stepKey))) return label;
   }
-  if (state.generatingOptionsFor === dec.id) return "Drafting options…";
   if (state.refiningOptionFor === dec.id || state.refiningOptionId) return "Refining option…";
   if (state.generatingPrioritiesFor === dec.id) return "Drafting priorities…";
   if (state.refiningPriorityFor === dec.id) return "Refining priority…";

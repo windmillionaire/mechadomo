@@ -2,10 +2,12 @@ import {
   closeDialog,
   focusIfFinePointer,
   initChatComposer,
+  openActionMenu,
   openDialog,
+  openRememberDialog,
   showToast,
 } from "toolbox-ui";
-import { api, syncTimezoneCookie } from "./api.js";
+import { api, memoryApiFetch, syncTimezoneCookie } from "./api.js";
 import {
   confirmLeavePracticeTestIfNeeded,
   isTrustedArtifactMessage,
@@ -16,7 +18,7 @@ import {
   syncArtifactMobileHeader,
   syncUploadPreviewActions,
 } from "./artifacts.js";
-import { sendPrompt } from "./chat.js";
+import { scrollToAndHighlightTurn, sendPrompt } from "./chat.js";
 import {
   closePopover,
   els,
@@ -49,7 +51,11 @@ import {
   STUDY_SHEET_PATH,
   syncUrlHash,
 } from "./state.js";
-import { printCornellStudySheet } from "./study_sheet.js";
+import {
+  getOpenMistakeRules,
+  getPinnedTurns,
+  printCornellStudySheet,
+} from "./study_sheet.js";
 import {
   deleteTopicById,
   ensureActiveTopicForComposer,
@@ -76,6 +82,60 @@ const HINT_LADDER_PROMPTS = {
   twin: "Show me a complete worked twin problem with different numbers using the same method, so I can apply the pattern to solve my own problem.",
   reveal: "Reveal the complete worked solution and verified final answer for this problem step by step.",
 };
+
+/**
+ * Wire click + ArrowDown keyboard trigger behavior on a static `⋯` button onto the shared action menu.
+ * @param {HTMLButtonElement | null} btn
+ * @param {() => import("toolbox-ui").ActionMenuItem[]} getItems
+ * @param {string} ariaLabel
+ */
+function wireStaticActionMenuButton(btn, getItems, ariaLabel) {
+  if (!btn) return;
+  btn.setAttribute("aria-haspopup", "menu");
+  btn.setAttribute("aria-expanded", "false");
+  btn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    openActionMenu(btn, getItems(), {
+      ariaLabel,
+      align: "end",
+      keyboard: ev.detail === 0,
+    });
+  });
+  btn.addEventListener("keydown", (ev) => {
+    if (ev.key !== "ArrowDown") return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    openActionMenu(btn, getItems(), {
+      ariaLabel,
+      align: "end",
+      keyboard: true,
+    });
+  });
+}
+
+async function printPracticeTestMode(mode) {
+  const slug = getActivePracticeTestSlug();
+  const topicId = state.activeTopicId;
+  if (!slug || !topicId || !els.artifactFrame.contentWindow) return;
+  if (mode === "worksheet-key") {
+    const activeArt = state.artifacts.find((a) => a.slug === slug);
+    if (activeArt?.test_meta?.status === "graded") {
+      postToArtifactFrame({ type: "study-studio:print", mode: "worksheet-key" });
+      return;
+    }
+    try {
+      const answerKey = await api(
+        `/api/topics/${encodeURIComponent(topicId)}/tests/${encodeURIComponent(slug)}/answer-key`,
+      );
+      if (state.activeTopicId !== topicId || getActivePracticeTestSlug() !== slug) return;
+      postToArtifactFrame({ type: "study-studio:print", mode: "worksheet-key", answerKey });
+    } catch (err) {
+      showToast(err?.message || "Could not load answer key for printing.", { tone: "danger" });
+    }
+    return;
+  }
+  postToArtifactFrame({ type: "study-studio:print", mode });
+}
 
 export function initEvents() {
   // Keyboard `/` focus shortcut
@@ -131,43 +191,153 @@ export function initEvents() {
     openTopicDialog("create");
   });
   els.emptyNewTopicBtn.addEventListener("click", () => openTopicDialog("create"));
-  els.renameTopicBtn.addEventListener("click", () => {
-    closePopover(els.topicActionsMenu);
-    setDrawerOpen(false);
-    openTopicDialog("rename");
-  });
-  els.deleteTopicBtn.addEventListener("click", async () => {
-    closePopover(els.topicActionsMenu);
-    setDrawerOpen(false);
-    await deleteTopicById(state.activeTopicId, state.activeTopic?.title);
-  });
 
-  // Mobile Study Tool Switcher sheet & overflow menu
+  // Current topic overflow menu (shared toolbox-ui action menu)
+  wireStaticActionMenuButton(
+    els.topicActionsBtn,
+    () => {
+      /** @type {import("toolbox-ui").ActionMenuItem[]} */
+      const items = [
+        {
+          label: "Rename topic",
+          icon: "edit",
+          onSelect: () => {
+            setDrawerOpen(false);
+            openTopicDialog("rename");
+          },
+        },
+        {
+          label: "Export transcript (.md)",
+          icon: "download",
+          href: state.activeTopicId
+            ? `/api/topics/${encodeURIComponent(state.activeTopicId)}/export?format=md`
+            : undefined,
+          disabled: !state.activeTopicId,
+          onSelect: () => {
+            setDrawerOpen(false);
+          },
+        },
+        {
+          label: "Print transcript",
+          icon: "external",
+          onSelect: () => {
+            if (!state.activeTopicId) return;
+            setDrawerOpen(false);
+            window.print();
+          },
+        },
+        { divider: true },
+        {
+          label: "Delete topic",
+          icon: "trash",
+          tone: "danger",
+          onSelect: () => {
+            setDrawerOpen(false);
+            void deleteTopicById(state.activeTopicId, state.activeTopic?.title);
+          },
+        },
+      ];
+      return items;
+    },
+    "Topic actions",
+  );
+
+  // Mobile Study Tool Switcher sheet & shared overflow menu
   els.artifactSwitcherBtn?.addEventListener("click", () => {
     renderArtifactPickerDialog();
     openDialog(els.artifactPickerDialog);
   });
   els.artifactPickerClose?.addEventListener("click", () => closeDialog(els.artifactPickerDialog));
-  els.artifactMoreAttach?.addEventListener("click", () => {
-    closePopover(els.artifactMorePopover);
-    els.artifactAttachBtn?.click();
-  });
-  els.artifactMoreDownload?.addEventListener("click", () => {
-    closePopover(els.artifactMorePopover);
-  });
-  els.artifactMorePrint?.addEventListener("click", () => {
-    closePopover(els.artifactMorePopover);
-    els.artifactPrintBtn?.click();
-  });
-  els.artifactMoreExportPinned?.addEventListener("click", () => {
-    closePopover(els.artifactMorePopover);
-    if (!state.activeTopicId) return;
-    window.location.href = `/api/topics/${encodeURIComponent(state.activeTopicId)}/export?format=md&pinned_only=1`;
-  });
-  els.artifactMoreReload?.addEventListener("click", () => {
-    closePopover(els.artifactMorePopover);
-    els.artifactReloadBtn?.click();
-  });
+
+  wireStaticActionMenuButton(
+    els.artifactMoreBtn,
+    () => {
+      const p = state.activePreviewPath || "";
+      const isUpload = p.startsWith("uploads/");
+      const isErrorLog = p === ERROR_LOG_PATH;
+      const isStudySheet = p === STUDY_SHEET_PATH;
+      const testSlug = getActivePracticeTestSlug();
+      const activeTestArt = testSlug ? state.artifacts.find((a) => a.slug === testSlug) : null;
+      const isGradedTest = activeTestArt?.test_meta?.status === "graded";
+      const isGenericHtmlArtifact = p.startsWith("artifacts/") && p.toLowerCase().endsWith(".html") && !testSlug;
+      const pinnedCount = getPinnedTurns().length;
+      const openRulesCount = getOpenMistakeRules().length;
+
+      /** @type {import("toolbox-ui").ActionMenuItem[]} */
+      const items = [];
+      if (isUpload) {
+        const fname = p.slice("uploads/".length);
+        const attached = state.pendingAttachments.includes(fname);
+        const rec = state.uploads.find((u) => u.filename === fname);
+        const dlHref = rec && state.activeTopicId
+          ? `/api/topics/${encodeURIComponent(state.activeTopicId)}/uploads/${encodeURIComponent(rec.id)}/download`
+          : "";
+        items.push({
+          label: attached ? "Attached to Chat" : "Attach to Chat",
+          icon: attached ? "check" : "upload",
+          onSelect: () => els.artifactAttachBtn?.click(),
+        });
+        items.push(
+          dlHref
+            ? {
+              label: "Download",
+              icon: "download",
+              href: dlHref,
+            }
+            : {
+              label: "Download",
+              icon: "download",
+              onSelect: () => els.artifactDownloadBtn?.click(),
+            },
+        );
+      }
+      if (isStudySheet || isErrorLog || isGenericHtmlArtifact) {
+        items.push({
+          label: "Print",
+          icon: "external",
+          onSelect: () => els.artifactPrintBtn?.click(),
+        });
+      }
+      if (testSlug) {
+        items.push(
+          {
+            label: "Print Blank Worksheet",
+            icon: "external",
+            onSelect: () => void printPracticeTestMode("worksheet"),
+          },
+          {
+            label: "Print Worksheet + Key",
+            icon: "external",
+            onSelect: () => void printPracticeTestMode("worksheet-key"),
+          },
+        );
+        if (isGradedTest) {
+          items.push({
+            label: "Print Graded Report",
+            icon: "external",
+            onSelect: () => void printPracticeTestMode("graded"),
+          });
+        }
+      }
+      if (isStudySheet && (pinnedCount > 0 || openRulesCount > 0) && state.activeTopicId) {
+        items.push({
+          label: "Export .md",
+          icon: "download",
+          href: `/api/topics/${encodeURIComponent(state.activeTopicId)}/export?format=md&pinned_only=1`,
+        });
+      }
+      if (p && !isStudySheet) {
+        if (items.length > 0) items.push({ divider: true });
+        items.push({
+          label: "Reload",
+          icon: "retry",
+          onSelect: () => els.artifactReloadBtn?.click(),
+        });
+      }
+      return items;
+    },
+    "Study tool actions",
+  );
 
   // Topic bar controls (level, tutor mode)
   els.levelSelect.addEventListener("change", async () => {
@@ -428,20 +598,6 @@ export function initEvents() {
     setArtifactPaneCollapsed(true);
   });
 
-  els.exportTopicBtn?.addEventListener("click", () => {
-    if (!state.activeTopicId) return;
-    closePopover(els.topicActionsMenu);
-    setDrawerOpen(false);
-    window.location.href = `/api/topics/${encodeURIComponent(state.activeTopicId)}/export?format=md`;
-  });
-
-  els.printTopicBtn?.addEventListener("click", () => {
-    if (!state.activeTopicId) return;
-    closePopover(els.topicActionsMenu);
-    setDrawerOpen(false);
-    window.print();
-  });
-
   els.artifactPrintBtn?.addEventListener("click", (e) => {
     if (!state.activePreviewPath) return;
     if (state.activePreviewPath === STUDY_SHEET_PATH) {
@@ -472,29 +628,8 @@ export function initEvents() {
   for (const printOpt of /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll("[data-print-test-mode]"))) {
     printOpt.addEventListener("click", async () => {
       closePopover(els.practicePrintPopover);
-      closePopover(els.artifactMorePopover);
       const mode = printOpt.dataset.printTestMode || "worksheet";
-      const slug = getActivePracticeTestSlug();
-      const topicId = state.activeTopicId;
-      if (!slug || !topicId || !els.artifactFrame.contentWindow) return;
-      if (mode === "worksheet-key") {
-        const activeArt = state.artifacts.find((a) => a.slug === slug);
-        if (activeArt?.test_meta?.status === "graded") {
-          postToArtifactFrame({ type: "study-studio:print", mode: "worksheet-key" });
-          return;
-        }
-        try {
-          const answerKey = await api(
-            `/api/topics/${encodeURIComponent(topicId)}/tests/${encodeURIComponent(slug)}/answer-key`,
-          );
-          if (state.activeTopicId !== topicId || getActivePracticeTestSlug() !== slug) return;
-          postToArtifactFrame({ type: "study-studio:print", mode: "worksheet-key", answerKey });
-        } catch (err) {
-          showToast(err?.message || "Could not load answer key for printing.", { tone: "danger" });
-        }
-        return;
-      }
-      postToArtifactFrame({ type: "study-studio:print", mode });
+      await printPracticeTestMode(mode);
     });
   }
 
@@ -578,10 +713,18 @@ export function initEvents() {
     if (!state.user) return;
     const hash = readHashState();
     if (hash.topic && hash.topic !== state.activeTopicId && state.topics.some((t) => t.id === hash.topic)) {
-      await selectTopic(hash.topic, { initialPreview: hash.preview || "", pushHistory: false });
+      const switched = await selectTopic(hash.topic, { initialPreview: hash.preview || "", pushHistory: false });
+      if (switched && hash.turn) {
+        setMobileView("chat");
+        scrollToAndHighlightTurn(hash.turn);
+      }
       return;
     }
     if (hash.topic === state.activeTopicId) {
+      if (hash.turn) {
+        setMobileView("chat");
+        scrollToAndHighlightTurn(hash.turn);
+      }
       if (hash.preview && hash.preview !== state.activePreviewPath) {
         if (hash.preview === ERROR_LOG_PATH) {
           await openPreview(ERROR_LOG_PATH, "Error Log", "", { skipHash: true });
@@ -713,6 +856,47 @@ export function initEvents() {
       submitPracticeTestFromIframe({
         slug,
         retry: true,
+      });
+      return;
+    }
+    if (event.data.type === "study-studio:remember") {
+      if (!state.memoryEnabled) {
+        showToast("Memory is not connected.", { tone: "warm", durationMs: 2400 });
+        return;
+      }
+      const p = event.data.payload && typeof event.data.payload === "object" ? event.data.payload : {};
+      const slug = String(p.slug || getActivePracticeTestSlug() || "").trim();
+      const qid = String(p.questionId || "").trim();
+      const qNum = Number(p.questionNumber || 0);
+      const tag = String(p.topicTag || "").trim();
+      const prompt = String(p.prompt || "").trim();
+      const answer = [String(p.solution || "").trim(), String(p.feedback || "").trim()].filter(Boolean).join("\n\n");
+      const mKey = slug && qid ? `${slug}::${qid}` : "";
+      const sourceUrl = state.activeTopicId
+        ? `${window.location.origin}/#topic=${encodeURIComponent(state.activeTopicId)}${slug ? `&preview=${encodeURIComponent(`artifacts/${slug}/index.html`)}` : ""}`
+        : "";
+      void openRememberDialog({
+        defaultDeck: state.activeTopic?.title || "Study",
+        front: prompt.slice(0, 1000),
+        back: answer.slice(0, 1800),
+        tags: [tag, "practice-test"].filter(Boolean),
+        sourceHeading: `${p.testTitle || "Practice Test"}${qNum ? ` Q${qNum}` : ""}`,
+        sourceText: [prompt, p.feedback, p.solution].filter(Boolean).join("\n\n"),
+        sourceId: state.activeTopicId || "",
+        sourceRef: {
+          mistake_id: mKey,
+          test_slug: slug,
+          question_id: qid,
+        },
+        sourceLabel: `${state.activeTopic?.title || "Study"} — ${p.testTitle || "Practice Test"}${qNum ? ` Q${qNum}` : ""}`,
+        sourceUrl,
+        apiFetch: memoryApiFetch,
+        onSaved: () => {
+          if (mKey) state.memoryMistakeRefs.add(mKey);
+        },
+        onUndone: () => {
+          if (mKey) state.memoryMistakeRefs.delete(mKey);
+        },
       });
       return;
     }

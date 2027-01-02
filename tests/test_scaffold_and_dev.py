@@ -48,7 +48,7 @@ def test_scaffold_app_generates_passing_app_and_registers_in_catalog_local(tmp_p
 
     res1 = scaffold_app(root, "meals", "Meal Planner", tagline="Family meal prep & recipes")
     assert res1["ok"] is True
-    assert res1["port"] == 8220
+    assert res1["port"] == 8230
     assert res1["path"] == "apps-local/meals"
     assert res1["tracked"] is False
     assert (root / "catalog.local.json").is_file()
@@ -59,13 +59,13 @@ def test_scaffold_app_generates_passing_app_and_registers_in_catalog_local(tmp_p
     # Catalog loader picks up the newly scaffolded app automatically
     cat = load_catalog(root)
     assert "meals" in cat.apps
-    assert cat.get("meals").main_port == 8220
+    assert cat.get("meals").main_port == 8230
     assert cat.get("meals").path == "apps-local/meals"
 
-    # A second scaffolded app gets the next unused port (8230) and distinct jewel accent
+    # A second scaffolded app gets the next unused port (8240) and distinct jewel accent
     res2 = scaffold_app(root, "books", "Book Club", tagline="Reading list")
     assert res2["ok"] is True
-    assert res2["port"] == 8230
+    assert res2["port"] == 8240
     assert res2["path"] == "apps-local/books"
     assert res2["accent"]["light"] != res1["accent"]["light"]
 
@@ -218,9 +218,9 @@ def test_wake_setup_and_push_setup_0600_files_merged_routes_and_zero_secret_leak
     ps_all = run_push_setup(root, write_env=push_env)
     assert ps_all["ok"] is True
     assert ps_all["app"] == "all"
-    assert ps_all["push_apps"] == ["health", "habits", "decisions", "radar"]
+    assert ps_all["push_apps"] == ["health", "habits", "decisions", "radar", "memory"]
     hints = ps_all["commands"]["app_env_hints"]
-    assert set(hints.keys()) == {"health", "habits", "decisions", "radar"}
+    assert set(hints.keys()) == {"health", "habits", "decisions", "radar", "memory"}
     assert "PUSH_WORKER_URL is optional" in ps_all["commands"]["app_env_hint"]
     assert "ORIGIN" in ps_all["commands"]["app_env_hint"]
     for k, origin_var, sub in (
@@ -228,13 +228,14 @@ def test_wake_setup_and_push_setup_0600_files_merged_routes_and_zero_secret_leak
         ("habits", "HABITS_ORIGIN", "habits"),
         ("decisions", "DECISIONS_ORIGIN", "decisions"),
         ("radar", "RADAR_ORIGIN", "radar"),
+        ("memory", "MEMORY_ORIGIN", "memory"),
     ):
         assert "PUSH_WORKER_URL is optional" in hints[k]
         assert origin_var in hints[k]
         assert f"https://{sub}.mybox.example.com" in hints[k]
 
     ps_explicit_all = run_push_setup(root, write_env=push_env, app_key="all", dry_run=True)
-    assert ps_explicit_all["push_apps"] == ["health", "habits", "decisions", "radar"]
+    assert ps_explicit_all["push_apps"] == ["health", "habits", "decisions", "radar", "memory"]
 
     ps_focus = run_push_setup(root, write_env=push_env, app_key="habits", dry_run=True)
     assert ps_focus["app"] == "habits"
@@ -560,12 +561,12 @@ def test_ui_lab_runner_and_cli_dispatch(
     rc_ps_default = suite_cli.main(["push-setup", "--dry-run", "--json"], root_dir=root)
     assert rc_ps_default == 0
     ps_default_out = json.loads(capsys.readouterr().out)
-    assert ps_default_out["push_apps"] == ["health", "habits", "decisions", "radar"]
+    assert ps_default_out["push_apps"] == ["health", "habits", "decisions", "radar", "memory"]
 
     rc_ps_all = suite_cli.main(["push-setup", "--all", "--dry-run", "--json"], root_dir=root)
     assert rc_ps_all == 0
     ps_all_out = json.loads(capsys.readouterr().out)
-    assert ps_all_out["push_apps"] == ["health", "habits", "decisions", "radar"]
+    assert ps_all_out["push_apps"] == ["health", "habits", "decisions", "radar", "memory"]
 
     rc_ps_focus = suite_cli.main(
         ["push-setup", "--app", "habits", "--dry-run", "--json"], root_dir=root

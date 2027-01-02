@@ -84,8 +84,7 @@
   .scope-bar :where(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]), select),
   .cause-edit-row :where(input:not([type="color"])),
   .cause-edit-item .cause-desc-in,
-  .slate-item-row :where(input, select),
-  .dossier-jump-select {
+  .slate-item-row :where(input, select) {
     padding: 0.4rem 0.6rem;
     min-block-size: max(32px, var(--target-size));
   }
@@ -445,7 +444,7 @@
     .docket-head-actions:has(.btn-primary) {
       inline-size: 100%;
       display: grid;
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 44px;
+      grid-template-columns: minmax(0, 1fr) 44px;
       gap: 0.45rem;
       align-items: stretch;
     }
@@ -459,13 +458,13 @@
     .docket-head-actions:has(.btn-primary) > .btn,
     .docket-head-actions:has(.btn-primary) > .btn-icon {
       inline-size: 100%;
-      min-block-size: max(40px, var(--target-size));
+      min-block-size: max(44px, var(--target-size));
     }
 
-    .docket-head-actions:has(.btn-primary) > .docket-delete-btn {
+    .docket-head-actions:has(.btn-primary) > .docket-more-btn {
       border: 1px solid var(--border);
       background: var(--surface);
-      color: var(--danger);
+      color: var(--muted);
     }
 
     .tax-head-actions {
@@ -687,6 +686,14 @@
     gap: 0.3rem;
     flex-wrap: nowrap;
     white-space: nowrap;
+  }
+
+  .table-actions-cell {
+    white-space: nowrap;
+  }
+
+  .table-row-actions-mobile {
+    display: none;
   }
 
   /* ── Dropzone & Import Preview ── */
@@ -1064,6 +1071,7 @@
     padding: 0.55rem 0.65rem;
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
+    corner-shape: squircle;
     background: var(--bg);
   }
 
@@ -1322,6 +1330,7 @@
     font-family: var(--font-sans);
     font-weight: 500;
     background: var(--bg);
+    max-inline-size: 100%;
   }
 
   .docket-copy-chip .chip-lbl {
@@ -1400,12 +1409,17 @@
     gap: 0.55rem 0.75rem;
     padding: 0.55rem 0.8rem;
     border-radius: var(--radius-sm);
+    corner-shape: squircle;
     border: 1px solid var(--accent-border);
     background: var(--accent-tint);
   }
 
   .compare-bar-left {
     flex: 1 1 240px;
+    min-inline-size: 0;
+  }
+
+  .compare-bar-chips {
     min-inline-size: 0;
   }
 
@@ -1420,12 +1434,98 @@
     font-size: 0.78rem;
     font-weight: 550;
     max-inline-size: 220px;
+    min-inline-size: 0;
   }
 
   .compare-selected-chip > span:not(.swatch) {
+    min-inline-size: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  @media (min-width: 641px) {
+    .compare-bar-actions {
+      align-self: center;
+      margin: 0;
+      border-top: 0;
+      border-radius: 0;
+      background: transparent;
+      overflow: visible;
+      gap: 0.45rem;
+      flex-shrink: 0;
+    }
+
+    .compare-bar-actions .tb-card-act {
+      flex: 0 0 auto;
+      min-block-size: max(30px, var(--target-size));
+      min-inline-size: auto;
+      padding: 0.32rem 0.72rem;
+      border-radius: var(--radius-sm);
+      corner-shape: squircle;
+      border: 1px solid transparent;
+    }
+
+    .compare-bar-actions .compare-bar-open-btn {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-fg);
+    }
+
+    @media (hover: hover) {
+      .compare-bar-actions .compare-bar-clear-btn:hover:not(:disabled) {
+        background: color-mix(in oklab, var(--surface) 75%, transparent);
+        color: var(--text);
+      }
+
+      .compare-bar-actions .compare-bar-open-btn:hover:not(:disabled) {
+        background: color-mix(in oklab, var(--accent) 88%, var(--accent-fg));
+        border-color: color-mix(in oklab, var(--accent) 88%, var(--accent-fg));
+        color: var(--accent-fg);
+      }
+    }
+  }
+
+  @media (max-width: 640px) {
+    .compare-bar {
+      --tb-card-radius: var(--radius);
+      --tb-card-pad-x: 0.78rem;
+      --tb-card-pad-b: 0.65rem;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0.55rem;
+      padding: 0.65rem var(--tb-card-pad-x) var(--tb-card-pad-b);
+      border-radius: var(--tb-card-radius);
+      overflow: hidden;
+    }
+
+    .compare-bar-left {
+      flex: 0 0 auto;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0.42rem;
+    }
+
+    .compare-bar-count {
+      font-size: 0.82rem;
+    }
+
+    .compare-bar-chips {
+      gap: 0.35rem;
+    }
+
+    .compare-selected-chip {
+      max-inline-size: 100%;
+    }
+
+    .compare-bar-actions {
+      border-top-color: var(--accent-border);
+    }
+
+    .compare-bar-actions .compare-bar-open-btn:disabled {
+      background: transparent;
+      color: var(--muted);
+    }
   }
 
   .compare-col,
@@ -1507,16 +1607,52 @@
     }
   }
 
-  @media (max-width: 600px) {
+  @container main-pane (max-width: 583px) {
     .tb-table-wrapper.stackable:has(#orgs-table),
-    #subview-grants > .table-wrapper.stackable {
+    #subview-grants > .table-wrapper.stackable,
+    #subview-contributions > .table-wrapper.stackable,
+    #subview-checkpoints > .table-wrapper.stackable {
       border: 0;
+      border-radius: 0;
       background: transparent;
       overflow: visible;
     }
   }
 
+  @media (max-width: 583px) {
+    .import-history-body > .table-wrapper.stackable {
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      overflow: visible;
+    }
+  }
+
+  @media (max-width: 640px), (pointer: coarse) {
+    .tb-table-wrapper.stackable #orgs-table tbody td[data-label="Actions"] .btn,
+    .tb-table-wrapper.stackable #orgs-table tbody td[data-label="Form 990"] .btn,
+    #subview-checkpoints .table-wrapper.stackable tbody td[data-label="Actions"] .btn-icon,
+    .cause-row-actions > .btn,
+    .cause-row-actions > .btn-icon,
+    .tb-row-more-btn {
+      min-block-size: 44px;
+    }
+
+    #subview-checkpoints .table-wrapper.stackable tbody td[data-label="Actions"] .btn-icon,
+    .cause-row-actions > .btn-icon,
+    .tb-row-more-btn {
+      min-inline-size: 44px;
+    }
+  }
+
   @container (width < 560px) {
+    #subview-tax .tb-table-wrapper.stackable {
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      overflow: visible;
+    }
+
     /* Compact Editorial Jewel Org Cards (giving-03 Option A) */
     .tb-table-wrapper.stackable #orgs-table tbody {
       display: flex;
@@ -1525,13 +1661,15 @@
     }
 
     .tb-table-wrapper.stackable #orgs-table tbody tr {
+      --tb-card-radius: var(--radius);
       position: relative;
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 0.45rem 0.55rem;
       margin: 0;
       padding: 0.72rem 0.8rem;
-      border-radius: var(--radius);
+      border-radius: var(--tb-card-radius);
+      corner-shape: squircle;
       background: var(--surface);
       border: 1px solid var(--border);
       overflow: hidden;
@@ -1559,7 +1697,7 @@
       grid-column: 1 / -1;
       background: transparent;
       border: 0;
-      padding: 0 3.35rem 0.1rem 0;
+      padding: 0 0 0.1rem 0;
       min-inline-size: 0;
     }
 
@@ -1571,59 +1709,9 @@
       line-height: 1.25;
     }
 
-    .tb-table-wrapper.stackable #orgs-table tbody td.compare-cell {
-      position: absolute;
-      inset-block-start: 0.65rem;
-      inset-inline-end: 0.7rem;
-      padding: 0;
-      border: 0;
-      inline-size: 44px;
-      block-size: 44px;
-      display: grid;
-      place-items: center;
-    }
-
-    .tb-table-wrapper.stackable #orgs-table tbody td.compare-cell::before {
-      content: none;
-    }
-
-    .tb-table-wrapper.stackable #orgs-table tbody td.compare-cell .compare-check-lbl {
-      inline-size: 44px;
-      block-size: 44px;
-      min-inline-size: 44px;
-      min-block-size: 44px;
-    }
-
-    .tb-table-wrapper.stackable #orgs-table tbody td.compare-cell input[type="checkbox"] {
-      appearance: none;
-      margin: 0;
-      inline-size: 44px;
-      block-size: 44px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--border);
-      background: var(--bg);
-      display: grid;
-      place-items: center;
-      cursor: pointer;
-      transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease;
-    }
-
-    .tb-table-wrapper.stackable #orgs-table tbody td.compare-cell input[type="checkbox"]::before {
-      content: "";
-      inline-size: 16px;
-      block-size: 16px;
-      background: var(--muted);
-      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M8 3.5v9M3.5 8h9'/%3E%3C/svg%3E") no-repeat center / contain;
-    }
-
-    .tb-table-wrapper.stackable #orgs-table tbody td.compare-cell input[type="checkbox"]:checked {
-      background: var(--accent-tint);
-      border-color: var(--accent-border);
-    }
-
-    .tb-table-wrapper.stackable #orgs-table tbody td.compare-cell input[type="checkbox"]:checked::before {
-      background: var(--accent);
-      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5l3 3 6-6.5'/%3E%3C/svg%3E") no-repeat center / contain;
+    .tb-table-wrapper.stackable #orgs-table tbody td.compare-cell,
+    .tb-table-wrapper.stackable #orgs-table tbody td.compare-col {
+      display: none;
     }
 
     .tb-table-wrapper.stackable #orgs-table tbody td[data-label="Trailing 12M"],
@@ -1707,18 +1795,22 @@
 
     .tb-table-wrapper.stackable #orgs-table tbody td[data-label="Verdict"] {
       grid-row: 4;
-      grid-column: 1;
+      grid-column: 1 / -1;
       display: flex;
-      flex-direction: column;
-      align-items: flex-start;
-      justify-content: center;
-      gap: 0.18rem;
-      margin-inline-end: -0.55rem;
-      padding: 0.45rem 0.55rem 0 0;
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.25rem 0.5rem;
+      padding: 0.45rem 0 0;
       border-top: 1px solid var(--border);
       border-bottom: 0;
       text-align: start;
       min-inline-size: 0;
+    }
+
+    .tb-table-wrapper.stackable #orgs-table tbody td[data-label="Verdict"] .meta-inline {
+      margin-top: 0;
     }
 
     .tb-table-wrapper.stackable #orgs-table tbody td[data-label="Verdict"]::before {
@@ -1726,14 +1818,13 @@
     }
 
     .tb-table-wrapper.stackable #orgs-table tbody td[data-label="Actions"] {
-      grid-row: 4;
-      grid-column: 2;
-      display: flex;
-      align-items: center;
-      justify-content: flex-end;
-      padding: 0.45rem 0 0;
-      border-top: 1px solid var(--border);
-      border-bottom: 0;
+      grid-row: 5;
+      grid-column: 1 / -1;
+      display: block;
+      margin: 0.2rem -0.8rem -0.72rem;
+      padding: 0;
+      border: 0;
+      text-align: start;
     }
 
     .tb-table-wrapper.stackable #orgs-table tbody td[data-label="Actions"]::before {
@@ -1754,6 +1845,7 @@
       margin: 0;
       padding: 0.7rem 0.82rem;
       border-radius: var(--radius);
+      corner-shape: squircle;
       border: 1px solid var(--border);
       background: var(--surface);
     }
@@ -1842,6 +1934,73 @@
     #subview-grants .table-wrapper.stackable tbody td::before {
       content: none;
     }
+
+    /* Stacked Contribution, Checkpoint & Tax Schedule Cards (flush .tb-card-actions, zero double borders) */
+    #subview-contributions .table-wrapper.stackable tbody,
+    #subview-checkpoints .table-wrapper.stackable tbody,
+    #subview-tax .tb-table-wrapper.stackable tbody {
+      display: flex;
+      flex-direction: column;
+      gap: 0.6rem;
+    }
+
+    #subview-contributions .table-wrapper.stackable tbody tr,
+    #subview-checkpoints .table-wrapper.stackable tbody tr,
+    #subview-tax .tb-table-wrapper.stackable tbody tr {
+      --tb-card-radius: var(--radius);
+      margin: 0;
+      border: 1px solid var(--border);
+      border-radius: var(--tb-card-radius);
+      corner-shape: squircle;
+      background: var(--surface);
+      overflow: hidden;
+    }
+
+    #subview-contributions .table-wrapper.stackable tbody td,
+    #subview-checkpoints .table-wrapper.stackable tbody td,
+    #subview-tax .tb-table-wrapper.stackable tbody td {
+      min-inline-size: 0;
+      overflow-wrap: anywhere;
+    }
+
+    #subview-contributions .table-wrapper.stackable tbody td[colspan],
+    #subview-checkpoints .table-wrapper.stackable tbody td[colspan],
+    #subview-tax .tb-table-wrapper.stackable tbody td[colspan] {
+      display: block;
+      text-align: start;
+      padding: 0.65rem 0.75rem;
+      border: 0;
+    }
+
+    #subview-contributions .table-wrapper.stackable tbody td[colspan]::before,
+    #subview-checkpoints .table-wrapper.stackable tbody td[colspan]::before,
+    #subview-tax .tb-table-wrapper.stackable tbody td[colspan]::before {
+      content: none;
+    }
+
+    .table-wrapper.stackable tbody td:has(+ td.table-actions-cell) {
+      border-bottom: 0;
+    }
+
+    .table-wrapper.stackable tbody td.table-actions-cell {
+      display: block;
+      padding: 0;
+      border-bottom: 0;
+      text-align: start;
+    }
+
+    .table-wrapper.stackable tbody td.table-actions-cell::before {
+      content: none;
+    }
+
+    .table-wrapper.stackable tbody td.table-actions-cell .table-row-more-desktop,
+    .table-wrapper.stackable tbody td.table-actions-cell .table-row-actions-desktop {
+      display: none;
+    }
+
+    .table-wrapper.stackable tbody td.table-actions-cell .table-row-actions-mobile {
+      display: flex;
+    }
   }
 
   .compare-org-link {
@@ -1865,7 +2024,6 @@
   @media (hover: hover) {
     .compare-org-link:hover {
       color: var(--accent);
-      text-decoration: underline;
     }
   }
 
@@ -2115,13 +2273,11 @@
     color: var(--text);
     font-weight: 600;
     text-decoration: none;
-    text-underline-offset: 2px;
   }
 
   @media (hover: hover) {
     .org-link:hover {
       color: var(--accent);
-      text-decoration: underline;
     }
   }
 
@@ -2144,15 +2300,26 @@
 
   .dossier-stepper {
     display: inline-flex;
-    align-items: center;
+    align-items: stretch;
     gap: 0.35rem;
     min-inline-size: 0;
     max-inline-size: 100%;
   }
 
+  .dossier-stepper > .btn {
+    flex-shrink: 0;
+  }
+
   .dossier-jump-select {
-    max-inline-size: min(290px, 52vw);
+    flex: 0 1 auto;
     min-inline-size: 0;
+    max-inline-size: min(18rem, 48vw);
+    min-block-size: max(32px, var(--target-size));
+    padding: 0.32rem 0.58rem;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .dossier-content {
@@ -2465,7 +2632,17 @@
     max-block-size: 420px;
   }
 
-  @container (max-width: 400px) {
+  @container (max-width: 442px) {
+    .card .stackable-compact {
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      overflow: visible;
+      max-block-size: none;
+    }
+  }
+
+  @container (max-width: 440px) {
     .stackable-compact table,
     .stackable-compact thead,
     .stackable-compact tbody,
@@ -2479,16 +2656,25 @@
       display: none;
     }
 
+    .stackable-compact tbody {
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+    }
+
     .stackable-compact tbody tr {
+      --tb-card-radius: var(--radius-sm);
       border: 1px solid var(--border);
-      border-radius: var(--radius-sm);
-      margin: 0.5rem;
+      border-radius: var(--tb-card-radius);
+      corner-shape: squircle;
+      margin: 0;
       background: var(--surface);
       overflow: hidden;
     }
 
     .stackable-compact tbody th,
     .stackable-compact tbody th.num {
+      position: static;
       background: var(--surface-2);
       font-weight: 600;
       min-inline-size: 0;
@@ -2502,8 +2688,15 @@
       align-items: center;
       justify-content: space-between;
       gap: 0.75rem;
+      min-inline-size: 0;
+      overflow-wrap: break-word;
       text-align: right;
       border-bottom: 1px solid var(--border);
+    }
+
+    .stackable-compact tbody td:last-child,
+    .stackable-compact tbody td:has(+ td.table-actions-cell) {
+      border-bottom: 0;
     }
 
     .stackable-compact tbody td::before {
@@ -2513,6 +2706,25 @@
       color: var(--muted);
       text-align: left;
       flex-shrink: 0;
+    }
+
+    .stackable-compact tbody td.table-actions-cell {
+      display: block;
+      padding: 0;
+      border-bottom: 0;
+      text-align: start;
+    }
+
+    .stackable-compact tbody td.table-actions-cell::before {
+      content: none;
+    }
+
+    .stackable-compact tbody td.table-actions-cell .table-row-more-desktop {
+      display: none;
+    }
+
+    .stackable-compact tbody td.table-actions-cell .table-row-actions-mobile {
+      display: flex;
     }
   }
 
@@ -2753,7 +2965,7 @@
     }
 
     .dossier-jump-select {
-      flex: 1 1 120px;
+      flex: 1 1 0;
       min-inline-size: 0;
       max-inline-size: 100%;
     }
@@ -2779,12 +2991,84 @@
 
   @supports (appearance: base-select) {
     .dossier-jump-select {
-      min-inline-size: min(14rem, 44vw);
+      min-inline-size: min(14rem, 42vw);
+      max-inline-size: min(18rem, 48vw);
+    }
+
+    .dossier-jump-select:has(> .dossier-jump-trigger) {
+      padding: 0;
+      gap: 0;
+    }
+
+    .dossier-jump-select:has(> .dossier-jump-trigger)::picker-icon {
+      display: none;
+    }
+
+    .dossier-jump-trigger {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      flex: 1 1 auto;
+      inline-size: 100%;
+      max-inline-size: 100%;
+      min-inline-size: 0;
+      min-block-size: max(32px, var(--target-size));
+      padding: 0.28rem 0.58rem;
+      margin: 0;
+      border: 0;
+      background: transparent;
+      color: inherit;
+      font-family: inherit;
+      font-size: inherit;
+      font-weight: 500;
+      line-height: 1.2;
+      text-align: start;
+      cursor: inherit;
+    }
+
+    .dossier-jump-trigger:focus {
+      outline: none;
+    }
+
+    .dossier-jump-value {
+      display: block;
+      flex: 1 1 auto;
+      min-inline-size: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .dossier-jump-caret {
+      flex-shrink: 0;
+      color: var(--muted);
+    }
+
+    @media (hover: hover) {
+      .dossier-jump-select:hover:not(:disabled) .dossier-jump-caret {
+        color: var(--text);
+      }
+    }
+
+    .dossier-jump-select:open .dossier-jump-caret {
+      color: var(--text);
+      rotate: 180deg;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .dossier-jump-caret {
+        transition: rotate var(--dur-med) var(--ease-standard), color var(--dur-fast) ease;
+      }
+    }
+
+    .dossier-jump-select::picker(select) {
+      min-inline-size: max(anchor-size(width), 16rem);
     }
 
     @media (max-width: 960px) {
       .dossier-jump-select {
         min-inline-size: 0;
+        max-inline-size: 100%;
       }
     }
   }
@@ -2795,6 +3079,7 @@
     .sample-banner,
     .dropzone,
     .row-actions,
+    .tb-card-actions,
     .compare-bar,
     button {
       display: none !important;

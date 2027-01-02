@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from app.config import Settings
-from toolbox_core.agent_runner import ToolboxAgentRunner
+from toolbox_core.agent_runner import ToolboxAgentRunner, turn_user_email_scope
 from toolbox_core.sandbox import summarize_tool_step
 
 _summarize_tool_step = summarize_tool_step
@@ -109,67 +109,78 @@ class TravelAgentRunner(ToolboxAgentRunner):
             "user_name": user_name,
         }
         try:
-            async for ev in self.stream_turn(
-                prompt=prompt,
-                scope_id=trip_id,
-                user_id=user_id,
-                user_role=user_role,
-                workspace_dir=trip_dir,
-                conversation_id=conversation_id,
-                model=model,
-                effort=effort,
-                active_tab=active_tab,
-                turn_id=turn_id,
-                fallback_prompt=fallback_prompt,
-                user_suite_notes=user_suite_notes,
-            ):
-                ev_type = ev.get("type")
-                was_reset = bool(ev.get("conversation_reset"))
-                if ev_type == "status":
-                    status_name = str(ev.get("status") or "")
-                    if status_name == "running":
+            with turn_user_email_scope(user_email):
+                async for ev in self.stream_turn(
+                    prompt=prompt,
+                    scope_id=trip_id,
+                    user_id=user_id,
+                    user_role=user_role,
+                    workspace_dir=trip_dir,
+                    conversation_id=conversation_id,
+                    model=model,
+                    effort=effort,
+                    active_tab=active_tab,
+                    turn_id=turn_id,
+                    fallback_prompt=fallback_prompt,
+                    user_suite_notes=user_suite_notes,
+                ):
+                    ev_type = ev.get("type")
+                    was_reset = bool(ev.get("conversation_reset"))
+                    if ev_type == "status":
+                        status_name = str(ev.get("status") or "")
+                        if status_name == "running":
+                            yield {
+                                "type": "init",
+                                "conversation_id": ev.get("conversation_id", ""),
+                                "model": ev.get("model") or model,
+                            }
+                        elif status_name == "cancelled":
+                            yield {
+                                "type": "result",
+                                "conversation_id": ev.get("conversation_id", conversation_id),
+                                "status": "ERROR",
+                                "response": ev.get("content", ""),
+                                "error": "Turn cancelled.",
+                                "usage": {},
+                                "usage_is_cumulative": bool(conversation_id) and not was_reset,
+                                "duration_seconds": float(ev.get("duration_seconds") or 0.0),
+                            }
+                    elif ev_type == "text_delta":
+                        yield {"type": "delta", "text": str(ev.get("text") or "")}
+                    elif ev_type == "proposal_building":
                         yield {
-                            "type": "init",
-                            "conversation_id": ev.get("conversation_id", ""),
-                            "model": ev.get("model") or model,
+                            "type": "proposal_building",
+                            "building": bool(ev.get("building")),
+                            "count": int(ev.get("count") or 0),
+                            "titles": list(ev.get("titles") or []),
                         }
-                    elif status_name == "cancelled":
+                    elif ev_type == "proposals":
+                        yield {"type": "proposals", "items": list(ev.get("items") or [])}
+                    elif ev_type in {"tool_start", "tool_end"}:
+                        yield {"type": "step", "step": dict(ev.get("step") or {})}
+                    elif ev_type == "done":
                         yield {
                             "type": "result",
                             "conversation_id": ev.get("conversation_id", conversation_id),
+                            "status": "SUCCESS",
+                            "response": str(ev.get("clean_text") or ev.get("content") or ""),
+                            "proposals": list(ev.get("proposals") or []),
+                            "error": "",
+                            "usage": dict(ev.get("usage") or {}),
+                            "usage_is_cumulative": bool(conversation_id) and not was_reset,
+                            "duration_seconds": float(ev.get("duration_seconds") or 0.0),
+                        }
+                    elif ev_type == "error":
+                        yield {
+                            "type": "result",
+                            "conversation_id": conversation_id,
                             "status": "ERROR",
-                            "response": ev.get("content", ""),
-                            "error": "Turn cancelled.",
+                            "response": "",
+                            "error": str(ev.get("error") or ev.get("message") or "Agent error"),
                             "usage": {},
                             "usage_is_cumulative": bool(conversation_id) and not was_reset,
                             "duration_seconds": float(ev.get("duration_seconds") or 0.0),
                         }
-                elif ev_type == "text_delta":
-                    yield {"type": "delta", "text": str(ev.get("text") or "")}
-                elif ev_type in {"tool_start", "tool_end"}:
-                    yield {"type": "step", "step": dict(ev.get("step") or {})}
-                elif ev_type == "done":
-                    yield {
-                        "type": "result",
-                        "conversation_id": ev.get("conversation_id", conversation_id),
-                        "status": "SUCCESS",
-                        "response": str(ev.get("clean_text") or ev.get("content") or ""),
-                        "error": "",
-                        "usage": dict(ev.get("usage") or {}),
-                        "usage_is_cumulative": bool(conversation_id) and not was_reset,
-                        "duration_seconds": float(ev.get("duration_seconds") or 0.0),
-                    }
-                elif ev_type == "error":
-                    yield {
-                        "type": "result",
-                        "conversation_id": conversation_id,
-                        "status": "ERROR",
-                        "response": "",
-                        "error": str(ev.get("error") or ev.get("message") or "Agent error"),
-                        "usage": {},
-                        "usage_is_cumulative": bool(conversation_id) and not was_reset,
-                        "duration_seconds": float(ev.get("duration_seconds") or 0.0),
-                    }
         finally:
             self._turn_metadata.pop(trip_id, None)
 

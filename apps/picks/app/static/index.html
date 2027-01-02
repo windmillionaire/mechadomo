@@ -204,20 +204,21 @@
                   <button type="button" class="tb-chip refiner-chip" data-refiner="mood" data-value="Dark, tense & atmospheric" aria-pressed="false"><span>Tense</span></button>
                   <button type="button" class="tb-chip refiner-chip" data-refiner="mood" data-value="Witty & dryly funny" aria-pressed="false"><span>Witty</span></button>
                 </div>
-                <label class="shelf-toggle">
-                  <input
-                    type="checkbox"
-                    role="switch"
-                    id="include-shelf-toggle"
-                    autocomplete="off"
-                    data-1p-ignore="true"
-                    data-lpignore="true"
-                    data-bwignore="true"
-                    data-form-type="other"
-                  >
-                  <span id="include-shelf-label">Include my unread/unwatched shelf</span>
-                </label>
               </div>
+
+              <label class="shelf-toggle">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  id="include-shelf-toggle"
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                >
+                <span id="include-shelf-label">Include my unread/unwatched shelf</span>
+              </label>
             </div>
 
             <!-- Resume Recent Trails -->
@@ -270,26 +271,20 @@
                   <tb-icon name="robot"></tb-icon>
                   <span>Reroll 4</span>
                 </button>
-                <div class="trail-more-wrap">
-                  <button
-                    type="button"
-                    id="trail-more-btn"
-                    class="btn-icon trail-more-btn"
-                    aria-haspopup="true"
-                    aria-expanded="false"
-                    aria-controls="trail-more-menu"
-                    aria-label="More trail actions"
-                    title="More trail actions"
-                  >
-                    <tb-icon name="more"></tb-icon>
-                  </button>
-                  <div id="trail-more-menu" class="trail-more-menu" data-open="false">
-                    <button type="button" id="delete-trail-btn" class="btn btn-danger-ghost btn-sm">
-                      <tb-icon name="trash" size="sm" class="trail-delete-icon"></tb-icon>
-                      <span>Delete</span>
-                    </button>
-                  </div>
-                </div>
+                <button type="button" id="delete-trail-btn" class="btn btn-danger-ghost btn-sm trail-delete-desktop">
+                  <span>Delete</span>
+                </button>
+                <button
+                  type="button"
+                  id="trail-more-btn"
+                  class="btn-icon btn-icon-ghost trail-more-btn"
+                  aria-haspopup="menu"
+                  aria-expanded="false"
+                  aria-label="More trail actions"
+                  title="More trail actions"
+                >
+                  <tb-icon name="more"></tb-icon>
+                </button>
               </div>
             </div>
 
@@ -416,26 +411,24 @@
             </div>
           </div>
 
-          <!-- Capped Nightstand Stack / Up Next Queue (Library -> Next only) -->
-          <section id="nightstand-section" class="card nightstand-card" hidden aria-labelledby="nightstand-heading">
+          <!-- Capped In Progress Stack (Library -> Next only) -->
+          <section id="nightstand-section" class="nightstand-section" hidden aria-labelledby="nightstand-heading">
             <div class="sec-head">
               <div class="sec-title-group">
-                <h2 id="nightstand-heading" class="sec-title">On the Nightstand</h2>
+                <h2 id="nightstand-heading" class="sec-title">In Progress</h2>
                 <span id="nightstand-cap-badge" class="badge pill-accent num">0 / 3 slots</span>
               </div>
-              <span id="nightstand-hint" class="muted tiny">Finish or shelve one before adding past the cap.</span>
             </div>
             <div id="nightstand-grid" class="stack-grid"></div>
           </section>
 
-          <!-- Zero-AI Draw 3 Backlog Picker (Library -> Next only) -->
-          <section id="draw-section" class="card draw-card" hidden aria-labelledby="draw-heading">
+          <!-- Zero-AI Draw 3 Picker (Library -> Next only) -->
+          <section id="draw-section" class="draw-section" hidden aria-labelledby="draw-heading">
             <div class="sec-head">
               <div class="sec-title-group">
-                <h2 id="draw-heading" class="sec-title">Draw 3 from Next</h2>
-                <span class="badge">Instant</span>
+                <h2 id="draw-heading" class="sec-title">Draw 3</h2>
               </div>
-              <button type="button" id="draw-redraw-btn" class="btn btn-primary btn-sm">
+              <button type="button" id="draw-redraw-btn" class="btn btn-secondary btn-sm">
                 <tb-icon name="retry" size="sm"></tb-icon>
                 <span>Draw 3</span>
               </button>
@@ -450,7 +443,7 @@
           </section>
 
           <div id="backlog-header" class="backlog-header" hidden>
-            <h2 id="backlog-heading" class="sec-title">Saved Next Backlog</h2>
+            <h2 id="backlog-heading" class="sec-title">Up Next</h2>
             <span id="backlog-count" class="tb-count"><span>0</span></span>
           </div>
 

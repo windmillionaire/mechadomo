@@ -583,11 +583,37 @@
     gap: 0.5rem;
   }
 
-  .habit-card {
-    padding: 0.9rem 1rem;
+  .habit-card,
+  .exp-list-card {
+    --tb-card-pad-t: 0.9rem;
+    --tb-card-pad-x: 1rem;
+    --tb-card-pad-b: 0.9rem;
+    --tb-card-radius: var(--radius);
+    padding: var(--tb-card-pad-t) var(--tb-card-pad-x) var(--tb-card-pad-b);
+    border-radius: var(--tb-card-radius);
+    corner-shape: squircle;
     display: flex;
     flex-direction: column;
-    gap: 0.48rem;
+    gap: 0;
+  }
+
+  .habit-card-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    margin-block-end: 0.72rem;
+  }
+
+  .exp-list-card-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    margin-block-end: 0.72rem;
+  }
+
+  .habit-card-body > p,
+  .exp-list-card-body > p {
+    margin: 0;
   }
 
   .exp-active-card.is-needs-action {
@@ -886,13 +912,6 @@
     display: flex;
     align-items: center;
     gap: 0.45rem;
-  }
-
-  .playbook-actions {
-    display: flex;
-    gap: 0.4rem;
-    flex-wrap: wrap;
-    margin-top: 0.2rem;
   }
 
   .signal-row {
@@ -1571,10 +1590,6 @@
     padding-top: 0.08rem;
   }
 
-  .exp-card-chevron {
-    color: var(--muted);
-  }
-
   .detail-mobile-hero,
   .detail-mobile-tabs,
   .detail-mobile-overflow {
@@ -1882,11 +1897,6 @@
 
   .habit-evidence-pill:hover {
     background: color-mix(in oklab, var(--accent) 18%, var(--surface));
-  }
-
-  .habit-card-head {
-    flex-wrap: nowrap;
-    align-items: flex-start;
   }
 
   .habit-head-main {
@@ -2236,21 +2246,19 @@
     flex-wrap: wrap;
   }
 
-  .habit-action-strip {
+  .habit-week-strip {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 0.6rem;
+    gap: 0.45rem 0.75rem;
     flex-wrap: wrap;
-    padding-top: 0.5rem;
-    border-top: 1px solid var(--border);
+    padding-top: 0.15rem;
   }
 
-  .habit-strip-left,
-  .habit-strip-right {
+  .habit-week-meta {
     display: flex;
     align-items: center;
-    gap: 0.4rem;
+    gap: 0.45rem;
     flex-wrap: wrap;
   }
 
@@ -2293,66 +2301,6 @@
     background: var(--surface-2);
     border-style: dashed;
     border-color: var(--muted);
-  }
-
-  .habit-overflow {
-    position: relative;
-  }
-
-  .habit-overflow > summary {
-    list-style: none;
-  }
-
-  .habit-overflow > summary::-webkit-details-marker {
-    display: none;
-  }
-
-  .habit-overflow-menu {
-    position: absolute;
-    inset-inline-end: 0;
-    inset-block-start: calc(100% + 4px);
-    z-index: 20;
-    min-inline-size: 164px;
-    padding: 0.3rem;
-    border-radius: var(--radius-sm);
-    background: var(--surface);
-    border: 1px solid var(--border);
-    box-shadow: var(--shadow-overlay);
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .habit-overflow-menu button {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    color: var(--text);
-    text-align: start;
-    padding: 0.44rem 0.62rem;
-    min-block-size: max(32px, var(--target-size));
-    border-radius: var(--radius-xs);
-    font-family: inherit;
-    font-size: 0.82rem;
-    font-weight: 500;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-
-  @media (hover: hover) {
-    .habit-overflow-menu button:hover {
-      background: var(--surface-2);
-    }
-  }
-
-  .habit-overflow-menu button.is-danger {
-    color: var(--danger);
-  }
-
-  @media (hover: hover) {
-    .habit-overflow-menu button.is-danger:hover {
-      background: var(--danger-tint);
-    }
   }
 
   .habits-toolbar-overflow {
@@ -2634,7 +2582,7 @@
     }
 
     .detail-mobile-overflow {
-      display: block;
+      display: inline-flex;
     }
 
     .detail-mobile-hero {
@@ -2739,7 +2687,7 @@
     }
 
     .habits-toolbar-overflow {
-      display: block;
+      display: inline-flex;
     }
 
     .ledger-card {
@@ -2871,10 +2819,34 @@
       color: var(--accent);
     }
 
-    /* ── habits-05: Calm Mobile Habit Cards & Full-Width 44px 7-Day Grid ── */
+    /* ── habits-05: Calm Mobile Habit & Experiment Cards + Full-Width 44px 7-Day Grid ── */
     .habit-card {
-      padding: 0.78rem 0.68rem;
+      --tb-card-pad-t: 0.78rem;
+      --tb-card-pad-x: 0.75rem;
+      --tb-card-pad-b: 0.78rem;
+      --tb-card-radius: var(--radius);
+      padding: var(--tb-card-pad-t) var(--tb-card-pad-x) var(--tb-card-pad-b);
+      border-radius: var(--tb-card-radius);
+      corner-shape: squircle;
+    }
+
+    .habit-card-body {
       gap: 0.5rem;
+      margin-block-end: 0.65rem;
+    }
+
+    .exp-list-card {
+      --tb-card-pad-t: 0.75rem;
+      --tb-card-pad-x: 0.8rem;
+      --tb-card-pad-b: 0.75rem;
+      --tb-card-radius: var(--radius);
+      padding: var(--tb-card-pad-t) var(--tb-card-pad-x) var(--tb-card-pad-b);
+      border-radius: var(--tb-card-radius);
+      corner-shape: squircle;
+    }
+
+    .exp-list-card-body {
+      margin-block-end: 0.6rem;
     }
 
     .habit-evidence-pill {
@@ -2882,22 +2854,10 @@
       justify-content: space-between;
     }
 
-    .habit-action-strip {
+    .habit-week-strip {
       flex-direction: column;
       align-items: stretch;
-      gap: 0.5rem;
-      padding-top: 0;
-      border-top: 0;
-    }
-
-    .habit-strip-left {
-      inline-size: 100%;
-    }
-
-    .habit-strip-right {
-      inline-size: 100%;
-      padding-top: 0.45rem;
-      border-top: 1px solid var(--border);
+      gap: 0.45rem;
     }
 
     .habit-card .dot-strip {

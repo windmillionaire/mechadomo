@@ -1,10 +1,9 @@
 /* Decisions — Deep / Guided Options & Priorities (Criteria) Step Views */
 
-import { ariaNotify, focusIfFinePointer, showToast, tbIcon } from "toolbox-ui";
+import { ariaNotify, createCardActions, focusIfFinePointer, showToast } from "toolbox-ui";
 import {
   api,
   clarifyCriterionForDecision,
-  generateOptionsForDecision,
   generatePrioritiesForDecision,
   refineAndAddOption,
   refineAndAddPriority,
@@ -22,17 +21,16 @@ import {
   setLabelWithRobotIcon,
   splitFrameAnswer,
 } from "../dom.js";
-import { openPairwiseDialog } from "../modals/dialogs.js";
+import { openCriterionEditDialog, openOptionEditDialog, openPairwiseDialog } from "../modals/dialogs.js";
 import { appHooks, state } from "../state.js";
 
-// ── Deep / Guided Step 2: Options + Inline Edit, Delete & Add ────────────────
+// ── Deep / Guided Step 2: Options + Upside/Downside Drawers, Modal Edit & Add ─
 
 export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
   const allOpts = dec.options || [];
-  const isGenerating = state.generatingOptionsFor === dec.id;
 
   const card = document.createElement("div");
-  card.className = "card";
+  card.className = "card step-list-card";
   const head = document.createElement("div");
   head.className = "card-head";
   const headText = document.createElement("div");
@@ -44,106 +42,17 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
     ? "Keep, edit, or add the paths you are considering."
     : "List the options you are considering.";
   headText.append(h3, sub);
-
-  const headActs = document.createElement("div");
-  headActs.className = "action-row";
-  const hasStatusQuo = allOpts.some((o) => /stay|nothing|current|wait/i.test(o.title));
-  if (!hasStatusQuo && (!guided || allOpts.length > 0)) {
-    const sqBtn = document.createElement("button");
-    sqBtn.type = "button";
-    sqBtn.className = "btn btn-ghost btn-sm";
-    sqBtn.textContent = "+ Stay as-is";
-    sqBtn.addEventListener("click", async () => {
-      const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/options`, {
-        method: "POST",
-        body: { title: "Stay where I am for now" },
-      });
-      setCurrentBundle(data.decision, data.analysis);
-      appHooks.renderWorkbench();
-    });
-    headActs.append(sqBtn);
-  }
-  if (!guided) {
-    const genOptsBtn = document.createElement("button");
-    genOptsBtn.type = "button";
-    genOptsBtn.className = "btn btn-ai btn-sm";
-    genOptsBtn.disabled = isGenerating;
-    setLabelWithRobotIcon(
-      genOptsBtn,
-      isGenerating
-        ? "Drafting..."
-        : allOpts.length === 0
-          ? "Suggest Options"
-          : "Suggest More",
-    );
-    genOptsBtn.addEventListener("click", () => {
-      generateOptionsForDecision(dec, { count: allOpts.length === 0 ? 4 : 3 });
-    });
-    headActs.append(genOptsBtn);
-  }
-  head.append(headText, headActs);
+  head.append(headText);
   card.append(head);
-
-  if (isGenerating && allOpts.length === 0) {
-    card.append(
-      makeGeneratingCard(
-        "Drafting starter options from your question & notes…",
-        "",
-      ),
-    );
-  }
 
   const renderOptBlock = (opt) => {
     const isEliminated = opt.status === "eliminated";
+    const activeKind = !isEliminated && state.addingNoteFor?.optionId === opt.id ? state.addingNoteFor.kind : "";
     const item = document.createElement("div");
     item.className = `option-item${isEliminated ? " eliminated" : ""}`;
 
-    if (!isEliminated && state.editingOptionId === opt.id) {
-      const editForm = makeForm("stack-sm");
-      const titleEdit = makeTextarea("Option description", 2, "tb-autogrow");
-      titleEdit.value = opt.title || "";
-      const sumEdit = makeTextarea("Optional brief note", 2, "tb-autogrow");
-      sumEdit.value = opt.summary || "";
-      const editActs = document.createElement("div");
-      editActs.className = "action-row";
-      const saveBtn = document.createElement("button");
-      saveBtn.type = "submit";
-      saveBtn.className = "btn btn-primary btn-sm";
-      saveBtn.textContent = "Save";
-      const cancelBtn = document.createElement("button");
-      cancelBtn.type = "button";
-      cancelBtn.className = "btn btn-ghost btn-sm";
-      cancelBtn.textContent = "Cancel";
-      cancelBtn.addEventListener("click", () => {
-        state.editingOptionId = "";
-        appHooks.renderWorkbench();
-      });
-      editActs.append(saveBtn, cancelBtn);
-      editForm.append(titleEdit, sumEdit, editActs);
-      editForm.addEventListener("submit", async (e) => {
-        e.preventDefault();
-        const nextTitle = titleEdit.value.trim();
-        if (!nextTitle) {
-          titleEdit.focus();
-          return;
-        }
-        saveBtn.disabled = true;
-        try {
-          const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}`, {
-            method: "PATCH",
-            body: { title: nextTitle, summary: sumEdit.value.trim() },
-          });
-          state.editingOptionId = "";
-          setCurrentBundle(data.decision, data.analysis);
-          appHooks.renderWorkbench();
-        } catch (err) {
-          saveBtn.disabled = false;
-          showToast(err.message || "Could not update option.");
-        }
-      });
-      item.append(editForm);
-      return item;
-    }
+    const content = document.createElement("div");
+    content.className = "item-content";
 
     const body = document.createElement("div");
     body.className = "item-body";
@@ -166,109 +75,7 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
       s.textContent = opt.summary;
       body.append(s);
     }
-    item.append(body);
-
-    const foot = document.createElement("div");
-    foot.className = "item-foot";
-    const footActions = document.createElement("div");
-    footActions.className = "item-foot-actions";
-
-    if (isEliminated) {
-      const restoreBtn = document.createElement("button");
-      restoreBtn.type = "button";
-      restoreBtn.className = "btn btn-secondary btn-sm";
-      restoreBtn.setAttribute("aria-label", `Restore ${opt.title}`);
-      const restoreSpan = document.createElement("span");
-      restoreSpan.textContent = "Restore";
-      restoreBtn.append(tbIcon("undo", "sm"), restoreSpan);
-      restoreBtn.addEventListener("click", async () => {
-        restoreBtn.disabled = true;
-        try {
-          const data = await api(
-            `/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}/restore`,
-            { method: "POST" },
-          );
-          setCurrentBundle(data.decision, data.analysis);
-          appHooks.renderWorkbench();
-          ariaNotify(`Restored ${opt.title}.`);
-        } catch (err) {
-          restoreBtn.disabled = false;
-          showToast(err.message || "Could not restore option.");
-        }
-      });
-      footActions.append(restoreBtn);
-    } else {
-      if (!opt.summary) {
-        const isRefiningThis = state.refiningOptionId === opt.id;
-        const refineBtn = document.createElement("button");
-        refineBtn.type = "button";
-        refineBtn.className = "btn btn-ai btn-sm";
-        refineBtn.disabled = isRefiningThis;
-        setLabelWithRobotIcon(refineBtn, isRefiningThis ? "Refining..." : "Refine");
-        refineBtn.title = "Shape title and add a concrete summary with AI";
-        refineBtn.addEventListener("click", () => refineExistingOption(dec, opt.id));
-        footActions.append(refineBtn);
-      }
-
-      const editBtn = document.createElement("button");
-      editBtn.type = "button";
-      editBtn.className = "btn btn-secondary btn-sm";
-      editBtn.setAttribute("aria-label", `Edit ${opt.title}`);
-      const editSpan = document.createElement("span");
-      editSpan.textContent = "Edit";
-      editBtn.append(editSpan);
-      editBtn.addEventListener("click", () => {
-        state.editingOptionId = opt.id;
-        state.addingNoteFor = null;
-        appHooks.renderWorkbench();
-      });
-
-      const elimBtn = document.createElement("button");
-      elimBtn.type = "button";
-      elimBtn.className = "btn btn-secondary btn-sm";
-      elimBtn.setAttribute("aria-label", `Rule out ${opt.title}`);
-      const elimSpan = document.createElement("span");
-      elimSpan.textContent = "Rule out";
-      elimBtn.append(elimSpan);
-      elimBtn.addEventListener("click", async () => {
-        elimBtn.disabled = true;
-        try {
-          if (state.editingOptionId === opt.id) state.editingOptionId = "";
-          if (state.addingNoteFor?.optionId === opt.id) state.addingNoteFor = null;
-          const data = await api(
-            `/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}/eliminate`,
-            { method: "POST" },
-          );
-          setCurrentBundle(data.decision, data.analysis);
-          appHooks.renderWorkbench();
-          ariaNotify(`Ruled out ${opt.title}.`);
-        } catch (err) {
-          elimBtn.disabled = false;
-          showToast(err.message || "Could not rule out option.");
-        }
-      });
-      footActions.append(editBtn, elimBtn);
-    }
-
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    delBtn.className = "btn btn-danger-ghost btn-sm";
-    delBtn.setAttribute("aria-label", `Delete ${opt.title}`);
-    const delSpan = document.createElement("span");
-    delSpan.textContent = "Delete";
-    delBtn.append(delSpan);
-    delBtn.addEventListener("click", async () => {
-      try {
-        const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}`, {
-          method: "DELETE",
-        });
-        setCurrentBundle(data.decision, data.analysis);
-        appHooks.renderWorkbench();
-      } catch (err) {
-        showToast(err.message || "Could not delete option.");
-      }
-    });
-    foot.append(footActions, delBtn);
+    content.append(body);
 
     // Quick inline Upsides & Downsides/Worries (one thought at a time — no comma lists)
     const pros = Array.isArray(opt.pros) ? opt.pros : [];
@@ -318,42 +125,155 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
       };
       addChipRows(pros, "pros");
       addChipRows(cons, "cons");
-      item.append(notesList);
+      content.append(notesList);
     }
+
+    item.append(content);
+
+    const deleteOption = async (btn = null) => {
+      if (btn) btn.disabled = true;
+      try {
+        if (state.addingNoteFor?.optionId === opt.id) state.addingNoteFor = null;
+        const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}`, {
+          method: "DELETE",
+        });
+        setCurrentBundle(data.decision, data.analysis);
+        appHooks.renderWorkbench();
+      } catch (err) {
+        if (btn) btn.disabled = false;
+        showToast(err.message || "Could not delete option.");
+      }
+    };
+
+    /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+    const primaryActions = [];
+    /** @type {import("toolbox-ui").ActionMenuItem[]} */
+    const overflowActions = [];
 
     if (isEliminated) {
-      item.append(foot);
-      return item;
-    }
+      primaryActions.push(
+        {
+          label: "Restore",
+          icon: "undo",
+          variant: "primary",
+          ariaLabel: `Restore ${opt.title}`,
+          onClick: async (_ev, restoreBtn) => {
+            restoreBtn.disabled = true;
+            try {
+              const data = await api(
+                `/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}/restore`,
+                { method: "POST" },
+              );
+              setCurrentBundle(data.decision, data.analysis);
+              appHooks.renderWorkbench();
+              ariaNotify(`Restored ${opt.title}.`);
+            } catch (err) {
+              restoreBtn.disabled = false;
+              showToast(err.message || "Could not restore option.");
+            }
+          },
+        },
+        {
+          label: "Delete",
+          icon: "trash",
+          variant: "danger",
+          ariaLabel: `Delete ${opt.title}`,
+          onClick: (_ev, delBtn) => deleteOption(delBtn),
+        },
+      );
+    } else {
+      primaryActions.push(
+        {
+          label: "Upside",
+          icon: "plus",
+          active: activeKind === "pros",
+          pressed: activeKind === "pros",
+          title: "Note something that pulls you toward this option",
+          ariaLabel: `Add upside for ${opt.title}`,
+          onClick: () => {
+            state.addingNoteFor = activeKind === "pros" ? null : { optionId: opt.id, kind: "pros" };
+            appHooks.renderWorkbench();
+          },
+        },
+        {
+          label: "Downside",
+          icon: "plus",
+          active: activeKind === "cons",
+          pressed: activeKind === "cons",
+          title: "Note a risk, worry, or drawback about this option",
+          ariaLabel: `Add downside for ${opt.title}`,
+          onClick: () => {
+            state.addingNoteFor = activeKind === "cons" ? null : { optionId: opt.id, kind: "cons" };
+            appHooks.renderWorkbench();
+          },
+        },
+      );
 
-    const activeKind = state.addingNoteFor?.optionId === opt.id ? state.addingNoteFor.kind : "";
-    const actionsRow = document.createElement("div");
-    actionsRow.className = "option-note-actions";
-    for (const [kind, label, tip] of [
-      ["pros", "Upside", "Note something that pulls you toward this option"],
-      ["cons", "Downside", "Note a risk, worry, or drawback about this option"],
-    ]) {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "btn btn-secondary btn-sm option-note-toggle";
-      const lbl = document.createElement("span");
-      lbl.textContent = label;
-      b.append(tbIcon("plus", "sm"), lbl);
-      b.title = tip;
-      b.setAttribute("aria-pressed", String(activeKind === kind));
-      b.addEventListener("click", () => {
-        state.addingNoteFor = activeKind === kind ? null : { optionId: opt.id, kind };
-        appHooks.renderWorkbench();
+      overflowActions.push({
+        label: "Edit",
+        icon: "edit",
+        onSelect: () => {
+          state.addingNoteFor = null;
+          openOptionEditDialog(dec, opt);
+        },
       });
-      actionsRow.append(b);
-    }
-    item.append(actionsRow);
 
-    if (activeKind) {
+      if (!opt.summary) {
+        const isRefiningThis = state.refiningOptionId === opt.id;
+        overflowActions.push({
+          label: isRefiningThis ? "Refining..." : "Refine",
+          icon: "robot",
+          tone: "accent",
+          disabled: isRefiningThis,
+          onSelect: () => refineExistingOption(dec, opt.id),
+        });
+      }
+
+      overflowActions.push(
+        {
+          label: "Rule out",
+          icon: "ban",
+          onSelect: async () => {
+            try {
+              if (state.addingNoteFor?.optionId === opt.id) state.addingNoteFor = null;
+              const data = await api(
+                `/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}/eliminate`,
+                { method: "POST" },
+              );
+              setCurrentBundle(data.decision, data.analysis);
+              appHooks.renderWorkbench();
+              ariaNotify(`Ruled out ${opt.title}.`);
+            } catch (err) {
+              showToast(err.message || "Could not rule out option.");
+            }
+          },
+        },
+        { divider: true },
+        {
+          label: "Delete",
+          icon: "trash",
+          tone: "danger",
+          onSelect: () => deleteOption(),
+        },
+      );
+    }
+
+    item.append(
+      createCardActions({
+        ariaLabel: `Actions for ${opt.title}`,
+        moreLabel: `More actions for ${opt.title}`,
+        primary: primaryActions,
+        overflow: overflowActions,
+      }),
+    );
+
+    if (!isEliminated && activeKind) {
+      const drawer = document.createElement("div");
+      drawer.className = "tb-card-drawer";
       const noteForm = makeForm("option-note-form");
       const noteIn = makeInput(
         "text",
-        activeKind === "pros" ? "What pulls you toward this?" : "Risk, concern, or downside",
+        activeKind === "pros" ? "Add an upside..." : "Add a downside or worry...",
       );
       noteIn.setAttribute(
         "aria-label",
@@ -368,17 +288,11 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
       });
       const addBtn = document.createElement("button");
       addBtn.type = "submit";
-      addBtn.className = "btn btn-secondary btn-sm";
-      addBtn.textContent = "Add";
-      const cancelBtn = document.createElement("button");
-      cancelBtn.type = "button";
-      cancelBtn.className = "btn btn-ghost btn-sm";
-      cancelBtn.textContent = "Cancel";
-      cancelBtn.addEventListener("click", () => {
-        state.addingNoteFor = null;
-        appHooks.renderWorkbench();
-      });
-      noteForm.append(noteIn, addBtn, cancelBtn);
+      addBtn.className = "btn btn-primary btn-sm";
+      const addSpan = document.createElement("span");
+      addSpan.textContent = "Add";
+      addBtn.append(addSpan);
+      noteForm.append(noteIn, addBtn);
       noteForm.addEventListener("submit", async (e) => {
         e.preventDefault();
         const val = noteIn.value.trim();
@@ -397,12 +311,11 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
           showToast(err.message || "Could not save note.");
         }
       });
-      noteForm.classList.add("tb-panel-swap");
-      noteForm.setAttribute("data-tb-reveal", "");
-      item.append(noteForm);
-      window.requestAnimationFrame(() => focusIfFinePointer(noteIn, { force: true, preventScroll: true }));
+      drawer.append(noteForm);
+      item.append(drawer);
+      window.requestAnimationFrame(() => focusIfFinePointer(noteIn, { preventScroll: true }));
     }
-    item.append(foot);
+
     return item;
   };
 
@@ -426,41 +339,67 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
     card.append(elimGroup);
   }
 
-  // Add your own option (plain manual add OR AI-refined add)
-  const addForm = makeForm("textarea-add-form");
-  const titleIn = makeTextarea(allOpts.length === 0 ? "Add an option..." : "Add another option...", 2, "tb-autogrow");
-  const addFoot = document.createElement("div");
-  addFoot.className = "textarea-add-foot";
-  const isRefiningNew = state.refiningOptionFor === dec.id;
-  const refineAddBtn = document.createElement("button");
-  refineAddBtn.type = "button";
-  refineAddBtn.className = "btn btn-ai btn-sm";
-  refineAddBtn.disabled = isRefiningNew;
-  setLabelWithRobotIcon(refineAddBtn, isRefiningNew ? "Refining..." : "Refine & Add");
-  refineAddBtn.title = "Shape your rough idea into a clear option and summary with AI";
-  const addBtn = document.createElement("button");
-  addBtn.type = "submit";
-  addBtn.className = "btn btn-secondary btn-sm";
-  addBtn.disabled = isRefiningNew;
-  addBtn.textContent = "+ Add Option";
-  addFoot.append(refineAddBtn, addBtn);
-  addForm.append(titleIn, addFoot);
+  // Standalone Option Composer Card (plain manual add OR AI-refined add)
+  const addForm = makeForm("card composer-card");
+  const inputId = `option-add-${dec.id}`;
+  const titleLbl = document.createElement("label");
+  titleLbl.htmlFor = inputId;
+  titleLbl.className = "visually-hidden";
+  titleLbl.textContent = allOpts.length === 0 ? "Add an option" : "Add another option";
+  const titleIn = makeTextarea(
+    allOpts.length === 0 ? "Add an option..." : "Add another option...",
+    2,
+    "composer-textarea tb-autogrow",
+  );
+  titleIn.id = inputId;
 
-  refineAddBtn.addEventListener("click", async () => {
-    const raw = titleIn.value.trim();
-    if (!raw) {
-      titleIn.focus();
-      return;
-    }
-    refineAddBtn.disabled = true;
-    addBtn.disabled = true;
-    setLabelWithRobotIcon(refineAddBtn, "Refining...");
-    const ok = await refineAndAddOption(dec, raw);
-    if (!ok) {
-      refineAddBtn.disabled = false;
-      addBtn.disabled = false;
-      setLabelWithRobotIcon(refineAddBtn, "Refine & Add");
-    }
+  const isRefiningNew = state.refiningOptionFor === dec.id;
+  /** @type {HTMLDivElement | null} */
+  let composerBar = null;
+  const setComposerBusy = (busy, refining = false) => {
+    if (!composerBar) return;
+    const btns = /** @type {NodeListOf<HTMLButtonElement>} */ (composerBar.querySelectorAll(".tb-card-act"));
+    btns.forEach((b) => {
+      b.disabled = busy;
+      if (busy) b.setAttribute("aria-disabled", "true");
+      else b.removeAttribute("aria-disabled");
+    });
+    const refineSpan = btns[0]?.querySelector("span");
+    if (refineSpan) refineSpan.textContent = refining ? "Refining..." : "Refine & Add";
+  };
+
+  /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+  const composerActions = [
+    {
+      label: isRefiningNew ? "Refining..." : "Refine & Add",
+      icon: "robot",
+      variant: "ai",
+      disabled: isRefiningNew,
+      title: "Shape your rough idea into a clear option and summary with AI",
+      onClick: async () => {
+        const raw = titleIn.value.trim();
+        if (!raw) {
+          titleIn.focus();
+          return;
+        }
+        setComposerBusy(true, true);
+        const ok = await refineAndAddOption(dec, raw);
+        if (!ok) {
+          setComposerBusy(false, false);
+        }
+      },
+    },
+    {
+      label: "Add Option",
+      icon: "plus",
+      variant: "primary",
+      disabled: isRefiningNew,
+      onClick: () => addForm.requestSubmit(),
+    },
+  ];
+  composerBar = createCardActions({
+    ariaLabel: "Add option actions",
+    primary: composerActions,
   });
 
   titleIn.addEventListener("keydown", (e) => {
@@ -477,7 +416,7 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
       titleIn.focus();
       return;
     }
-    addBtn.disabled = true;
+    setComposerBusy(true, false);
     try {
       const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/options`, {
         method: "POST",
@@ -486,16 +425,18 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
       setCurrentBundle(data.decision, data.analysis);
       appHooks.renderWorkbench();
     } catch (err) {
-      addBtn.disabled = false;
+      setComposerBusy(false, false);
       showToast(err.message || "Could not add option.");
     }
   });
+
+  addForm.append(titleLbl, titleIn, composerBar);
   card.append(addForm);
 
   container.append(card);
 }
 
-// ── Deep / Guided Step 3: Priorities + Inline Clarify, Edit & Add ────────────
+// ── Deep / Guided Step 3: Priorities + Clarify Drawer, Modal Edit & Add ─────
 
 export function renderCriterionClarifyPanel(dec, crit) {
   const entry = state.criterionClarify.get(crit.id);
@@ -629,7 +570,7 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
   const isGenerating = state.generatingPrioritiesFor === dec.id;
 
   const card = document.createElement("div");
-  card.className = "card";
+  card.className = "card step-list-card";
 
   const head = document.createElement("div");
   head.className = "card-head";
@@ -645,9 +586,9 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
       : "List key criteria. Optionally rank them pairwise.";
   text.append(h3, sub);
 
-  const headActs = document.createElement("div");
-  headActs.className = "action-row";
   if (!guided) {
+    const headActs = document.createElement("div");
+    headActs.className = "action-row";
     const genBtn = document.createElement("button");
     genBtn.type = "button";
     genBtn.className = "btn btn-ai btn-sm";
@@ -670,8 +611,10 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
     pairBtn.disabled = criteria.length < 2 || isGenerating;
     pairBtn.addEventListener("click", () => openPairwiseDialog(dec));
     headActs.append(genBtn, pairBtn);
+    head.append(text, headActs);
+  } else {
+    head.append(text);
   }
-  head.append(text, headActs);
   card.append(head);
 
   if (isGenerating && criteria.length === 0) {
@@ -683,61 +626,17 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
     );
   }
 
-  // Generated / existing priorities list FIRST (editable inline!)
   if (criteria.length > 0) {
     const list = document.createElement("div");
     list.className = "stack-sm";
     for (const c of criteria) {
+      const isClarifying = guided && state.criterionClarify.has(c.id);
+      const showClarify = guided && (!c.description || isClarifying);
       const item = document.createElement("div");
       item.className = "criterion-item";
 
-      if (state.editingCriterionId === c.id) {
-        const editForm = makeForm("stack-sm");
-        const nameEdit = makeInput("text", "Priority name");
-        nameEdit.value = c.name || "";
-        const descEdit = makeTextarea("Short description (optional)", 2, "tb-autogrow");
-        descEdit.value = c.description || "";
-        const editActs = document.createElement("div");
-        editActs.className = "action-row";
-        const saveBtn = document.createElement("button");
-        saveBtn.type = "submit";
-        saveBtn.className = "btn btn-primary btn-sm";
-        saveBtn.textContent = "Save";
-        const cancelBtn = document.createElement("button");
-        cancelBtn.type = "button";
-        cancelBtn.className = "btn btn-ghost btn-sm";
-        cancelBtn.textContent = "Cancel";
-        cancelBtn.addEventListener("click", () => {
-          state.editingCriterionId = "";
-          appHooks.renderWorkbench();
-        });
-        editActs.append(saveBtn, cancelBtn);
-        editForm.append(nameEdit, descEdit, editActs);
-        editForm.addEventListener("submit", async (e) => {
-          e.preventDefault();
-          const newName = nameEdit.value.trim();
-          if (!newName) {
-            nameEdit.focus();
-            return;
-          }
-          saveBtn.disabled = true;
-          try {
-            const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/criteria/${encodeURIComponent(c.id)}`, {
-              method: "PATCH",
-              body: { name: newName, description: descEdit.value.trim() },
-            });
-            state.editingCriterionId = "";
-            setCurrentBundle(data.decision, data.analysis);
-            appHooks.renderWorkbench();
-          } catch (err) {
-            saveBtn.disabled = false;
-            showToast(err.message || "Could not update priority.");
-          }
-        });
-        item.append(editForm);
-        list.append(item);
-        continue;
-      }
+      const content = document.createElement("div");
+      content.className = "item-content";
 
       const body = document.createElement("div");
       body.className = "item-body";
@@ -766,120 +665,190 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
         p.textContent = c.description;
         body.append(p);
       }
-      item.append(body);
+      content.append(body);
+      item.append(content);
 
-      if (guided) {
-        const clarPanel = renderCriterionClarifyPanel(dec, c);
-        if (clarPanel) item.append(clarPanel);
-      }
+      const deleteCriterion = async (btn = null) => {
+        if (btn) btn.disabled = true;
+        try {
+          state.criterionClarify.delete(c.id);
+          const data = await api(
+            `/api/decisions/${encodeURIComponent(dec.id)}/criteria/${encodeURIComponent(c.id)}`,
+            { method: "DELETE" },
+          );
+          setCurrentBundle(data.decision, data.analysis);
+          appHooks.renderWorkbench();
+        } catch (err) {
+          if (btn) btn.disabled = false;
+          showToast(err.message || "Could not delete priority.");
+        }
+      };
 
-      const foot = document.createElement("div");
-      foot.className = "item-foot";
-      const footActions = document.createElement("div");
-      footActions.className = "item-foot-actions";
+      /** @type {import("toolbox-ui").CardPrimaryAction} */
+      const mustHaveAction = {
+        label: "Must-Have",
+        icon: c.is_dealbreaker ? "check" : undefined,
+        active: Boolean(c.is_dealbreaker),
+        pressed: Boolean(c.is_dealbreaker),
+        onClick: async (_ev, btn) => {
+          btn.disabled = true;
+          try {
+            const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/criteria/${encodeURIComponent(c.id)}`, {
+              method: "PATCH",
+              body: { is_dealbreaker: !c.is_dealbreaker },
+            });
+            setCurrentBundle(data.decision, data.analysis);
+            appHooks.renderWorkbench();
+          } catch (err) {
+            btn.disabled = false;
+            showToast(err.message || "Could not update priority.");
+          }
+        },
+      };
 
-      if (guided && !c.description && !state.criterionClarify.has(c.id)) {
-        const clarBtn = document.createElement("button");
-        clarBtn.type = "button";
-        clarBtn.className = "btn btn-ai btn-sm";
-        setLabelWithRobotIcon(clarBtn, "Clarify");
-        clarBtn.title = "Ask AI for 1–2 quick questions to pin down what this means";
-        clarBtn.addEventListener("click", () => clarifyCriterionForDecision(dec, c.id));
-        footActions.append(clarBtn);
-      }
+      /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+      const primaryActions = [];
+      /** @type {import("toolbox-ui").ActionMenuItem[]} */
+      const overflowActions = [];
 
-      const editBtn = document.createElement("button");
-      editBtn.type = "button";
-      editBtn.className = "btn btn-secondary btn-sm";
-      const editSpan = document.createElement("span");
-      editSpan.textContent = "Edit";
-      editBtn.append(editSpan);
-      editBtn.addEventListener("click", () => {
-        state.editingCriterionId = c.id;
-        appHooks.renderWorkbench();
-      });
-
-      const dbBtn = document.createElement("button");
-      dbBtn.type = "button";
-      dbBtn.className = `btn btn-sm ${c.is_dealbreaker ? "btn-danger" : "btn-secondary"}`;
-      dbBtn.setAttribute("aria-pressed", String(Boolean(c.is_dealbreaker)));
-      if (c.is_dealbreaker) {
-        const lbl = document.createElement("span");
-        lbl.textContent = "Must-Have";
-        dbBtn.append(tbIcon("check", "sm"), lbl);
+      if (showClarify) {
+        primaryActions.push(
+          {
+            label: "Clarify",
+            icon: "robot",
+            variant: "ai",
+            active: isClarifying,
+            pressed: isClarifying,
+            title: "Ask AI for 1–2 quick questions to pin down what this means",
+            onClick: () => {
+              if (isClarifying) {
+                state.criterionClarify.delete(c.id);
+                appHooks.renderWorkbench();
+              } else {
+                clarifyCriterionForDecision(dec, c.id);
+              }
+            },
+          },
+          mustHaveAction,
+        );
+        overflowActions.push(
+          {
+            label: "Edit",
+            icon: "edit",
+            onSelect: () => openCriterionEditDialog(dec, c),
+          },
+          { divider: true },
+          {
+            label: "Delete",
+            icon: "trash",
+            tone: "danger",
+            onSelect: () => deleteCriterion(),
+          },
+        );
       } else {
-        const lbl = document.createElement("span");
-        lbl.textContent = "Must-Have";
-        dbBtn.append(lbl);
+        primaryActions.push(
+          mustHaveAction,
+          {
+            label: "Edit",
+            icon: "edit",
+            ariaLabel: `Edit ${c.name}`,
+            onClick: () => openCriterionEditDialog(dec, c),
+          },
+          {
+            label: "Delete",
+            icon: "trash",
+            variant: "danger",
+            ariaLabel: `Delete ${c.name}`,
+            onClick: (_ev, btn) => deleteCriterion(btn),
+          },
+        );
       }
-      dbBtn.addEventListener("click", async () => {
-        const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/criteria/${encodeURIComponent(c.id)}`, {
-          method: "PATCH",
-          body: { is_dealbreaker: !c.is_dealbreaker },
-        });
-        setCurrentBundle(data.decision, data.analysis);
-        appHooks.renderWorkbench();
-      });
 
-      const delBtn = document.createElement("button");
-      delBtn.type = "button";
-      delBtn.className = "btn btn-danger-ghost btn-sm";
-      delBtn.setAttribute("aria-label", `Delete ${c.name}`);
-      const delSpan = document.createElement("span");
-      delSpan.textContent = "Delete";
-      delBtn.append(delSpan);
-      delBtn.addEventListener("click", async () => {
-        state.criterionClarify.delete(c.id);
-        const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/criteria/${encodeURIComponent(c.id)}`, {
-          method: "DELETE",
-        });
-        setCurrentBundle(data.decision, data.analysis);
-        appHooks.renderWorkbench();
-      });
+      item.append(
+        createCardActions({
+          ariaLabel: `Actions for ${c.name}`,
+          moreLabel: `More actions for ${c.name}`,
+          primary: primaryActions,
+          overflow: overflowActions,
+        }),
+      );
 
-      footActions.append(editBtn, dbBtn);
-      foot.append(footActions, delBtn);
-      item.append(foot);
+      if (isClarifying) {
+        const clarPanel = renderCriterionClarifyPanel(dec, c);
+        if (clarPanel) {
+          const drawer = document.createElement("div");
+          drawer.className = "tb-card-drawer";
+          drawer.append(clarPanel);
+          item.append(drawer);
+        }
+      }
+
       list.append(item);
     }
     card.append(list);
   }
 
-  // Add your own priority (plain manual add OR AI-refined add)
-  const addForm = makeForm("textarea-add-form");
-  const nameIn = makeTextarea(criteria.length === 0 ? "Add a priority..." : "Add another priority...", 2, "tb-autogrow");
-  const addFoot = document.createElement("div");
-  addFoot.className = "textarea-add-foot";
-  const isRefiningNewCrit = state.refiningPriorityFor === dec.id;
-  const refineAddCritBtn = document.createElement("button");
-  refineAddCritBtn.type = "button";
-  refineAddCritBtn.className = "btn btn-ai btn-sm";
-  refineAddCritBtn.disabled = isRefiningNewCrit;
-  setLabelWithRobotIcon(refineAddCritBtn, isRefiningNewCrit ? "Refining..." : "Refine & Add");
-  refineAddCritBtn.title = "Shape your rough concern into a clear priority and description with AI";
-  const addBtn = document.createElement("button");
-  addBtn.type = "submit";
-  addBtn.className = "btn btn-secondary btn-sm";
-  addBtn.disabled = isRefiningNewCrit;
-  addBtn.textContent = "+ Add Priority";
-  addFoot.append(refineAddCritBtn, addBtn);
-  addForm.append(nameIn, addFoot);
+  // Standalone Priority Composer Card (plain manual add OR AI-refined add)
+  const addForm = makeForm("card composer-card");
+  const critInputId = `criterion-add-${dec.id}`;
+  const nameLbl = document.createElement("label");
+  nameLbl.htmlFor = critInputId;
+  nameLbl.className = "visually-hidden";
+  nameLbl.textContent = criteria.length === 0 ? "Add a priority" : "Add another priority";
+  const nameIn = makeTextarea(
+    criteria.length === 0 ? "Add a priority..." : "Add another priority...",
+    2,
+    "composer-textarea tb-autogrow",
+  );
+  nameIn.id = critInputId;
 
-  refineAddCritBtn.addEventListener("click", async () => {
-    const raw = nameIn.value.trim();
-    if (!raw) {
-      nameIn.focus();
-      return;
-    }
-    refineAddCritBtn.disabled = true;
-    addBtn.disabled = true;
-    setLabelWithRobotIcon(refineAddCritBtn, "Refining...");
-    const ok = await refineAndAddPriority(dec, raw);
-    if (!ok) {
-      refineAddCritBtn.disabled = false;
-      addBtn.disabled = false;
-      setLabelWithRobotIcon(refineAddCritBtn, "Refine & Add");
-    }
+  const isRefiningNewCrit = state.refiningPriorityFor === dec.id;
+  /** @type {HTMLDivElement | null} */
+  let critComposerBar = null;
+  const setCritComposerBusy = (busy, refining = false) => {
+    if (!critComposerBar) return;
+    const btns = /** @type {NodeListOf<HTMLButtonElement>} */ (critComposerBar.querySelectorAll(".tb-card-act"));
+    btns.forEach((b) => {
+      b.disabled = busy;
+      if (busy) b.setAttribute("aria-disabled", "true");
+      else b.removeAttribute("aria-disabled");
+    });
+    const refineSpan = btns[0]?.querySelector("span");
+    if (refineSpan) refineSpan.textContent = refining ? "Refining..." : "Refine & Add";
+  };
+
+  /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+  const critComposerActions = [
+    {
+      label: isRefiningNewCrit ? "Refining..." : "Refine & Add",
+      icon: "robot",
+      variant: "ai",
+      disabled: isRefiningNewCrit,
+      title: "Shape your rough concern into a clear priority and description with AI",
+      onClick: async () => {
+        const raw = nameIn.value.trim();
+        if (!raw) {
+          nameIn.focus();
+          return;
+        }
+        setCritComposerBusy(true, true);
+        const ok = await refineAndAddPriority(dec, raw);
+        if (!ok) {
+          setCritComposerBusy(false, false);
+        }
+      },
+    },
+    {
+      label: "Add Priority",
+      icon: "plus",
+      variant: "primary",
+      disabled: isRefiningNewCrit,
+      onClick: () => addForm.requestSubmit(),
+    },
+  ];
+  critComposerBar = createCardActions({
+    ariaLabel: "Add priority actions",
+    primary: critComposerActions,
   });
 
   nameIn.addEventListener("keydown", (e) => {
@@ -896,7 +865,7 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
       nameIn.focus();
       return;
     }
-    addBtn.disabled = true;
+    setCritComposerBusy(true, false);
     try {
       const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/criteria`, {
         method: "POST",
@@ -905,10 +874,12 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
       setCurrentBundle(data.decision, data.analysis);
       appHooks.renderWorkbench();
     } catch (err) {
-      addBtn.disabled = false;
+      setCritComposerBusy(false, false);
       showToast(err.message || "Could not add priority.");
     }
   });
+
+  addForm.append(nameLbl, nameIn, critComposerBar);
   card.append(addForm);
 
   container.append(card);

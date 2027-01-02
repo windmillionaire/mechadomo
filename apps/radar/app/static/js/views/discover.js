@@ -1,6 +1,6 @@
 /* Radar — Tab 3: Discover (Mode-Aware Search, Area Chips, Choose Location Modal & Results) */
 
-import { closeDialog, openDialog, safeHttpUrl, showToast, tbIcon } from "toolbox-ui";
+import { closeDialog, createCardActions, openDialog, safeHttpUrl, showToast, tbIcon } from "toolbox-ui";
 import { apiJson } from "../api.js";
 import { formatEventDateLabel, localTodayIso } from "../dates.js";
 import {
@@ -616,24 +616,30 @@ function buildDiscoveredPlaceCard(item) {
 
   const footer = document.createElement("footer");
   footer.className = "pick-footer";
-  const actions = document.createElement("div");
-  actions.className = "pick-action-row";
 
-  const moreBtn = document.createElement("button");
-  moreBtn.type = "button";
-  moreBtn.className = "btn btn-ai btn-sm";
-  const msp = document.createElement("span");
-  msp.textContent = "More like this";
-  moreBtn.append(tbIcon("robot"), msp);
-  moreBtn.addEventListener("click", () => {
-    $("discover-query-input").value = `More places with the appeal of ${item.name}`;
-    runDiscover();
-  });
-  actions.append(moreBtn);
+  const drawer = document.createElement("div");
+  drawer.className = "tb-card-drawer";
+  drawer.hidden = true;
 
   const ratingStrip = document.createElement("div");
   ratingStrip.className = "rating-strip";
   ratingStrip.hidden = true;
+  drawer.append(ratingStrip);
+
+  /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+  const primaryActions = [];
+  /** @type {import("toolbox-ui").ActionMenuItem[]} */
+  const overflowActions = [];
+
+  const moreLikeThisItem = {
+    label: "More like this",
+    icon: "robot",
+    tone: /** @type {const} */ ("accent"),
+    onSelect: () => {
+      $("discover-query-input").value = `More places with the appeal of ${item.name}`;
+      runDiscover();
+    },
+  };
 
   if (!item.from_saved) {
     const savePlaceWithStatus = async (status, rating = "") => {
@@ -664,55 +670,83 @@ function buildDiscoveredPlaceCard(item) {
       await appHooks.refreshAllData();
     };
 
-    const wantBtn = document.createElement("button");
-    wantBtn.type = "button";
-    wantBtn.className = "btn btn-primary btn-sm";
-    const wsp = document.createElement("span");
-    wsp.textContent = "Add";
-    wantBtn.append(wsp);
-    wantBtn.addEventListener("click", async () => {
-      await savePlaceWithStatus("want");
-      wantBtn.className = "btn btn-secondary btn-sm";
-      wantBtn.disabled = true;
-      wsp.textContent = "Added";
-      card.classList.add("is-logged");
-    });
+    /** @type {HTMLButtonElement | null} */
+    let visBtnRef = null;
+    const syncDrawer = () => {
+      drawer.hidden = ratingStrip.hidden;
+      if (visBtnRef) visBtnRef.setAttribute("aria-pressed", String(!ratingStrip.hidden));
+    };
 
-    const visBtn = document.createElement("button");
-    visBtn.type = "button";
-    visBtn.className = "btn btn-secondary btn-sm";
-    const vSp = document.createElement("span");
-    vSp.textContent = "Visited";
-    visBtn.append(vSp);
     for (const tier of RATING_TIERS) {
       const rb = createRatingBtn(tier);
       rb.addEventListener("click", async () => {
         ratingStrip.hidden = true;
+        syncDrawer();
         await savePlaceWithStatus("visited", tier.value);
         card.classList.add("is-logged");
       });
       ratingStrip.append(rb);
     }
-    visBtn.addEventListener("click", () => {
-      ratingStrip.hidden = !ratingStrip.hidden;
+
+    primaryActions.push({
+      label: "Add",
+      variant: "primary",
+      onClick: async (_ev, btn) => {
+        await savePlaceWithStatus("want");
+        btn.classList.remove("is-primary");
+        btn.disabled = true;
+        btn.setAttribute("aria-disabled", "true");
+        const lbl = btn.querySelector("span");
+        if (lbl) lbl.textContent = "Added";
+        card.classList.add("is-logged");
+      },
     });
 
-    const passBtn = document.createElement("button");
-    passBtn.type = "button";
-    passBtn.className = "btn btn-ghost btn-sm";
-    const pSp = document.createElement("span");
-    pSp.textContent = "Pass";
-    passBtn.append(pSp);
-    passBtn.addEventListener("click", async () => {
-      await savePlaceWithStatus("passed");
-      showToast(`Passed on "${item.name}".`, { tone: "accent" });
-      card.remove();
+    primaryActions.push({
+      label: "Visited",
+      pressed: false,
+      onClick: (_ev, btn) => {
+        visBtnRef = btn;
+        ratingStrip.hidden = !ratingStrip.hidden;
+        syncDrawer();
+      },
     });
 
-    actions.append(wantBtn, visBtn, passBtn);
+    overflowActions.push(
+      moreLikeThisItem,
+      { divider: true },
+      {
+        label: "Pass",
+        icon: "ban",
+        tone: "danger",
+        onSelect: async () => {
+          await savePlaceWithStatus("passed");
+          showToast(`Passed on "${item.name}".`, { tone: "accent" });
+          card.remove();
+        },
+      },
+    );
+  } else {
+    primaryActions.push({
+      label: "More like this",
+      icon: "robot",
+      variant: "ai",
+      onClick: () => {
+        $("discover-query-input").value = `More places with the appeal of ${item.name}`;
+        runDiscover();
+      },
+    });
   }
 
-  footer.append(actions, ratingStrip);
+  footer.append(
+    createCardActions({
+      ariaLabel: `Actions for ${item.name}`,
+      moreLabel: `More actions for ${item.name}`,
+      primary: primaryActions,
+      overflow: overflowActions,
+    }),
+    drawer,
+  );
   card.append(footer);
   return card;
 }
@@ -791,47 +825,48 @@ function buildDiscoveredEventCard(item) {
 
   const footer = document.createElement("footer");
   footer.className = "pick-footer";
-  const actions = document.createElement("div");
-  actions.className = "pick-action-row";
-
-  const saveBtn = document.createElement("button");
-  saveBtn.type = "button";
-  saveBtn.className = "btn btn-primary btn-sm";
-  const sp = document.createElement("span");
-  sp.textContent = "Add Event";
-  saveBtn.append(sp);
-  saveBtn.addEventListener("click", async () => {
-    await apiJson("/api/events", {
-      method: "POST",
-      body: JSON.stringify({
-        title: item.title,
-        category: item.category || "Exhibit & Art",
-        tags: item.tags || [],
-        venue_name: item.venue_name || "",
-        city: item.city || "",
-        area: item.area || "",
-        neighborhood: item.neighborhood || "",
-        start_date: item.start_date || "",
-        end_date: item.end_date || "",
-        start_time: item.start_time || "",
-        cost_note: item.cost_note || "",
-        ticket_url: safeExternalEventUrl(item.ticket_url),
-        info_url: safeExternalEventUrl(item.info_url),
-        status: "want",
-        source: "discover_web",
-        description: item.description || "",
-        notes: "",
-      }),
-    });
-    saveBtn.className = "btn btn-secondary btn-sm";
-    saveBtn.disabled = true;
-    sp.textContent = "Added";
-    card.classList.add("is-logged");
-    await appHooks.refreshAllData();
-  });
-  actions.append(saveBtn);
-
-  footer.append(actions);
+  footer.append(
+    createCardActions({
+      ariaLabel: `Actions for ${item.title}`,
+      primary: [
+        {
+          label: "Add Event",
+          variant: "primary",
+          onClick: async (_ev, btn) => {
+            await apiJson("/api/events", {
+              method: "POST",
+              body: JSON.stringify({
+                title: item.title,
+                category: item.category || "Exhibit & Art",
+                tags: item.tags || [],
+                venue_name: item.venue_name || "",
+                city: item.city || "",
+                area: item.area || "",
+                neighborhood: item.neighborhood || "",
+                start_date: item.start_date || "",
+                end_date: item.end_date || "",
+                start_time: item.start_time || "",
+                cost_note: item.cost_note || "",
+                ticket_url: safeExternalEventUrl(item.ticket_url),
+                info_url: safeExternalEventUrl(item.info_url),
+                status: "want",
+                source: "discover_web",
+                description: item.description || "",
+                notes: "",
+              }),
+            });
+            btn.classList.remove("is-primary");
+            btn.disabled = true;
+            btn.setAttribute("aria-disabled", "true");
+            const lbl = btn.querySelector("span");
+            if (lbl) lbl.textContent = "Added";
+            card.classList.add("is-logged");
+            await appHooks.refreshAllData();
+          },
+        },
+      ],
+    }),
+  );
   card.append(footer);
   return card;
 }

@@ -1,12 +1,12 @@
 /* Radar — Tab 2 (Saved): Places List & Synchronized Split Map-List (RADAR-1) */
 
 import {
+  createCardActions,
   isFinePointer,
   observeResize,
   prefersReducedMotion,
   preserveViewportState,
   scrollIntoViewSafe,
-  tbIcon,
 } from "toolbox-ui";
 import { apiJson } from "../api.js";
 import { formatEventDateLabel, formatPlainDate, getEventDeadlineInfo } from "../dates.js";
@@ -259,9 +259,7 @@ export function buildPlaceCard(place) {
     titleMain.append(ePill);
   }
 
-  const chevron = tbIcon("chevron-right", "sm");
-  chevron.classList.add("shelf-item-chevron");
-  titleBtn.append(titleMain, chevron);
+  titleBtn.append(titleMain);
   titleBtn.addEventListener("click", () => appHooks.openPlaceDetailDialog(place.id));
   head.append(titleBtn);
 
@@ -319,66 +317,52 @@ export function buildPlaceCard(place) {
     body.append(rec);
   }
 
-  const actions = document.createElement("div");
-  actions.className = "shelf-item-actions";
-
+  /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+  const primaryActions = [];
   if (place.status === "want") {
-    const visBtn = document.createElement("button");
-    visBtn.type = "button";
-    visBtn.className = "btn btn-primary btn-sm shelf-primary-btn";
-    const sp = document.createElement("span");
-    sp.textContent = "Mark Visited";
-    visBtn.append(sp);
-    visBtn.addEventListener("click", async () => {
-      await apiJson(`/api/places/${encodeURIComponent(place.id)}`, {
-        method: "PATCH",
-        body: JSON.stringify({ status: "visited" }),
-      });
-      await appHooks.refreshAllData();
-      appHooks.openPlaceDetailDialog(place.id);
+    primaryActions.push({
+      label: "Mark Visited",
+      variant: "primary",
+      onClick: async () => {
+        await apiJson(`/api/places/${encodeURIComponent(place.id)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ status: "visited" }),
+        });
+        await appHooks.refreshAllData();
+        appHooks.openPlaceDetailDialog(place.id);
+      },
     });
-    actions.append(visBtn);
   }
-
-  const simBtn = document.createElement("button");
-  simBtn.type = "button";
-  simBtn.className = "btn btn-secondary btn-sm shelf-similar-btn";
-  const simSp = document.createElement("span");
-  simSp.textContent = "Similar";
-  simBtn.append(simSp);
-  simBtn.addEventListener("click", () => {
-    appHooks.setMode("place");
-    const loc = [place.area, place.city].filter(Boolean).join(", ");
-    if (loc) appHooks.selectDiscoverLocation(loc, { persistPrefs: false });
-    $("discover-query-input").value = `Spots with a similar vibe to ${place.name}`;
-    appHooks.setActiveTab("discover");
-    appHooks.runDiscover();
+  primaryActions.push({
+    label: "Similar",
+    onClick: () => {
+      appHooks.setMode("place");
+      const loc = [place.area, place.city].filter(Boolean).join(", ");
+      if (loc) appHooks.selectDiscoverLocation(loc, { persistPrefs: false });
+      $("discover-query-input").value = `Spots with a similar vibe to ${place.name}`;
+      appHooks.setActiveTab("discover");
+      appHooks.runDiscover();
+    },
   });
-  actions.append(simBtn);
 
-  const detailBtn = document.createElement("button");
-  detailBtn.type = "button";
-  detailBtn.className = "btn btn-ghost btn-sm shelf-detail-btn";
-  const detSp = document.createElement("span");
-  detSp.textContent = "Details";
-  detailBtn.append(detSp);
-  detailBtn.addEventListener("click", () => appHooks.openPlaceDetailDialog(place.id));
-  actions.append(detailBtn);
-
+  /** @type {import("toolbox-ui").ActionMenuItem[]} */
+  const overflowActions = [];
   const mapsUrl = googleMapsFallbackUrl(place);
   if (mapsUrl) {
-    const a = document.createElement("a");
-    a.className = "btn btn-ghost btn-sm shelf-maps-btn";
-    a.href = mapsUrl;
-    a.target = "_blank";
-    a.rel = "noopener noreferrer";
-    a.setAttribute("aria-label", `Open ${place.name} in Google Maps`);
-    const sp = document.createElement("span");
-    sp.className = "shelf-maps-label";
-    sp.textContent = "Maps";
-    a.append(sp, tbIcon("external", "sm"));
-    actions.append(a);
+    overflowActions.push({
+      label: "Google Maps",
+      icon: "external",
+      href: mapsUrl,
+      target: "_blank",
+    });
   }
+
+  const actions = createCardActions({
+    ariaLabel: `Actions for ${place.name}`,
+    moreLabel: `More actions for ${place.name}`,
+    primary: primaryActions,
+    overflow: overflowActions,
+  });
 
   card.addEventListener("click", (e) => {
     const target = /** @type {Element | null} */ (e.target instanceof Element ? e.target : null);
@@ -386,7 +370,7 @@ export function buildPlaceCard(place) {
     appHooks.openPlaceDetailDialog(place.id);
   });
 
-  card.append(head, actions, body);
+  card.append(head, body, actions);
   return card;
 }
 

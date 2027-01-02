@@ -14,6 +14,8 @@ from app.routes.deps import (
     enforce_usage_caps,
     get_current_user,
     get_runtime,
+    overlay_profiles_memory_stats,
+    push_starter_cards_to_memory,
     resolve_user_profile,
     resolve_user_tz,
 )
@@ -69,6 +71,8 @@ def _enriched_profiles_bundle(
         raw_active = rt.db.get_active_profile(user["id"])
         profiles = rt.db.list_profiles_with_stats(user["id"], tz_name=tz)
         active = next((p for p in profiles if p["id"] == raw_active["id"]), raw_active)
+    overlay_profiles_memory_stats(rt, user, profiles)
+    active = next((p for p in profiles if p["id"] == active["id"]), active)
     return active, profiles
 
 
@@ -100,6 +104,7 @@ def create_profile(
         overrides=overrides,
         activate=body.activate,
     )
+    push_starter_cards_to_memory(rt, user, prof, body.preset_key)
     active, profiles = _enriched_profiles_bundle(request, rt, user)
     enriched_prof = next((p for p in profiles if p["id"] == prof["id"]), prof)
     return {"ok": True, "profile": enriched_prof, "active_profile": active, "profiles": profiles}
@@ -116,6 +121,15 @@ def update_profile(
     prof = rt.db.update_profile(user["id"], profile_id, body.model_dump(exclude_none=True))
     if not prof:
         raise HTTPException(status_code=404, detail="Profile not found.")
+    if rt.memory_client.is_configured and (
+        body.daily_new_limit is not None or body.spoken_dialect is not None
+    ):
+        rt.memory_client.update_deck(
+            str(user["email"]),
+            str(prof["name"]),
+            daily_new_limit=int(prof["daily_new_limit"]) if body.daily_new_limit is not None else None,
+            tts_dialect=str(prof["spoken_dialect"]) if body.spoken_dialect is not None else None,
+        )
     active, profiles = _enriched_profiles_bundle(request, rt, user)
     enriched_prof = next((p for p in profiles if p["id"] == prof["id"]), prof)
     return {"ok": True, "profile": enriched_prof, "active_profile": active, "profiles": profiles}
@@ -200,6 +214,12 @@ def placement_evaluate(
             "placement": result,
         },
     )
+    if rt.memory_client.is_configured and updated is not None:
+        rt.memory_client.update_deck(
+            str(user["email"]),
+            str(updated["name"]),
+            daily_new_limit=int(result["recommended_daily_new"]),
+        )
     active, profiles = _enriched_profiles_bundle(request, rt, user)
     enriched_updated = next((p for p in profiles if p["id"] == prof["id"]), updated)
     return {

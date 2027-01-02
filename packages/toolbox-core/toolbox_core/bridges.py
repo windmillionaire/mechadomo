@@ -161,6 +161,67 @@ def fetch_internal_bridge(
     return payload
 
 
+def derive_bridge_base_url(raw_url: str | None) -> str:
+    """Derive a loopback origin/base URL from a ``/internal/context`` bridge URL.
+
+    Returns an empty string when ``raw_url`` is empty or non-loopback.
+    """
+    clean = (raw_url or "").strip().rstrip("/")
+    if not clean or not _is_loopback_bridge_url(clean):
+        return ""
+    if clean.endswith("/internal/context"):
+        clean = clean[: -len("/internal/context")].rstrip("/")
+    return clean
+
+
+def request_internal_bridge(
+    method: str,
+    url: str | None,
+    token: str | None,
+    *,
+    params: Mapping[str, Any] | None = None,
+    json_body: Any = None,
+    files: Any = None,
+    data: Any = None,
+    timeout: float = 6.0,
+) -> tuple[int, dict[str, Any] | None]:
+    """Send an authenticated loopback HTTP request (GET/POST/PATCH/DELETE) to a sibling bridge.
+
+    Returns ``(status_code, payload_dict_or_none)``, or ``(0, None)`` when unconfigured,
+    non-loopback, or unreachable.
+    """
+    clean_url = (url or "").strip()
+    clean_token = (token or "").strip()
+    clean_method = (method or "GET").strip().upper()
+    if not clean_url or not clean_token:
+        return 0, None
+    if not _is_loopback_bridge_url(clean_url):
+        logger.warning("Refusing internal bridge %s to non-loopback URL: %s", clean_method, clean_url)
+        return 0, None
+
+    try:
+        resp = requests.request(
+            clean_method,
+            clean_url,
+            params=dict(params) if params is not None else None,
+            json=json_body if files is None and data is None else None,
+            data=data,
+            files=files,
+            headers={INTERNAL_TOKEN_HEADER: clean_token},
+            timeout=timeout,
+            allow_redirects=False,
+        )
+    except requests.RequestException as exc:
+        logger.warning("Internal bridge %s failed for %s: %s", clean_method, clean_url, exc)
+        return 0, None
+
+    try:
+        payload = resp.json()
+    except ValueError:
+        payload = None
+    return resp.status_code, payload if isinstance(payload, dict) else None
+
+
 def build_context_envelope(
     app_key: str,
     *,

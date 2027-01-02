@@ -389,20 +389,10 @@ renderShelfList();
 
 const stackGrid = byId.get("nightstand-grid");
 assert.equal(stackGrid.findAllByTag("img").length, 0, "Unsafe stack cover_url must not render <img>");
-const finishForms = stackGrid.findAllByTag("form");
-assert.equal(finishForms.length, 1);
-assert.equal(finishForms[0].getAttribute("autocomplete"), "off");
-const finishInputs = finishForms[0].findAllByTag("input");
-assert.equal(finishInputs.length, 1);
-for (const [k, v] of [
-  ["autocomplete", "off"],
-  ["data-1p-ignore", "true"],
-  ["data-lpignore", "true"],
-  ["data-bwignore", "true"],
-  ["data-form-type", "other"],
-]) {{
-  assert.equal(finishInputs[0].getAttribute(k), v, `Finish slip input missing ${{k}}=${{v}}`);
-}}
+const finishDrawers = stackGrid.findByClass("finish-slip");
+assert.equal(finishDrawers.length, 1);
+assert.equal(finishDrawers[0].findAllByTag("input").length, 0, "1-tap finish drawer has no note input");
+assert.equal(finishDrawers[0].findByClass("finish-rate-btn").length, 4, "1-tap finish drawer renders 4 rating buttons");
 assert.equal(byId.get("shelf-list").findAllByTag("img").length, 1, "Safe backlog cover_url renders thumbnail");
 
 // 5. PICKS-2: Program Notes <details> structure + computeTrailBranchGroups sibling fork rail
@@ -455,7 +445,7 @@ state.shelfSearch = "Evil";
 renderShelfList();
 assert.equal(byId.get("nightstand-section").hidden, true, "Search hides Nightstand Stack");
 assert.equal(byId.get("draw-section").hidden, true, "Search hides Draw 3");
-assert.equal(byId.get("backlog-heading").textContent, "Matching Next Items");
+assert.equal(byId.get("backlog-heading").textContent, "Matching Up Next");
 
 state.shelfSearch = "";
 state.shelfGenre = "Crime";

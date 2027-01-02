@@ -41,6 +41,7 @@ from toolbox_core.egress_proxy import (
     resolve_egress_allow_hosts,
 )
 from toolbox_core.gemini_extract import DEFAULT_GEMINI_MODEL, GEMINI_API_BASE
+from toolbox_core.memory import MemoryBridgeClient, build_memory_proposal_instructions
 from toolbox_core.overrides import load_custom_prompt
 from toolbox_core.proposals import ProposalRegistry, extract_proposals_from_text
 from toolbox_core.sandbox import (
@@ -69,6 +70,22 @@ def suppress_feedback_scope(enabled: bool = True) -> Generator[None, None, None]
         yield
     finally:
         _SUPPRESS_FEEDBACK.reset(token)
+
+
+_TURN_USER_EMAIL: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "toolbox_turn_user_email",
+    default="",
+)
+
+
+@contextlib.contextmanager
+def turn_user_email_scope(email: str) -> Generator[None, None, None]:
+    """Temporarily bind the active user's email for Memory deck injection without altering stream_turn's signature."""
+    token = _TURN_USER_EMAIL.set((email or "").strip().lower())
+    try:
+        yield
+    finally:
+        _TURN_USER_EMAIL.reset(token)
 
 CANONICAL_SSE_EVENTS: frozenset[str] = frozenset(
     {
@@ -616,14 +633,28 @@ class ToolboxAgentRunner:
         is_followup: bool = False,
         fb_mod: Any | None = None,
         user_suite_notes: str = "",
+        memory_decks: Sequence[str] = (),
     ) -> str:
-        """Assemble the effective turn prompt with proposal schema, ``custom_prompt.md``, suite notes, and feedback hook."""
+        """Assemble the effective turn prompt with proposal schema, Memory tool, ``custom_prompt.md``, suite notes, and feedback hook."""
         effective = prompt or ""
 
         if self.inject_proposal_instructions and self.proposal_registry is not None:
             schema_block = self.proposal_registry.render_prompt_instructions(self.proposal_fence_tag)
             if schema_block.strip() and schema_block.strip() not in effective:
                 effective = f"{effective.rstrip()}\n\n{schema_block.strip()}"
+
+        if (
+            self.app_key != "memory"
+            and self.proposal_fence_tag
+            and bool(getattr(self.settings, "memory_configured", False))
+            and '"save_memory_card"' not in effective
+        ):
+            mem_block = build_memory_proposal_instructions(
+                self.proposal_fence_tag,
+                existing_decks=memory_decks,
+            )
+            if mem_block.strip():
+                effective = f"{effective.rstrip()}\n\n{mem_block.strip()}"
 
         if self.inject_custom_prompt and self.data_dir is not None:
             custom_text = load_custom_prompt(self.data_dir)
@@ -653,6 +684,7 @@ class ToolboxAgentRunner:
         active_tab: str = "",
         bridges_status: Mapping[str, Any] | None = None,
         capabilities: Mapping[str, Any] | Sequence[str] | None = None,
+        memory_decks: Sequence[str] = (),
     ) -> Path:
         """Ensure ``workspace_dir`` exists and write secret-free ``_toolbox_manifest.json``."""
         ws_path = Path(workspace_dir).expanduser()
@@ -668,6 +700,9 @@ class ToolboxAgentRunner:
         )
         caps_arg = capabilities if capabilities is not None else self.capabilities
         overrides = _discover_active_override_names(self.data_dir)
+        extra_manifest: dict[str, Any] | None = (
+            {"memory_decks": list(memory_decks)[:20]} if memory_decks else None
+        )
 
         write_workspace_manifest(
             ws_path,
@@ -678,6 +713,7 @@ class ToolboxAgentRunner:
             active_tab=active_tab,
             user_role=user_role,
             active_overrides=overrides,
+            extra=extra_manifest,
         )
         return ws_path
 
@@ -1336,6 +1372,25 @@ class ToolboxAgentRunner:
             if fb_mod is not None and callable(getattr(fb_mod, "create_turn_feedback_dir", None)):
                 feedback_dir = await _to_thread_wait_on_cancel(fb_mod.create_turn_feedback_dir)
 
+            memory_decks: list[str] = []
+            if (
+                self.app_key != "memory"
+                and self.proposal_fence_tag
+                and bool(getattr(self.settings, "memory_configured", False))
+            ):
+                deck_email = (_TURN_USER_EMAIL.get() or (user_id if "@" in str(user_id) else "")).strip().lower()
+                if deck_email:
+                    def _fetch_mem_decks() -> list[str]:
+                        try:
+                            return MemoryBridgeClient(
+                                settings=self.settings,
+                                timeout=1.5,
+                            ).list_deck_names(deck_email)
+                        except Exception:  # noqa: BLE001
+                            return []
+
+                    memory_decks = await _to_thread_wait_on_cancel(_fetch_mem_decks)
+
             ws_path: Path | None = None
             if workspace_dir is not None:
                 ws_path = await _to_thread_wait_on_cancel(
@@ -1345,6 +1400,7 @@ class ToolboxAgentRunner:
                     active_tab=active_tab,
                     bridges_status=bridges_status,
                     capabilities=capabilities,
+                    memory_decks=memory_decks,
                 )
 
             yield {
@@ -1394,6 +1450,7 @@ class ToolboxAgentRunner:
                     is_followup=bool(active_conv_id),
                     fb_mod=fb_mod,
                     user_suite_notes=user_suite_notes,
+                    memory_decks=memory_decks,
                 )
 
                 if effective_backend == "docker":

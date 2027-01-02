@@ -345,6 +345,7 @@ export async function openShareModal({
   previewRatingBadge.textContent = effRating;
   previewRatingBadge.hidden = true;
   previewTop.append(previewRatingBadge);
+  previewTop.hidden = !effBadge;
 
   const previewTitle = document.createElement("div");
   previewTitle.className = "tb-share-preview-title";
@@ -600,6 +601,7 @@ export async function openShareModal({
   function syncPreview() {
     const showRating = Boolean(effRating && ratingSwitch?.checked);
     previewRatingBadge.hidden = !showRating;
+    previewTop.hidden = !effBadge && !showRating;
     const noteText = noteInput.value.trim();
     previewNoteEl.textContent = noteText;
     previewNoteEl.hidden = !noteText;

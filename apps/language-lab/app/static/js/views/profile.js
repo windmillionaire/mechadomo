@@ -1,5 +1,6 @@
 import {
   confirmDialog,
+  createCardActions,
   flushPendingUndoCommits,
   preserveViewportState,
   showToast,
@@ -7,14 +8,10 @@ import {
 } from "toolbox-ui";
 import { apiJson } from "../api.js";
 import { cancelRecording } from "../audio.js";
-import { $, computeDaysUntil } from "../dom.js";
-import { actions, refs, state } from "../state.js";
+import { $, computeDaysUntil, setCountBadge } from "../dom.js";
+import { actions, getActiveProfile, refs, state } from "../state.js";
 
-// ── TAB 4: PROFILE (Multi-Profile Table + Per-Profile Deck Links) ────────────
-
-function isPlainLeftClick(e) {
-  return !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0;
-}
+// ── Shared Active-Profile Switcher Bar & TAB 3: PROFILE ──────────────────────
 
 function formatDialectSummary(prof) {
   const spoken = prof.spoken_dialect || "";
@@ -29,6 +26,106 @@ function formatDialectSummary(prof) {
     parts.push(`+${String(prof.secondary_lang).toUpperCase()}`);
   }
   return parts.join(" · ");
+}
+
+export function renderWorkspaceProfileBar() {
+  const bar = $("workspace-profile-bar");
+  const chipsHost = $("workspace-profile-chips");
+  const pickerLabel = $("profile-picker-label");
+  const pickerDue = $("profile-picker-due");
+  const pickerList = $("profile-picker-list");
+  if (!bar) return;
+
+  const p = getActiveProfile();
+  const hasMultiple = state.profiles.length > 1;
+  const showBar = Boolean(p && hasMultiple && state.activeTab !== "profile");
+  bar.hidden = !showBar;
+
+  if (!p || !hasMultiple) {
+    chipsHost?.replaceChildren();
+    pickerList?.replaceChildren();
+    return;
+  }
+
+  if (pickerLabel) {
+    const shortName = String(p.name || "").split(/\s*[—–-]\s*/)[0].trim() || p.name;
+    pickerLabel.textContent = `${shortName} · ${p.cefr_level || "A2"}`;
+  }
+  if (pickerDue) {
+    const activeDue = Math.max(0, Number(p.due_count ?? 0));
+    setCountBadge(pickerDue, activeDue);
+    pickerDue.hidden = !state.memoryEnabled || activeDue === 0;
+  }
+
+  if (chipsHost) {
+    chipsHost.replaceChildren();
+    for (const prof of state.profiles) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "tb-chip";
+      chip.setAttribute("aria-pressed", String(prof.id === p.id));
+      const label = document.createElement("span");
+      label.textContent = prof.name;
+      chip.append(label);
+      const due = Math.max(0, Number(prof.due_count ?? 0));
+      if (state.memoryEnabled && due > 0) {
+        const cnt = document.createElement("span");
+        cnt.className = "tb-count";
+        const inner = document.createElement("span");
+        inner.textContent = String(due);
+        cnt.append(inner);
+        chip.append(cnt);
+      }
+      chip.addEventListener("click", () => {
+        if (prof.id === p.id) return;
+        void actions.switchActiveProfile?.(prof.id);
+      });
+      chipsHost.append(chip);
+    }
+  }
+
+  if (pickerList) {
+    pickerList.replaceChildren();
+    for (const prof of state.profiles) {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = `list-item-card interactive profile-picker-item${prof.id === p.id ? " active" : ""}`;
+      item.setAttribute("aria-pressed", String(prof.id === p.id));
+
+      const topRow = document.createElement("div");
+      topRow.className = "row-between";
+      const nameEl = document.createElement("strong");
+      nameEl.textContent = prof.name;
+      const rightBadges = document.createElement("div");
+      rightBadges.className = "row-inline";
+      const lvl = document.createElement("span");
+      lvl.className = "badge badge-quiet";
+      lvl.textContent = `${String(prof.target_lang || "es").toUpperCase()} · ${prof.cefr_level || "A2"}`;
+      rightBadges.append(lvl);
+      const due = Math.max(0, Number(prof.due_count ?? 0));
+      if (state.memoryEnabled && due > 0) {
+        const cnt = document.createElement("span");
+        cnt.className = "tb-count tb-count-accent";
+        const inner = document.createElement("span");
+        inner.textContent = String(due);
+        cnt.append(inner);
+        rightBadges.append(cnt);
+      }
+      topRow.append(nameEl, rightBadges);
+
+      const subRow = document.createElement("div");
+      subRow.className = "muted tiny";
+      subRow.textContent = `Speak: ${prof.spoken_dialect} · Listen: ${prof.listening_dialect}`;
+
+      item.append(topRow, subRow);
+      item.addEventListener("click", () => {
+        actions.closeDialogById?.("profile-picker-dialog");
+        if (prof.id === p.id) return;
+        void actions.switchActiveProfile?.(prof.id);
+      });
+      pickerList.append(item);
+    }
+  }
 }
 
 export function hasPlacementReport(placement) {
@@ -122,13 +219,6 @@ export function renderPlacementReport(container, placement) {
 export function resetTransientProfileViews() {
   cancelRecording();
   actions.stopVideoLoop?.();
-  actions.clearLastReviewUndo?.();
-  state.reviewDeckFilter = "";
-  state.reviewQueue = null;
-  state.reviewIndex = 0;
-  state.cardRevealed = false;
-  state.cardSpeakResult = null;
-  state.listenTranscriptPeeked = false;
   state.activeVideo = null;
   state.pendingAutoLoop = null;
   state.activeDrill = null;
@@ -137,22 +227,19 @@ export function resetTransientProfileViews() {
   state.troubleSpots = [];
   state.freeSpeakMode = false;
   state.speakSoundFilter = "";
-  state.allCards = [];
-  state.allCardsProfileId = "";
-  state.cardsLeitnerFilter = "";
   const speakRes = $("speak-result-host");
   if (speakRes) {
     speakRes.hidden = true;
     speakRes.replaceChildren();
   }
+  const speakTimer = $("speak-timer");
+  if (speakTimer) {
+    speakTimer.classList?.remove("is-recording");
+    speakTimer.textContent = "0:00";
+    speakTimer.hidden = true;
+  }
   const theater = $("video-theater");
   if (theater) theater.hidden = true;
-  const searchInput = $("cards-search-input");
-  if (searchInput) searchInput.value = "";
-  const deckSel = $("cards-deck-filter");
-  if (deckSel) deckSel.value = "";
-  const typeSel = $("cards-type-filter");
-  if (typeSel) typeSel.value = "";
 }
 
 export async function loadProfiles() {
@@ -168,7 +255,7 @@ export async function loadProfiles() {
   }
 }
 
-export async function activateProfileById(profileId, { silent = false, reloadReview = true } = {}) {
+export async function activateProfileById(profileId, { silent = false } = {}) {
   flushPendingUndoCommits({ keepalive: true });
   resetTransientProfileViews();
   try {
@@ -181,9 +268,6 @@ export async function activateProfileById(profileId, { silent = false, reloadRev
     renderProfilesTab();
     if (refs.advisorDrawer?.isOpen()) {
       actions.loadTutorThreads?.();
-    }
-    if (reloadReview) {
-      await actions.loadReviewQueue?.();
     }
     if (!silent && state.profile?.name) {
       showToast(`Switched active profile to ${state.profile.name}.`, { tone: "ok" });
@@ -199,7 +283,8 @@ async function confirmDeleteProfile(prof) {
   if (state.profiles.length <= 1) return;
   const ok = await confirmDialog({
     title: `Delete “${prof.name}”?`,
-    message: "This permanently deletes this language profile, its cards, review history, videos, and drills.",
+    message:
+      "This permanently deletes this language profile, its videos, and speaking drills. Cards already saved in Memory remain in Memory.",
     confirmLabel: "Delete Profile",
     danger: true,
   });
@@ -220,7 +305,6 @@ async function confirmDeleteProfile(prof) {
     if (refs.advisorDrawer?.isOpen()) {
       actions.loadTutorThreads?.();
     }
-    await actions.loadReviewQueue?.();
     showToast(`Deleted profile “${prof.name}”.`, { tone: "ok" });
   } catch (err) {
     showToast(err.message || "Could not delete profile.", { tone: "danger" });
@@ -239,9 +323,11 @@ export function renderProfilesTab() {
 
     const activeId = state.profile?.id || "";
     const canDelete = state.profiles.length > 1;
+    const memBase = state.memoryOrigin ? state.memoryOrigin.replace(/\/+$/, "") : "";
 
     if (!state.profiles.length) {
       const tr = document.createElement("tr");
+      tr.className = "profile-empty-row";
       const td = document.createElement("td");
       td.colSpan = 5;
       td.className = "muted";
@@ -252,6 +338,7 @@ export function renderProfilesTab() {
       for (const prof of state.profiles) {
         const isActive = prof.id === activeId;
         const tr = document.createElement("tr");
+        tr.dataset.profileRow = "true";
         if (isActive) tr.className = "profile-row-active";
 
         // Col 1: Profile name, Active badge, goal countdown
@@ -304,7 +391,7 @@ export function renderProfilesTab() {
         }
         tdLang.append(langCell);
 
-        // Col 3: Direct Deck link for this profile (review separately + jump to cards)
+        // Col 3: Memory deck link for this profile
         const tdDeck = document.createElement("td");
         tdDeck.className = "profile-col-deck";
         tdDeck.dataset.label = "Deck";
@@ -314,41 +401,43 @@ export function renderProfilesTab() {
         const dueCount = Number(prof.due_count ?? 0);
         const cardCount = Number(prof.card_count ?? 0);
 
-        const deckLink = document.createElement("a");
-        deckLink.className = `btn ${isActive ? "btn-primary" : "btn-secondary"} btn-sm profile-deck-link`;
-        deckLink.href = `#tab=review&profile=${encodeURIComponent(prof.id)}`;
-        deckLink.dataset.focusKey = `prof-deck:${prof.id}`;
-        deckLink.setAttribute("aria-label", `Open ${prof.name} deck`);
-        const dlSpan = document.createElement("span");
-        dlSpan.textContent = "Open Deck";
-        deckLink.append(dlSpan);
-        if (dueCount > 0) {
-          const duePill = document.createElement("span");
-          duePill.className = isActive ? "tb-count" : "tb-count tb-count-accent";
-          const inner = document.createElement("span");
-          inner.textContent = String(dueCount);
-          duePill.append(inner);
-          deckLink.append(duePill);
+        if (state.memoryEnabled && memBase) {
+          const cardsCount = document.createElement("span");
+          cardsCount.className = "muted tiny num profile-deck-count";
+          cardsCount.textContent = `${cardCount} card${cardCount === 1 ? "" : "s"}`;
+
+          const sep = document.createElement("span");
+          sep.className = "muted tiny profile-deck-sep";
+          sep.setAttribute("aria-hidden", "true");
+          sep.textContent = "·";
+
+          const deckLink = document.createElement("a");
+          deckLink.className = "profile-deck-link";
+          deckLink.href = `${memBase}/#tab=review&deck=${encodeURIComponent(prof.name)}`;
+          deckLink.target = "_blank";
+          deckLink.rel = "noopener noreferrer";
+          deckLink.dataset.focusKey = `prof-deck:${prof.id}`;
+          deckLink.setAttribute("aria-label", `Review ${prof.name} in Memory`);
+          const dlSpan = document.createElement("span");
+          dlSpan.textContent = "Open in Memory";
+          deckLink.append(dlSpan);
+          if (dueCount > 0) {
+            const duePill = document.createElement("span");
+            duePill.className = "tb-count tb-count-accent";
+            const inner = document.createElement("span");
+            inner.textContent = String(dueCount);
+            duePill.append(inner);
+            deckLink.append(duePill);
+          }
+          deckLink.append(tbIcon("external", "sm"));
+
+          deckCell.append(cardsCount, sep, deckLink);
+        } else {
+          const muted = document.createElement("span");
+          muted.className = "muted tiny";
+          muted.textContent = "Memory not connected";
+          deckCell.append(muted);
         }
-        deckLink.addEventListener("click", (e) => {
-          if (!isPlainLeftClick(e)) return;
-          e.preventDefault();
-          actions.openProfileDeck?.(prof.id, { view: "study" });
-        });
-
-        const cardsLink = document.createElement("a");
-        cardsLink.className = "btn btn-secondary btn-sm profile-cards-link num";
-        cardsLink.href = `#tab=review&profile=${encodeURIComponent(prof.id)}&view=cards`;
-        const clSpan = document.createElement("span");
-        clSpan.textContent = `${cardCount} Card${cardCount === 1 ? "" : "s"}`;
-        cardsLink.append(clSpan);
-        cardsLink.addEventListener("click", (e) => {
-          if (!isPlainLeftClick(e)) return;
-          e.preventDefault();
-          actions.openProfileDeck?.(prof.id, { view: "cards" });
-        });
-
-        deckCell.append(deckLink, cardsLink);
         tdDeck.append(deckCell);
 
         // Col 4: Daily New Limit
@@ -357,48 +446,48 @@ export function renderProfilesTab() {
         tdPace.className = "num profile-col-pace";
         tdPace.textContent = `${prof.daily_new_limit || 12} / day`;
 
-        // Col 5: Actions
+        // Col 5: Actions (<= 3 actions inline on desktop table, flush .tb-card-actions on mobile cards)
         const tdAct = document.createElement("td");
         tdAct.dataset.label = "Actions";
         tdAct.className = "actions-col profile-col-actions";
-        const rowActions = document.createElement("div");
-        rowActions.className = "row-actions profile-row-actions";
 
+        /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+        const profileActions = [];
         if (!isActive) {
-          const actBtn = document.createElement("button");
-          actBtn.type = "button";
-          actBtn.className = "btn btn-secondary btn-sm profile-set-active-btn";
-          actBtn.dataset.focusKey = `prof-use:${prof.id}`;
-          const aSpan = document.createElement("span");
-          aSpan.textContent = "Set Active";
-          actBtn.append(aSpan);
-          actBtn.addEventListener("click", () => activateProfileById(prof.id));
-          rowActions.append(actBtn);
+          profileActions.push({
+            label: "Set Active",
+            icon: "check",
+            variant: "primary",
+            dataset: { focusKey: `prof-use:${prof.id}` },
+            onClick: () => activateProfileById(prof.id),
+          });
         }
+        profileActions.push(
+          {
+            label: "Edit",
+            icon: "edit",
+            ariaLabel: `Edit profile ${prof.name}`,
+            title: `Edit ${prof.name}`,
+            dataset: { focusKey: `prof-edit:${prof.id}` },
+            onClick: () => actions.openProfileDialog?.("edit", prof),
+          },
+          {
+            label: "Delete",
+            icon: "trash",
+            variant: "danger",
+            disabled: !canDelete,
+            ariaLabel: `Delete profile ${prof.name}`,
+            title: canDelete ? `Delete ${prof.name}` : "Keep at least one profile",
+            dataset: { focusKey: `prof-del:${prof.id}` },
+            onClick: () => confirmDeleteProfile(prof),
+          },
+        );
 
-        const editBtn = document.createElement("button");
-        editBtn.type = "button";
-        editBtn.className = "btn btn-ghost btn-sm profile-edit-btn";
-        editBtn.dataset.focusKey = `prof-edit:${prof.id}`;
-        editBtn.setAttribute("aria-label", `Edit profile ${prof.name}`);
-        editBtn.title = `Edit ${prof.name}`;
-        const eSpan = document.createElement("span");
-        eSpan.className = "profile-edit-label";
-        eSpan.textContent = "Edit";
-        editBtn.append(tbIcon("edit", "sm"), eSpan);
-        editBtn.addEventListener("click", () => actions.openProfileDialog?.("edit", prof));
-        rowActions.append(editBtn);
-
-        const delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "btn-icon btn-icon-danger";
-        delBtn.dataset.focusKey = `prof-del:${prof.id}`;
-        delBtn.disabled = !canDelete;
-        delBtn.title = canDelete ? `Delete ${prof.name}` : "Keep at least one profile";
-        delBtn.setAttribute("aria-label", `Delete profile ${prof.name}`);
-        delBtn.append(tbIcon("trash", "sm"));
-        delBtn.addEventListener("click", () => confirmDeleteProfile(prof));
-        rowActions.append(delBtn);
+        const rowActions = createCardActions({
+          ariaLabel: `Actions for ${prof.name}`,
+          primary: profileActions,
+          className: "profile-row-actions",
+        });
 
         tdAct.append(rowActions);
         tr.append(th, tdLang, tdDeck, tdPace, tdAct);
@@ -482,5 +571,12 @@ export function wireProfileEvents() {
   $("profile-edit-interests-btn")?.addEventListener("click", () => {
     if (!state.profile) return;
     actions.openProfileDialog?.("edit", state.profile, { focusField: "interests" });
+  });
+  $("profile-picker-btn")?.addEventListener("click", () => {
+    actions.openDialogById?.("profile-picker-dialog");
+  });
+  $("profile-picker-manage-btn")?.addEventListener("click", () => {
+    actions.closeDialogById?.("profile-picker-dialog");
+    actions.switchTab?.("profile");
   });
 }

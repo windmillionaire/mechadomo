@@ -1027,7 +1027,7 @@ def test_fallback_app_meta_matches_catalog_json_all_12_apps() -> None:
     catalog_apps = catalog["apps"]
 
     assert set(catalog_apps.keys()) == set(_FALLBACK_APP_META.keys())
-    assert len(_FALLBACK_APP_META) == 13
+    assert len(_FALLBACK_APP_META) == 14
 
     for key, entry in catalog_apps.items():
         fb = _FALLBACK_APP_META[key]

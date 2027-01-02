@@ -27,6 +27,26 @@ export async function apiJson(url, options = {}) {
   return data;
 }
 
+/**
+ * @param {string} url
+ * @param {Omit<RequestInit, "body"> & { body?: any }} [options]
+ * @returns {Promise<any>}
+ */
+export async function memoryApiFetch(url, options = {}) {
+  /** @type {Omit<RequestInit, "body"> & { body?: any }} */
+  const init = { ...options };
+  if (
+    init.body !== undefined
+    && init.body !== null
+    && typeof init.body === "object"
+    && !(init.body instanceof FormData)
+    && !(init.body instanceof Blob)
+  ) {
+    init.body = JSON.stringify(init.body);
+  }
+  return apiJson(url, init);
+}
+
 export async function loadPublicConfig() {
   try {
     const resp = await fetch("/api/public-config", { credentials: "same-origin", cache: "no-store" });

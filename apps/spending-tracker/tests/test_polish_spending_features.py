@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import re
 from dataclasses import replace
 from datetime import date
@@ -556,3 +557,105 @@ def test_polish_spending_frontend_ux_and_autofill_contracts() -> None:
     assert 'data-meta = "check-number"' not in inspect_js  # uses dataset.meta cleanly
     assert 'dataset.meta = "check-number"' in inspect_js
     assert 'dataset.meta = "source-category"' in inspect_js
+
+
+def test_wave5_card_actions_and_shared_overflow_menu_contracts() -> None:
+    static_dir = APP_DIR / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    tx_js = (static_dir / "js" / "views" / "transactions.js").read_text(encoding="utf-8")
+    settings_js = (static_dir / "js" / "views" / "settings.js").read_text(encoding="utf-8")
+    triage_js = (static_dir / "js" / "views" / "triage.js").read_text(encoding="utf-8")
+
+    # 1. Hand-rolled transaction action popovers completely removed; #tax-schedule-popover preserved
+    for dead_id in ("tx-mobile-actions-popover", "tx-row-actions-popover", "tx-action-popover"):
+        assert dead_id not in html
+        assert dead_id not in css
+        assert dead_id not in tx_js
+    assert 'id="tax-schedule-popover"' in html
+    assert 'role="menu"' not in html
+    assert 'aria-controls="tx-mobile-actions-popover"' not in html
+
+    # 2. Desktop ledger rows & mobile toolbar use shared overflow menu; mobile rows are clean single-tap
+    assert "openActionMenu(" in tx_js
+    assert "createOverflowButton(" in tx_js
+    assert "closeActionMenu()" in tx_js
+    assert "closeActionMenu()" in app_js
+    assert 'import("toolbox-ui").ActionMenuItem[]' in tx_js
+    assert 'align: "end"' in tx_js
+    assert "Split Transaction" in tx_js
+    assert "Edit Split" in tx_js
+    assert "Create Rule" in tx_js
+    assert "Merchant History" in tx_js
+    assert "Mark One-Off" in tx_js
+    assert "Clear One-Off" in tx_js
+    assert "tx-mob-more-btn" not in tx_js
+    assert "tx-mob-more-btn" not in css
+
+    # #tx-edit-dialog: sleek single-row hairline action strip + Delete on left of dialog footer
+    assert "tx-edit-quick-actions" not in html
+    assert "tx-edit-quick-actions" not in css
+    assert 'class="tb-card-actions tx-edit-action-strip"' in html
+    assert 'class="tb-dialog-foot tb-dialog-foot-split tx-edit-foot"' in html
+    for btn_id in (
+        'id="tx-edit-split-btn"',
+        'id="tx-edit-rule-btn"',
+        'id="tx-edit-history-btn"',
+        'id="tx-edit-delete-btn"',
+        'id="tx-edit-save-btn"',
+        'id="tx-edit-oneoff"',
+        'id="tx-edit-memo"',
+    ):
+        assert btn_id in html
+
+    # 3. Settings: statement coverage, archived accounts & mobile stacked rules use flush createCardActions();
+    #    desktop #rules-table keeps compact createOverflowButton(); preserved guardrails intact
+    assert "createCardActions(" in settings_js
+    assert settings_js.count("createCardActions(") >= 3
+    assert "createOverflowButton(" in settings_js
+    assert "closeActionMenu()" in settings_js
+    assert 'import("toolbox-ui").ActionMenuItem[]' in settings_js
+    assert 'import("toolbox-ui").CardPrimaryAction[]' in settings_js
+    assert ".cat-chip-actions" in css
+    assert '"cat-chip-actions"' in settings_js
+    assert ".list-item-actions" in css
+    assert '"list-item-actions"' in settings_js
+    assert 'td[data-label="Actions"]::before' in css
+    assert "rules-row-actions-mobile" in settings_js
+    assert "rules-row-more-desktop" in settings_js
+    assert ".cov-actions" not in css
+
+    # 4. Triage duplicate review, triage, statement coverage & archived account cards use single-source card tokens
+    assert "createCardActions(" in triage_js
+    assert "closeActionMenu()" in triage_js
+    assert 'import("toolbox-ui").CardPrimaryAction[]' in triage_js
+    assert ".triage-dup-actions" not in css
+    assert ".triage-dup-body {" in css
+    assert ".triage-row-body {" in css
+    assert ".cov-row-body {" in css
+    for cls in (r"\.triage-dup-row", r"\.triage-row", r"\.cov-row", r"\.list-item\.is-archived"):
+        m = re.search(rf"(?m)^\s*{cls}\s*\{{([^}}]*)\}}", css)
+        assert m is not None, f"{cls} rule missing"
+        block = m.group(1)
+        for decl in (
+            "--tb-card-pad-t:",
+            "--tb-card-pad-x:",
+            "--tb-card-pad-b:",
+            "--tb-card-radius:",
+            "padding: var(--tb-card-pad-t) var(--tb-card-pad-x) var(--tb-card-pad-b);",
+            "corner-shape: squircle;",
+        ):
+            assert decl in block, f"Missing {decl!r} in {cls}"
+
+    # 5. Zero 3px left accent stripes in CSS
+    assert "border-inline-start: 3px" not in css
+    assert "border-left: 3px" not in css
+
+    # 6. Every icon referenced via `icon:` in migrated JS views is valid in manifest.json
+    manifest_path = APP_DIR.parents[1] / "packages" / "toolbox-core" / "toolbox_core" / "ui" / "static" / "manifest.json"
+    allowed_icons = set(json.loads(manifest_path.read_text(encoding="utf-8"))["icons"]["allowed"])
+    for fname, src in (("transactions.js", tx_js), ("settings.js", settings_js), ("triage.js", triage_js)):
+        for m in re.finditer(r"\bicon:\s*([^,\n}]+)", src):
+            for icon_name in re.findall(r'["\']([a-z0-9-]+)["\']', m.group(1)):
+                assert icon_name in allowed_icons, f"Invalid action menu icon {icon_name!r} in {fname}"

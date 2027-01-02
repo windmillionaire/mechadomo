@@ -11,7 +11,7 @@ export function initSentry() {
       release: boot.sentryRelease || undefined,
       integrations: [
         window.Sentry.browserTracingIntegration(),
-        window.Sentry.replayIntegration(),
+        window.Sentry.replayIntegration({ block: ["iframe"] }),
       ],
       tracesSampleRate: isProd ? 0.2 : 1.0,
       tracePropagationTargets: [/^\//, boot.studyOrigin].filter(Boolean),
@@ -83,6 +83,9 @@ export const state = {
   artifactToken: "",
   artifactOrigin: boot.artifactOrigin || "",
   wakeOrigin: String(boot.wakeOrigin || "").trim().replace(/\/+$/, ""),
+  memoryEnabled: false,
+  memoryOrigin: "",
+  memoryMistakeRefs: new Set(),
   activePreviewPath: "",
   pendingJumpQid: "",
   artifactContext: "",

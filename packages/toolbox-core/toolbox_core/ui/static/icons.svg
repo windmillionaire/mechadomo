@@ -157,4 +157,29 @@
     <path d="M6.75 2.5v3.4l-3.45 5.65A1.35 1.35 0 0 0 4.45 13.5h7.1a1.35 1.35 0 0 0 1.15-1.95L9.25 5.9V2.5"/>
     <path d="M5.1 9.5h5.8"/>
   </symbol>
+
+  <symbol id="tb-icon-memory" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="1.8" y="5.4" width="10" height="7.8" rx="1.6"/>
+    <path d="M4.8 5.4V4.1A1.5 1.5 0 0 1 6.3 2.6h6.4a1.5 1.5 0 0 1 1.5 1.5v5a1.5 1.5 0 0 1-1.5 1.5h-.9"/>
+    <path d="M4.6 8.6h4.4"/>
+  </symbol>
+
+  <symbol id="tb-icon-pause" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M5.5 3.5v9M10.5 3.5v9"/>
+  </symbol>
+
+  <symbol id="tb-icon-play" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M5 3.5l7.25 4.5L5 12.5V3.5z"/>
+  </symbol>
+
+  <symbol id="tb-icon-archive" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="2.25" y="3" width="11.5" height="3" rx="0.8"/>
+    <path d="M3.25 6v6.25a1 1 0 0 0 1 1h7.5a1 1 0 0 0 1-1V6"/>
+    <path d="M6.5 9.25h3"/>
+  </symbol>
+
+  <symbol id="tb-icon-ban" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="8" cy="8" r="5.5"/>
+    <path d="M4.15 4.15l7.7 7.7"/>
+  </symbol>
 </svg>

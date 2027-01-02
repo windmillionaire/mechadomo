@@ -1,6 +1,6 @@
-/* Decisions — Pairwise Priority Check, Outcome Check-In & New Decision Dialogs */
+/* Decisions — Pairwise Priority Check, Outcome Check-In, New Decision & Item Edit Dialogs */
 
-import { closeDialog, createQueryEpoch, openDialog, showToast } from "toolbox-ui";
+import { ariaNotify, closeDialog, createQueryEpoch, disableAutofill, openDialog, showToast } from "toolbox-ui";
 import { api, refreshDecisions, setCurrentBundle } from "../api.js";
 import { $, formatShortDate, makeDisclosureSummary, setBtnLoading } from "../dom.js";
 import { appHooks, state } from "../state.js";
@@ -337,6 +337,134 @@ export function initNewDecisionDialog() {
       showToast(err.message || "Could not create decision.");
     } finally {
       setBtnLoading(createBtn, false);
+    }
+  });
+}
+
+// ── Edit Option / Priority Modal Dialog ──────────────────────────────────────
+
+/** @type {{ kind: "option" | "criterion", decId: string, itemId: string } | null} */
+let _itemEditTarget = null;
+
+export function closeItemEditDialog() {
+  _itemEditTarget = null;
+  const dlg = /** @type {HTMLDialogElement | null} */ ($("item-edit-dialog"));
+  if (dlg?.open) closeDialog(dlg);
+}
+
+/**
+ * Open the Edit Modal for an Option or Priority/Criterion.
+ * @param {"option" | "criterion"} kind
+ * @param {any} dec
+ * @param {any} item
+ */
+function openItemEditDialog(kind, dec, item) {
+  const dlg = /** @type {HTMLDialogElement | null} */ ($("item-edit-dialog"));
+  const titleEl = $("item-edit-dialog-title");
+  const titleIn = /** @type {HTMLInputElement | null} */ ($("item-edit-title-input"));
+  const descIn = /** @type {HTMLTextAreaElement | null} */ ($("item-edit-desc-input"));
+  const saveBtn = $("item-edit-save-btn");
+  if (!dlg || !titleIn || !descIn || !dec || !item) return;
+
+  _itemEditTarget = { kind, decId: dec.id, itemId: item.id };
+  setBtnLoading(saveBtn, false);
+  disableAutofill(titleIn);
+  disableAutofill(descIn);
+
+  if (kind === "option") {
+    if (titleEl) titleEl.textContent = "Edit Option";
+    titleIn.placeholder = "Option title";
+    titleIn.value = String(item.title || "");
+    descIn.placeholder = "Brief summary or note";
+    descIn.value = String(item.summary || "");
+  } else {
+    if (titleEl) titleEl.textContent = "Edit Priority";
+    titleIn.placeholder = "Priority name";
+    titleIn.value = String(item.name || "");
+    descIn.placeholder = "What this priority means";
+    descIn.value = String(item.description || "");
+  }
+
+  openDialog(dlg, { initialFocus: "#item-edit-title-input" });
+}
+
+/**
+ * @param {any} dec
+ * @param {any} opt
+ */
+export function openOptionEditDialog(dec, opt) {
+  openItemEditDialog("option", dec, opt);
+}
+
+/**
+ * @param {any} dec
+ * @param {any} crit
+ */
+export function openCriterionEditDialog(dec, crit) {
+  openItemEditDialog("criterion", dec, crit);
+}
+
+export function initItemEditDialog() {
+  const dlg = /** @type {HTMLDialogElement | null} */ ($("item-edit-dialog"));
+  const form = /** @type {HTMLFormElement | null} */ ($("item-edit-form"));
+  const titleIn = /** @type {HTMLInputElement | null} */ ($("item-edit-title-input"));
+  const descIn = /** @type {HTMLTextAreaElement | null} */ ($("item-edit-desc-input"));
+  const saveBtn = $("item-edit-save-btn");
+  if (!dlg || !form || !titleIn || !descIn) return;
+
+  disableAutofill(titleIn);
+  disableAutofill(descIn);
+
+  dlg.addEventListener("close", () => {
+    _itemEditTarget = null;
+    setBtnLoading(saveBtn, false);
+  });
+
+  descIn.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      e.preventDefault();
+      form.requestSubmit();
+    }
+  });
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const target = _itemEditTarget;
+    if (!target) return;
+
+    const nextTitle = titleIn.value.trim();
+    const nextDesc = descIn.value.trim();
+    if (!nextTitle) {
+      titleIn.focus();
+      showToast(target.kind === "option" ? "Enter an option title." : "Enter a priority title.");
+      return;
+    }
+
+    setBtnLoading(saveBtn, true);
+    try {
+      const path =
+        target.kind === "option"
+          ? `/api/decisions/${encodeURIComponent(target.decId)}/options/${encodeURIComponent(target.itemId)}`
+          : `/api/decisions/${encodeURIComponent(target.decId)}/criteria/${encodeURIComponent(target.itemId)}`;
+      const body =
+        target.kind === "option"
+          ? { title: nextTitle, summary: nextDesc }
+          : { name: nextTitle, description: nextDesc };
+      const data = await api(path, { method: "PATCH", body });
+      if (target.kind === "criterion") {
+        state.criterionClarify.delete(target.itemId);
+      }
+      if (state.currentDecision?.id === target.decId) {
+        const keepStep = state.currentDecision.current_step;
+        setCurrentBundle({ ...data.decision, current_step: keepStep }, data.analysis);
+      }
+      closeDialog(dlg, "ok");
+      appHooks.renderWorkbench();
+      ariaNotify(target.kind === "option" ? "Option updated." : "Priority updated.");
+    } catch (err) {
+      showToast(err.message || (target.kind === "option" ? "Could not update option." : "Could not update priority."));
+    } finally {
+      setBtnLoading(saveBtn, false);
     }
   });
 }

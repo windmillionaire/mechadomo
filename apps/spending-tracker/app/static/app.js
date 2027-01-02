@@ -1,4 +1,5 @@
 import {
+  closeActionMenu,
   initAdvisorDrawer,
   initPaneResizer,
   initSettingsModal,
@@ -117,6 +118,7 @@ async function refreshPortfolioContext() {
 }
 
 function switchTab(tabName, { updateHash = true } = {}) {
+  closeActionMenu();
   state.activeTab = tabName;
   for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[role="tab"]'))) {
     const selected = btn.dataset.tab === tabName;

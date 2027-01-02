@@ -661,6 +661,27 @@ PRACTICE_TEST_SCRIPT_RENDER = r"""    function render() {
             }, "*");
           });
           qFooter.append(askBtn);
+          const remBtn = document.createElement("button");
+          remBtn.type = "button";
+          remBtn.className = "ghost-btn remember-btn";
+          remBtn.textContent = "Remember";
+          remBtn.title = "Save a flashcard from this question to Memory";
+          remBtn.addEventListener("click", () => {
+            window.parent.postMessage({
+              type: "study-studio:remember",
+              payload: {
+                slug: test.slug || "",
+                testTitle: test.title || "",
+                questionId: q.id || "",
+                questionNumber: idx + 1,
+                topicTag: q.topic_tag || "",
+                prompt: q.prompt || "",
+                feedback: res.feedback || "",
+                solution: res.solution || "",
+              },
+            }, "*");
+          });
+          qFooter.append(remBtn);
           card.append(qFooter);
         } else if (!readonly) {
           const qFooter = document.createElement("div");

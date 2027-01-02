@@ -261,21 +261,21 @@
                   data-bwignore="true"
                   data-form-type="other"
                 >
-                <button type="submit" class="btn btn-primary btn-sm"><span>Add</span></button>
+                <button type="submit" class="btn btn-primary"><span>Add</span></button>
               </div>
-              <div class="quick-add-options-bar">
-                <span id="quick-add-defaults-summary" class="muted tiny">Defaults: 30m · Should · Anytime</span>
-                <button
-                  type="button"
-                  id="quick-add-options-btn"
-                  class="btn btn-ghost btn-sm quick-add-options-btn"
-                  aria-expanded="false"
-                  aria-controls="quick-add-meta"
-                >
+              <button
+                type="button"
+                id="quick-add-options-btn"
+                class="quick-add-options-bar quick-add-options-btn"
+                aria-expanded="false"
+                aria-controls="quick-add-meta"
+              >
+                <span id="quick-add-defaults-summary" class="quick-add-defaults-summary muted tiny">Defaults: 30m · Should · Anytime</span>
+                <span class="quick-add-options-cue">
                   <span>Options</span>
                   <tb-icon name="chevron-down" size="sm"></tb-icon>
-                </button>
-              </div>
+                </span>
+              </button>
               <div id="quick-add-meta" class="quick-add-meta">
                 <div class="tb-chip-bar" role="group" aria-label="Estimated duration">
                   <button type="button" class="tb-chip" data-qa-mins="15" aria-pressed="false"><span>15m</span></button>
@@ -307,11 +307,18 @@
 
             <!-- Empty State CTA -->
             <div id="today-empty" class="empty-card card" hidden>
-              <h3>Nothing scheduled for today yet</h3>
-              <p class="muted">Add a task above, pull from Backlog, or start a plan.</p>
-              <div class="empty-actions">
-                <button type="button" id="today-start-plan-btn" class="btn btn-primary"><span>Plan next few days</span></button>
-                <button type="button" id="today-open-upcoming-btn" class="btn btn-secondary"><span>Browse Upcoming &amp; Backlog</span></button>
+              <div class="empty-card-body">
+                <h3>Nothing scheduled for today yet</h3>
+                <p class="muted">Add a task above, pull from Backlog, or start a plan.</p>
+              </div>
+              <div class="tb-card-actions empty-card-actions" role="group" aria-label="Schedule next steps">
+                <button type="button" id="today-start-plan-btn" class="tb-card-act is-primary">
+                  <span>Plan next few days</span>
+                </button>
+                <button type="button" id="today-open-upcoming-btn" class="tb-card-act" aria-label="Browse Upcoming &amp; Backlog">
+                  <span class="lbl-full">Browse Upcoming &amp; Backlog</span>
+                  <span class="lbl-short" aria-hidden="true">Upcoming &amp; Backlog</span>
+                </button>
               </div>
             </div>
 
@@ -669,7 +676,7 @@
               </details>
             </section>
 
-            <section class="card routine-section">
+            <section class="card routine-section routine-presets-section">
               <div class="section-head">
                 <div>
                   <h3>Routine Presets</h3>
@@ -684,11 +691,13 @@
               <div id="presets-grid" class="presets-grid"></div>
             </section>
 
-            <section class="card routine-section">
-              <h3>Tag Palette</h3>
+            <section class="card routine-section routine-tags-section">
+              <div class="section-head">
+                <h3>Tag Palette</h3>
+              </div>
               <form id="profile-form" class="profile-form" autocomplete="off">
                 <div class="field">
-                  <label for="prof-tags-input">Tags</label>
+                  <label for="prof-tags-input" class="visually-hidden">Tags</label>
                   <div id="prof-tags-widget" class="tag-chip-widget">
                     <div class="tag-chip-control" data-tag-control="true">
                       <div class="tag-chip-list" data-tag-list="true" role="list" aria-label="Selected tags" hidden></div>

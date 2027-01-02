@@ -5,164 +5,13 @@ import {
   focusIfFinePointer,
   openDialog,
   showToast,
-  tbIcon,
 } from "toolbox-ui";
 import { apiJson } from "../api.js";
-import { $, setBtnLoading, setSelectValueWithFallback } from "../dom.js";
+import { $, setBtnLoading } from "../dom.js";
 import { actions, getActiveProfile, refs, state } from "../state.js";
 import { renderPlacementReport } from "../views/profile.js";
 
-// ── Shared attachAutofillPane Modals (Cards + Drills) ────────────────────────
-
-function defaultDeckName() {
-  return (
-    $("cards-deck-filter")?.value ||
-    state.reviewQueue?.decks?.[0]?.deck ||
-    state.allCardDecks?.[0] ||
-    "Everyday Phrases"
-  );
-}
-
-function populateCardFormFields(item) {
-  const defaultVoice = getActiveProfile()?.spoken_dialect || "es-MX";
-  const filled = [];
-  const setVal = (id, val) => {
-    const el = $(id);
-    const clean = val === null || val === undefined ? "" : String(val).trim();
-    el.value = clean;
-    if (clean) filled.push(el);
-  };
-  setVal("card-deck-input", item.deck || defaultDeckName());
-  const validTypes = new Set(["speak", "recall", "listen", "cloze", "sign"]);
-  $("card-type-input").value = validTypes.has(item.card_type) ? item.card_type : "speak";
-  setVal("card-front-input", item.front || "");
-  setVal("card-back-input", item.back || "");
-  setVal("card-example-input", item.example || "");
-  setSelectValueWithFallback($("card-voice-input"), item.tts_dialect || item.voice_dialect || defaultVoice);
-  setVal("card-notes-input", item.notes || "");
-  return filled;
-}
-
-function renderCardBatchPreview() {
-  const host = $("card-batch-host");
-  host.replaceChildren();
-  if (refs.extractedBatchCards.length <= 1) {
-    host.hidden = true;
-    return;
-  }
-  host.hidden = false;
-
-  const head = document.createElement("div");
-  head.className = "row-between";
-  const title = document.createElement("strong");
-  title.textContent = `Extracted ${refs.extractedBatchCards.length} flashcards`;
-  const hint = document.createElement("span");
-  hint.className = "muted tiny";
-  hint.textContent = "Import all at once or edit the 1st below";
-  head.append(title, hint);
-
-  const list = document.createElement("div");
-  list.className = "autofill-batch-list";
-  refs.extractedBatchCards.forEach((c, idx) => {
-    const row = document.createElement("div");
-    row.className = "autofill-batch-row";
-
-    const txt = document.createElement("div");
-    txt.className = "autofill-batch-text";
-    const front = document.createElement("strong");
-    front.textContent = c.front;
-    const back = document.createElement("span");
-    back.className = "muted";
-    back.textContent = `${c.back} · ${c.deck} (${c.card_type})`;
-    txt.append(front, back);
-
-    const rmBtn = document.createElement("button");
-    rmBtn.type = "button";
-    rmBtn.className = "btn-chip-close btn-icon-danger";
-    rmBtn.setAttribute("aria-label", `Remove extracted card ${c.front}`);
-    rmBtn.append(tbIcon("close", "sm"));
-    rmBtn.addEventListener("click", () => {
-      refs.extractedBatchCards.splice(idx, 1);
-      if (refs.extractedBatchCards.length === 1) {
-        populateCardFormFields(refs.extractedBatchCards[0]);
-        refs.extractedBatchCards = [];
-        renderCardBatchPreview();
-        refs.cardAutofillCtrl?.setMode("manual");
-        focusIfFinePointer($("card-front-input"));
-      } else {
-        renderCardBatchPreview();
-      }
-    });
-
-    row.append(txt, rmBtn);
-    list.append(row);
-  });
-
-  const batchActions = document.createElement("div");
-  batchActions.className = "autofill-batch-actions";
-
-  const editOneBtn = document.createElement("button");
-  editOneBtn.type = "button";
-  editOneBtn.className = "btn btn-secondary btn-sm";
-  const eoSpan = document.createElement("span");
-  eoSpan.textContent = "Edit 1st in Manual";
-  editOneBtn.append(eoSpan);
-  editOneBtn.addEventListener("click", () => {
-    if (refs.extractedBatchCards[0]) populateCardFormFields(refs.extractedBatchCards[0]);
-    refs.extractedBatchCards = [];
-    renderCardBatchPreview();
-    refs.cardAutofillCtrl?.setMode("manual");
-    focusIfFinePointer($("card-front-input"));
-  });
-
-  const importBtn = document.createElement("button");
-  importBtn.type = "button";
-  importBtn.className = "btn btn-primary btn-sm";
-  const impSpan = document.createElement("span");
-  impSpan.textContent = `Import all ${refs.extractedBatchCards.length} cards`;
-  importBtn.append(impSpan);
-  importBtn.addEventListener("click", async () => {
-    importBtn.disabled = true;
-    impSpan.textContent = "Importing...";
-    try {
-      const activeProf = getActiveProfile();
-      const payloadCards = refs.extractedBatchCards.map((c) => ({
-        deck: c.deck,
-        card_type: c.card_type,
-        front: c.front,
-        back: c.back,
-        example: c.example || "",
-        notes: c.notes || "",
-        voice_dialect: c.tts_dialect || c.voice_dialect || activeProf?.spoken_dialect || "es-MX",
-      }));
-      const res = await apiJson("/api/cards/import", {
-        method: "POST",
-        body: JSON.stringify({
-          profile_id: activeProf?.id || "",
-          cards: payloadCards,
-        }),
-      });
-      closeDialog($("card-dialog"));
-      await Promise.all([
-        actions.loadAllCards?.(),
-        actions.loadReviewQueue?.(),
-        actions.loadProfiles?.(),
-      ]);
-      const count = Number(res.imported ?? payloadCards.length);
-      showToast(
-        count > 0 ? `Imported ${count} flashcard${count === 1 ? "" : "s"}.` : "Those cards already exist in your deck.",
-        { tone: "ok" },
-      );
-    } catch (err) {
-      refs.cardAutofillCtrl?.setStatus(err.message || "Could not import cards.", { tone: "danger" });
-      importBtn.disabled = false;
-      impSpan.textContent = `Import all ${refs.extractedBatchCards.length} cards`;
-    }
-  });
-
-  batchActions.append(editOneBtn, importBtn);
-  host.append(head, list, batchActions);
-}
+// ── Shared attachAutofillPane Modal (Speaking Drills) ────────────────────────
 
 export function parseFocusSoundsInput(raw) {
   const parts = String(raw || "")
@@ -233,53 +82,6 @@ function renderDrillTroubleTagChips() {
 }
 
 export function initAutofillDialogs() {
-  const cardDlg = $("card-dialog");
-  refs.cardAutofillCtrl = attachAutofillPane(cardDlg, {
-    endpoint: "/api/cards/extract",
-    mode: "autofill",
-    buildRequest: ({ text, file, signal }) => {
-      const fd = new FormData();
-      const activeProf = getActiveProfile();
-      if (text) fd.append("text", text);
-      if (activeProf?.id) fd.append("profile_id", activeProf.id);
-      if (file) fd.append("file", file, file.name || "capture.png");
-      return {
-        method: "POST",
-        credentials: "same-origin",
-        body: fd,
-        signal,
-      };
-    },
-    onExtracted: (data, { setStatus }) => {
-      const list = Array.isArray(data.cards) && data.cards.length ? data.cards : [data];
-      const filled = populateCardFormFields(list[0]);
-      if (list.length > 1) {
-        refs.extractedBatchCards = list.slice();
-        renderCardBatchPreview();
-        setStatus(`Found ${list.length} cards — import all above or edit the 1st below.`, { tone: "ok" });
-      } else {
-        refs.extractedBatchCards = [];
-        renderCardBatchPreview();
-        setStatus("Autofilled — review & save.", { tone: "ok" });
-      }
-      return filled;
-    },
-  });
-
-  $("card-autofill-text").addEventListener("keydown", (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
-    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-      e.preventDefault();
-      refs.cardAutofillCtrl.runExtract();
-    }
-  });
-
-  cardDlg.addEventListener("close", () => {
-    refs.extractedBatchCards = [];
-    renderCardBatchPreview();
-    refs.cardAutofillCtrl.reset();
-  });
-
   const drillDlg = $("drill-dialog");
   refs.drillAutofillCtrl = attachAutofillPane(drillDlg, {
     endpoint: "/api/drills/extract",
@@ -331,29 +133,6 @@ export function initAutofillDialogs() {
 
   drillDlg.addEventListener("close", () => {
     refs.drillAutofillCtrl.reset();
-  });
-}
-
-export function openCardDialog(card = null) {
-  const isEdit = Boolean(card);
-  const activeProf = getActiveProfile();
-  refs.extractedBatchCards = [];
-  renderCardBatchPreview();
-  refs.cardAutofillCtrl.reset();
-  $("card-dialog-title").textContent = isEdit ? "Edit Flashcard" : "Add Flashcard";
-  $("card-edit-id").value = card ? card.id : "";
-  $("card-deck-input").value = card ? card.deck : defaultDeckName();
-  $("card-type-input").value = card ? card.card_type : "speak";
-  $("card-front-input").value = card ? card.front : "";
-  $("card-back-input").value = card ? card.back : "";
-  $("card-example-input").value = card ? card.example : "";
-  setSelectValueWithFallback($("card-voice-input"), card ? card.voice_dialect : activeProf?.spoken_dialect || "es-MX");
-  $("card-notes-input").value = card ? card.notes : "";
-  $("card-mode-toggle").hidden = isEdit;
-  setBtnLoading($("card-save-btn"), false);
-  refs.cardAutofillCtrl.open({ mode: isEdit ? "manual" : "autofill" });
-  window.requestAnimationFrame(() => {
-    focusIfFinePointer(isEdit ? $("card-front-input") : $("card-autofill-text"));
   });
 }
 
@@ -542,48 +321,6 @@ export function wireModalEvents() {
     }
   });
 
-  $("card-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    if (!$("card-autofill-pane").hidden) {
-      refs.cardAutofillCtrl.runExtract();
-      return;
-    }
-    const editId = $("card-edit-id").value;
-    const activeProf = getActiveProfile();
-    const payload = {
-      profile_id: activeProf?.id || "",
-      deck: $("card-deck-input").value.trim(),
-      card_type: $("card-type-input").value,
-      front: $("card-front-input").value.trim(),
-      back: $("card-back-input").value.trim(),
-      example: $("card-example-input").value.trim(),
-      voice_dialect: $("card-voice-input").value,
-      notes: $("card-notes-input").value.trim(),
-    };
-    setBtnLoading($("card-save-btn"), true);
-    try {
-      if (editId) {
-        await apiJson(`/api/cards/${encodeURIComponent(editId)}`, {
-          method: "PATCH",
-          body: JSON.stringify(payload),
-        });
-      } else {
-        await apiJson("/api/cards", { method: "POST", body: JSON.stringify(payload) });
-      }
-      closeDialog($("card-dialog"));
-      await Promise.all([
-        actions.loadAllCards?.(),
-        actions.loadReviewQueue?.(),
-        actions.loadProfiles?.(),
-      ]);
-      showToast(editId ? "Updated flashcard." : "Added flashcard.", { tone: "ok" });
-    } catch (err) {
-      showToast(err.message || "Could not save flashcard.", { tone: "danger" });
-    } finally {
-      setBtnLoading($("card-save-btn"), false);
-    }
-  });
-
   $("profile-preset-select").addEventListener("change", (e) => fillProfileFieldsFromPreset(e.target.value));
 
   $("profile-form").addEventListener("submit", async (e) => {
@@ -627,9 +364,6 @@ export function wireModalEvents() {
       closeDialog($("profile-dialog"));
       actions.syncProfileChrome?.();
       actions.renderProfilesTab?.();
-      if (mode === "edit" && editId === getActiveProfile()?.id) {
-        await actions.loadReviewQueue?.();
-      }
       showToast(
         mode === "new" ? `Added profile “${res.profile?.name || payload.name}”.` : "Saved profile.",
         { tone: "ok" },

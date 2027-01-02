@@ -12,6 +12,22 @@ export const DEFAULT_STARTER_TAGS = Object.freeze([
 ]);
 
 /**
+ * Pick a stable 1..6 Editorial Jewel series index for a tag name.
+ * @param {string} tag
+ * @returns {number}
+ */
+export function getTagSwatchIndex(tag) {
+  const key = String(tag || "").trim().toLowerCase();
+  const starterIdx = DEFAULT_STARTER_TAGS.findIndex((t) => t.toLowerCase() === key);
+  if (starterIdx >= 0) return (starterIdx % 6) + 1;
+  let hash = 0;
+  for (let i = 0; i < key.length; i += 1) {
+    hash = (hash * 31 + key.charCodeAt(i)) | 0;
+  }
+  return (Math.abs(hash) % 6) + 1;
+}
+
+/**
  * Clean a single tag token: strip stray commas, collapse whitespace, trim, and clamp length.
  * @param {unknown} raw
  * @param {number} [maxLen=32]
@@ -148,6 +164,7 @@ export function createTagChipInput(widgetEl, opts = {}) {
       pill.className = "tb-chip tag-chip-pill";
       pill.setAttribute("role", "listitem");
       pill.dataset.tagValue = tag;
+      pill.dataset.tagSwatch = String(getTagSwatchIndex(tag));
 
       const label = document.createElement("span");
       label.textContent = tag;

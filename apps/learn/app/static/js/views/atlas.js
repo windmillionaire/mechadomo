@@ -1,6 +1,13 @@
 /* Learn — Atlas Trails & Reading/Watch Shelf */
 
-import { disableAutofill, focusIfFinePointer, preserveViewportState, showToast } from "toolbox-ui";
+import {
+  createCardActions,
+  createOverflowButton,
+  disableAutofill,
+  focusIfFinePointer,
+  preserveViewportState,
+  showToast,
+} from "toolbox-ui";
 import { apiJson } from "../api.js";
 import {
   els,
@@ -9,7 +16,6 @@ import {
   queueUndoableDelete,
   safeExternalUrl,
   safeThumbnailUrl,
-  setLabelWithRobotIcon,
 } from "../dom.js";
 import { openArtifactDialog } from "../modals/media_artifact.js";
 import { openShareDialog } from "../modals/share_domains.js";
@@ -273,7 +279,7 @@ export function setAtlasSubView(view) {
 async function deleteLessonFromAtlas(lesson) {
   const ok = await openConfirmDialog({
     title: "Delete lesson?",
-    message: `Delete “${lesson.title}” and its sections, visuals, and quiz? Your saved flashcards remain in your Review deck.`,
+    message: `Delete “${lesson.title}” and its sections, visuals, and quiz? Your saved flashcards remain in Memory.`,
     confirmLabel: "Delete",
   });
   if (!ok) return;
@@ -288,45 +294,94 @@ async function deleteLessonFromAtlas(lesson) {
   }
 }
 
-function buildAtlasRowActions(lesson) {
-  const actions = document.createElement("div");
-  actions.className = "atlas-row-actions no-print";
+/**
+ * Build an optional Visual badge/pill button cleanly inside a topic or trail row body.
+ * @param {any} lesson
+ * @returns {HTMLButtonElement | null}
+ */
+function buildAtlasVisualPill(lesson) {
+  const arts = Array.isArray(lesson?.artifacts) ? lesson.artifacts : [];
+  if (!arts.length) return null;
+  const visBtn = document.createElement("button");
+  visBtn.type = "button";
+  visBtn.className = "atlas-visual-pill no-print";
+  visBtn.setAttribute(
+    "aria-label",
+    `Open interactive visual ${arts[0].title || ""} for ${lesson.title}`.replace(/\s+/g, " ").trim(),
+  );
+  visBtn.title = arts[0].title ? `Visual: ${arts[0].title}` : "Open interactive visual";
+  const visLbl = document.createElement("span");
+  visLbl.textContent = arts.length > 1 ? `${arts.length} Visuals` : "Visual";
+  visBtn.append(visLbl);
+  visBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    openArtifactDialog(lesson, arts[0]);
+  });
+  return visBtn;
+}
 
-  const arts = Array.isArray(lesson.artifacts) ? lesson.artifacts : [];
-  if (arts.length > 0) {
-    const visBtn = document.createElement("button");
-    visBtn.type = "button";
-    visBtn.className = "atlas-visual-pill";
-    visBtn.setAttribute(
-      "aria-label",
-      `Open interactive visual ${arts[0].title || ""} for ${lesson.title}`.replace(/\s+/g, " ").trim(),
-    );
-    visBtn.title = arts[0].title ? `Visual: ${arts[0].title}` : "Open interactive visual";
-    const visLbl = document.createElement("span");
-    visLbl.textContent = arts.length > 1 ? `${arts.length} Visuals` : "Visual";
-    visBtn.append(visLbl);
-    visBtn.addEventListener("click", () => openArtifactDialog(lesson, arts[0]));
-    actions.append(visBtn);
-  }
+/**
+ * Build canonical `.tb-card-actions` for a standalone Atlas topic row (2 actions, zero overflow).
+ * @param {any} lesson
+ * @returns {HTMLDivElement}
+ */
+function buildAtlasTopicRowActions(lesson) {
+  /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+  const primary = [
+    {
+      label: "Share",
+      icon: "share",
+      ariaLabel: `Share ${lesson.title}`,
+      title: "Share",
+      dataset: { focusKey: `atlas-share:${lesson.id}` },
+      onClick: () => openShareDialog({ lesson }),
+    },
+    {
+      label: "Delete",
+      icon: "trash",
+      variant: "danger",
+      ariaLabel: `Delete ${lesson.title}`,
+      title: "Delete",
+      dataset: { focusKey: `atlas-del:${lesson.id}` },
+      onClick: () => deleteLessonFromAtlas(lesson),
+    },
+  ];
+  return createCardActions({
+    primary,
+    ariaLabel: `Actions for ${lesson.title}`,
+    className: "atlas-row-actions no-print",
+  });
+}
 
-  const shareBtn = document.createElement("button");
-  shareBtn.type = "button";
-  shareBtn.className = "btn-icon atlas-row-action-btn";
-  shareBtn.setAttribute("aria-label", `Share ${lesson.title}`);
-  shareBtn.title = "Share";
-  shareBtn.append(makeUiIcon("share", "atlas-row-action-icon"));
-  shareBtn.addEventListener("click", () => openShareDialog({ lesson }));
-
-  const delBtn = document.createElement("button");
-  delBtn.type = "button";
-  delBtn.className = "btn-icon atlas-row-action-btn atlas-row-delete-btn";
-  delBtn.setAttribute("aria-label", `Delete ${lesson.title}`);
-  delBtn.title = "Delete";
-  delBtn.append(makeUiIcon("trash", "atlas-row-action-icon"));
-  delBtn.addEventListener("click", () => deleteLessonFromAtlas(lesson));
-
-  actions.append(shareBtn, delBtn);
-  return actions;
+/**
+ * Build a compact shared `⋯` overflow menu button for a dense Folgezettel trail node row.
+ * @param {any} lesson
+ * @returns {HTMLButtonElement}
+ */
+function buildTrailNodeOverflowButton(lesson) {
+  /** @type {import("toolbox-ui").ActionMenuItem[]} */
+  const items = [
+    {
+      label: "Share",
+      icon: "share",
+      onSelect: () => openShareDialog({ lesson }),
+    },
+    { divider: true },
+    {
+      label: "Delete",
+      icon: "trash",
+      tone: "danger",
+      onSelect: () => deleteLessonFromAtlas(lesson),
+    },
+  ];
+  const btn = createOverflowButton({
+    items,
+    ariaLabel: `Actions for ${lesson.title}`,
+    title: "More actions",
+    className: "trail-node-more-btn no-print",
+  });
+  btn.dataset.focusKey = `trail-more:${lesson.id}`;
+  return btn;
 }
 
 export function renderAtlas() {
@@ -623,7 +678,12 @@ export function renderAtlasTopicsList() {
         }
 
         openBtn.append(copy, right);
-        row.append(openBtn, buildAtlasRowActions(lesson));
+        const rowMain = document.createElement("div");
+        rowMain.className = "atlas-row-main";
+        rowMain.append(openBtn);
+        const visualPill = buildAtlasVisualPill(lesson);
+        if (visualPill) rowMain.append(visualPill);
+        row.append(rowMain, buildAtlasTopicRowActions(lesson));
         return row;
       };
 
@@ -790,45 +850,20 @@ export function renderAtlasTopicsList() {
           }
 
           openBtn.append(main, right);
-          row.append(openBtn, buildAtlasRowActions(lsn));
+          const nodeBody = document.createElement("div");
+          nodeBody.className = "trail-node-body";
+          nodeBody.append(openBtn);
+          const visualPill = buildAtlasVisualPill(lsn);
+          if (visualPill) nodeBody.append(visualPill);
+          row.append(nodeBody, buildTrailNodeOverflowButton(lsn));
           list.append(row);
         }
         card.append(list);
 
-        const foot = document.createElement("div");
-        foot.className = "trail-footer no-print";
-
         const isRecsOpen = state.atlasOpenTrailRecs.has(trail.rootId);
-        const recBtn = document.createElement("button");
-        recBtn.type = "button";
-        recBtn.className = "btn btn-ai btn-sm";
-        recBtn.setAttribute("aria-expanded", String(isRecsOpen));
-        setLabelWithRobotIcon(
-          recBtn,
-          isRecsOpen ? "Hide Picks" : "Books & Videos",
-        );
-
-        const shareBtn = document.createElement("button");
-        shareBtn.type = "button";
-        shareBtn.className = "btn btn-secondary btn-sm";
-        const shareSpan = document.createElement("span");
-        shareSpan.textContent = `Share Trail (${trail.shareChainCount})`;
-        shareBtn.append(makeUiIcon("share"), shareSpan);
-        shareBtn.addEventListener("click", () => {
-          openShareDialog({
-            lesson: trail.shareLeaf,
-            includeTrail: true,
-            trailCount: trail.shareChainCount,
-          });
-        });
-
-        foot.append(recBtn, shareBtn);
-        card.append(foot);
-
         const recsHost = document.createElement("div");
-        recsHost.className = "trail-recs-panel";
+        recsHost.className = "tb-card-drawer trail-recs-panel";
         recsHost.hidden = !isRecsOpen;
-        card.append(recsHost);
 
         const renderTrailRecsContent = (batch) => {
           recsHost.replaceChildren();
@@ -886,20 +921,57 @@ export function renderAtlasTopicsList() {
           }
         }
 
-        recBtn.addEventListener("click", () => {
-          if (state.atlasOpenTrailRecs.has(trail.rootId)) {
-            state.atlasOpenTrailRecs.delete(trail.rootId);
-            recsHost.hidden = true;
-            recBtn.setAttribute("aria-expanded", "false");
-            setLabelWithRobotIcon(recBtn, "Books & Videos");
-          } else {
-            state.atlasOpenTrailRecs.add(trail.rootId);
-            recsHost.hidden = false;
-            recBtn.setAttribute("aria-expanded", "true");
-            setLabelWithRobotIcon(recBtn, "Hide Picks");
-            loadTrailRecs({ forceRefresh: false });
-          }
+        /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+        const trailPrimary = [
+          {
+            label: isRecsOpen ? "Hide Picks" : "Books & Videos",
+            icon: "robot",
+            variant: "ai",
+            active: isRecsOpen,
+            className: "trail-recs-toggle-btn",
+            onClick: (_ev, btn) => {
+              if (state.atlasOpenTrailRecs.has(trail.rootId)) {
+                state.atlasOpenTrailRecs.delete(trail.rootId);
+                recsHost.hidden = true;
+                btn.setAttribute("aria-expanded", "false");
+                btn.classList.remove("is-active");
+                const lblSpan = btn.querySelector("span");
+                if (lblSpan) lblSpan.textContent = "Books & Videos";
+              } else {
+                state.atlasOpenTrailRecs.add(trail.rootId);
+                recsHost.hidden = false;
+                btn.setAttribute("aria-expanded", "true");
+                btn.classList.add("is-active");
+                const lblSpan = btn.querySelector("span");
+                if (lblSpan) lblSpan.textContent = "Hide Picks";
+                loadTrailRecs({ forceRefresh: false });
+              }
+            },
+          },
+          {
+            label: `Share Trail (${trail.shareChainCount})`,
+            icon: "share",
+            onClick: () => {
+              openShareDialog({
+                lesson: trail.shareLeaf,
+                includeTrail: true,
+                trailCount: trail.shareChainCount,
+              });
+            },
+          },
+        ];
+
+        const foot = createCardActions({
+          primary: trailPrimary,
+          ariaLabel: `Trail actions for ${nodes[0]?.lesson?.title || "trail"}`,
+          className: "no-print",
         });
+        const recBtn = /** @type {HTMLButtonElement | null} */ (
+          foot.querySelector(".trail-recs-toggle-btn")
+        );
+        if (recBtn) recBtn.setAttribute("aria-expanded", String(isRecsOpen));
+
+        card.append(foot, recsHost);
 
         stack.append(card);
       }
@@ -1061,37 +1133,25 @@ export function renderShelfList() {
 
       for (const item of items) {
         const isDone = item.status === "done";
+        const isVideo = item.kind === "video";
+        const doneLabel = isVideo ? "Watched" : "Read";
+        const doneTitle = isDone
+          ? isVideo
+            ? "Mark as unwatched"
+            : "Mark as unread"
+          : isVideo
+            ? "Mark as watched"
+            : "Mark as read";
+        const doneAriaLabel = isDone
+          ? `Mark ${item.title} as ${isVideo ? "unwatched" : "unread"}`
+          : `Mark ${item.title} as ${isVideo ? "watched" : "read"}`;
+
         const row = document.createElement("article");
         row.className = `shelf-row${isDone ? " is-done" : ""}`;
         row.dataset.shelfId = item.id;
 
         const main = document.createElement("div");
         main.className = "shelf-row-main";
-
-        const cb = document.createElement("button");
-        cb.type = "button";
-        cb.className = "shelf-check-btn";
-        cb.setAttribute("role", "checkbox");
-        cb.setAttribute("aria-checked", String(isDone));
-        cb.dataset.focusKey = `shelf-cb:${item.id}`;
-        cb.setAttribute("aria-label", `Mark ${item.title} ${isDone ? "to read" : "done"}`);
-        cb.append(makeUiIcon("check"));
-        cb.addEventListener("click", async () => {
-          const nextStatus = item.status === "done" ? "saved" : "done";
-          cb.disabled = true;
-          try {
-            const res = await apiJson(`/api/shelf/${encodeURIComponent(item.id)}`, {
-              method: "PATCH",
-              body: { status: nextStatus },
-            });
-            item.status = res.item.status;
-            syncShelfStats();
-            renderShelfList();
-          } catch (err) {
-            cb.disabled = false;
-            showToast(err.message);
-          }
-        });
 
         const safeThumb = safeThumbnailUrl(item.thumbnail_url);
         let thumbEl = null;
@@ -1178,7 +1238,108 @@ export function renderShelfList() {
         }
 
         const isEditingNote = state.shelfEditingNoteId === item.id;
+        if (!isEditingNote && item.note) {
+          const noteBlock = document.createElement("div");
+          noteBlock.className = "shelf-note-block";
+          const noteText = document.createElement("p");
+          noteText.className = "shelf-note-text";
+          noteText.textContent = item.note;
+          noteBlock.append(noteText);
+          textCol.append(noteBlock);
+        }
+
+        if (thumbEl) {
+          main.append(thumbEl, textCol);
+        } else {
+          main.append(textCol);
+        }
+
+        /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+        const shelfPrimary = [
+          {
+            label: doneLabel,
+            icon: "check",
+            active: isDone,
+            pressed: isDone,
+            className: "shelf-done-btn",
+            ariaLabel: doneAriaLabel,
+            title: doneTitle,
+            dataset: { focusKey: `shelf-done:${item.id}` },
+            onClick: async (_ev, btn) => {
+              const nextStatus = item.status === "done" ? "saved" : "done";
+              btn.disabled = true;
+              try {
+                const res = await apiJson(`/api/shelf/${encodeURIComponent(item.id)}`, {
+                  method: "PATCH",
+                  body: { status: nextStatus },
+                });
+                item.status = res.item.status;
+                syncShelfStats();
+                renderShelfList();
+              } catch (err) {
+                btn.disabled = false;
+                showToast(err.message);
+              }
+            },
+          },
+          {
+            label: item.note ? "Edit note" : "Add note",
+            icon: "edit",
+            active: isEditingNote,
+            className: "shelf-note-toggle-btn",
+            ariaLabel: `${item.note ? "Edit" : "Add"} note for ${item.title}`,
+            dataset: { focusKey: `shelf-note:${item.id}` },
+            onClick: () => {
+              state.shelfEditingNoteId = isEditingNote ? "" : item.id;
+              renderShelfList();
+            },
+          },
+          {
+            label: "",
+            icon: "trash",
+            variant: "danger",
+            ariaLabel: `Remove ${item.title} from shelf`,
+            title: "Remove from shelf",
+            dataset: { focusKey: `shelf-del:${item.id}` },
+            onClick: () => {
+              const prevShelf = state.atlas.shelf.slice();
+              state.atlas.shelf = state.atlas.shelf.filter((s) => s.id !== item.id);
+              if (state.shelfEditingNoteId === item.id) state.shelfEditingNoteId = "";
+              syncShelfStats();
+              renderShelfList();
+              queueUndoableDelete({
+                label: "Removed from shelf.",
+                commit: () => {
+                  fetch(`/api/shelf/${encodeURIComponent(item.id)}`, {
+                    method: "DELETE",
+                    credentials: "same-origin",
+                    keepalive: true,
+                  }).catch(() => {});
+                },
+                undo: () => {
+                  state.atlas.shelf = prevShelf;
+                  syncShelfStats();
+                  renderShelfList();
+                },
+              });
+            },
+          },
+        ];
+
+        const actions = createCardActions({
+          primary: shelfPrimary,
+          ariaLabel: `Actions for ${item.title}`,
+          className: "no-print",
+        });
+        const noteToggleBtn = /** @type {HTMLButtonElement | null} */ (
+          actions.querySelector(".shelf-note-toggle-btn")
+        );
+        if (noteToggleBtn) noteToggleBtn.setAttribute("aria-expanded", String(isEditingNote));
+
         if (isEditingNote) {
+          const noteDrawer = document.createElement("div");
+          noteDrawer.className = "tb-card-drawer shelf-note-drawer no-print";
+
           const noteForm = document.createElement("form");
           noteForm.className = "shelf-note-form";
           noteForm.autocomplete = "off";
@@ -1253,79 +1414,13 @@ export function renderShelfList() {
             }
           });
 
-          textCol.append(noteForm);
+          noteDrawer.append(noteForm);
+          row.append(main, actions, noteDrawer);
           requestAnimationFrame(() => focusIfFinePointer(noteInput));
-        } else if (item.note) {
-          const noteBlock = document.createElement("div");
-          noteBlock.className = "shelf-note-block";
-          const noteText = document.createElement("p");
-          noteText.className = "shelf-note-text";
-          noteText.textContent = item.note;
-          noteBlock.append(noteText);
-          textCol.append(noteBlock);
-        }
-
-        if (thumbEl) {
-          main.append(cb, thumbEl, textCol);
         } else {
-          main.append(cb, textCol);
+          row.append(main, actions);
         }
 
-        const actions = document.createElement("div");
-        actions.className = "shelf-row-actions";
-
-        if (!isEditingNote) {
-          const noteBtn = document.createElement("button");
-          noteBtn.type = "button";
-          noteBtn.className = "btn btn-ghost btn-sm";
-          noteBtn.dataset.focusKey = `shelf-note:${item.id}`;
-          noteBtn.setAttribute(
-            "aria-label",
-            `${item.note ? "Edit" : "Add"} note for ${item.title}`,
-          );
-          const noteSpan = document.createElement("span");
-          noteSpan.textContent = item.note ? "Edit note" : "Add note";
-          noteBtn.append(makeUiIcon("edit"), noteSpan);
-          noteBtn.addEventListener("click", () => {
-            state.shelfEditingNoteId = item.id;
-            renderShelfList();
-          });
-          actions.append(noteBtn);
-        }
-
-        const delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "btn btn-danger-ghost btn-sm";
-        delBtn.dataset.focusKey = `shelf-del:${item.id}`;
-        delBtn.setAttribute("aria-label", `Remove ${item.title}`);
-        const delSpan = document.createElement("span");
-        delSpan.textContent = "Remove";
-        delBtn.append(delSpan);
-        delBtn.addEventListener("click", () => {
-          const prevShelf = state.atlas.shelf.slice();
-          state.atlas.shelf = state.atlas.shelf.filter((s) => s.id !== item.id);
-          if (state.shelfEditingNoteId === item.id) state.shelfEditingNoteId = "";
-          syncShelfStats();
-          renderShelfList();
-          queueUndoableDelete({
-            label: "Removed from shelf.",
-            commit: () => {
-              fetch(`/api/shelf/${encodeURIComponent(item.id)}`, {
-                method: "DELETE",
-                credentials: "same-origin",
-                keepalive: true,
-              }).catch(() => {});
-            },
-            undo: () => {
-              state.atlas.shelf = prevShelf;
-              syncShelfStats();
-              renderShelfList();
-            },
-          });
-        });
-
-        actions.append(delBtn);
-        row.append(main, actions);
         els.shelfList.append(row);
       }
     },

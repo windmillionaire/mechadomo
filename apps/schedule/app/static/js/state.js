@@ -34,7 +34,6 @@ export const state = {
   expandedNoteTaskId: "",
   carryoverExpanded: false,
   quickAddOptionsOpen: false,
-  expandedTodayActionsTaskId: "",
   activeTab: "today",
   rhythmDays: 14,
   rhythmSelectedWd: 0,

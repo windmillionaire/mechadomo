@@ -16,12 +16,11 @@ _RESERVED_APP_KEYS = frozenset(
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 VALID_TEMPLATES: tuple[str, ...] = ("advisor", "studio", "minimal")
 
-# Fresh Editorial Jewel palette — 100% unused by all 13 built-in catalog.json apps;
+# Fresh Editorial Jewel palette — 100% unused by all 14 built-in catalog.json apps;
 # every pair verified >= 6.5:1 WCAG AA/AAA on #ffffff, #f8f7f4, #1b1e23, and dark_fg.
 _JEWEL_PALETTE: tuple[tuple[str, str, str, str], ...] = (
     ("Slate Teal", "#2b5b6c", "#84c5db", "#0a1e26"),
     ("Burgundy Fig", "#7d2948", "#eb92b2", "#290915"),
-    ("Spruce Emerald", "#146350", "#66d4b8", "#06241c"),
     ("Amethyst Royal", "#63358f", "#c89df2", "#1e0b30"),
     ("Midnight Cobalt", "#23478a", "#89b0f5", "#0a1730"),
     ("Copper Rose", "#8c3353", "#f094b4", "#2b0a17"),
@@ -1870,6 +1869,19 @@ def scaffold_app(
         "sandbox_network_env": f"{env_prefix}_SANDBOX_NETWORK",
         "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"] if include_ai else ["GOOGLE_OAUTH_CLIENT_ID"],
         "optional_secrets": [],
+        **(
+            {
+                "consumes_bridges": [
+                    {
+                        "from_app": "memory",
+                        "url_env": "MEMORY_BRIDGE_URL",
+                        "token_env": "MEMORY_BRIDGE_TOKEN",
+                    }
+                ]
+            }
+            if include_ai
+            else {}
+        ),
         "backup": {
             "sqlite_db": f"data/{norm_key}.db",
             "include_globs": ["data/custom_*"],

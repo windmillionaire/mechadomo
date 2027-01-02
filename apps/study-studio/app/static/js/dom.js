@@ -34,7 +34,6 @@ export const els = {
   sidebarActiveTopicName: $("sidebar-active-topic-name"),
   sidebarActiveTopicDesc: $("sidebar-active-topic-desc"),
   topicActionsBtn: $("topic-actions-btn"),
-  topicActionsMenu: $("topic-actions-menu"),
   topicNotesDisclosure: $("topic-notes-disclosure"),
   topicNotesBadge: $("topic-notes-badge"),
   topicNotesForm: $("topic-notes-form"),
@@ -42,8 +41,6 @@ export const els = {
   topicNotesStatus: $("topic-notes-status"),
   topicNotesClearBtn: $("topic-notes-clear-btn"),
   topicNotesSaveBtn: $("topic-notes-save-btn"),
-  exportTopicBtn: $("export-topic-btn"),
-  printTopicBtn: $("print-topic-btn"),
   sidebarReviewSection: $("sidebar-review-section"),
   sidebarReviewList: $("sidebar-review-list"),
   sidebarTestsSection: $("sidebar-tests-section"),
@@ -70,8 +67,6 @@ export const els = {
   tutorModeSwitch: $("tutor-mode-switch"),
   tutorModeExplainBtn: $("tutor-mode-explain"),
   tutorModeCoachBtn: $("tutor-mode-coach"),
-  renameTopicBtn: $("rename-topic-btn"),
-  deleteTopicBtn: $("delete-topic-btn"),
   emptyState: $("empty-state"),
   chatPane: /** @type {HTMLElement | null} */ (document.querySelector(".chat-pane")),
   chatScroll: $("chat-scroll"),
@@ -96,15 +91,6 @@ export const els = {
   artifactSwitcherBtn: $("artifact-switcher-btn"),
   artifactSwitcherLabel: $("artifact-switcher-label"),
   artifactMoreBtn: $("artifact-more-btn"),
-  artifactMorePopover: $("artifact-more-popover"),
-  artifactMoreAttach: $("artifact-more-attach"),
-  artifactMoreDownload: $("artifact-more-download"),
-  artifactMorePrint: $("artifact-more-print"),
-  artifactMorePrintWorksheet: $("artifact-more-print-worksheet"),
-  artifactMorePrintKey: $("artifact-more-print-key"),
-  artifactMorePrintGraded: $("artifact-more-print-graded"),
-  artifactMoreExportPinned: $("artifact-more-export-pinned"),
-  artifactMoreReload: $("artifact-more-reload"),
   artifactPickerDialog: $("artifact-picker-dialog"),
   artifactPickerTitle: $("artifact-picker-title"),
   artifactPickerClose: $("artifact-picker-close"),
@@ -279,8 +265,13 @@ export function syncComposerBusyControls() {
 
 export function syncRetryButtonsState() {
   const busy = state.streaming || state.bgRunning;
-  for (const btn of els.turnList.querySelectorAll(".chat-retry-btn")) {
+  for (const btn of /** @type {NodeListOf<HTMLButtonElement>} */ (els.turnList.querySelectorAll(".chat-retry-btn"))) {
     btn.disabled = busy;
+    if (busy) {
+      btn.setAttribute("aria-disabled", "true");
+    } else {
+      btn.removeAttribute("aria-disabled");
+    }
   }
 }
 

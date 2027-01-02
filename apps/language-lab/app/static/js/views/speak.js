@@ -1,5 +1,13 @@
-import { createQueryEpoch, preserveViewportState, showToast, showUndoToast, tbIcon } from "toolbox-ui";
-import { apiJson } from "../api.js";
+import {
+  createCardActions,
+  createQueryEpoch,
+  openRememberDialog,
+  preserveViewportState,
+  showToast,
+  showUndoToast,
+  tbIcon,
+} from "toolbox-ui";
+import { apiJson, memoryApiFetch } from "../api.js";
 import {
   cancelRecording,
   evaluateAudioBlob,
@@ -371,18 +379,17 @@ export function renderSpeakTab() {
         for (const ts of state.troubleSpots) {
           const tsTag = normalizeTag(ts.tag);
           const isPressed = Boolean(activeTag && activeTag === tsTag);
-          const item = document.createElement("div");
-          item.className = `list-item-card interactive${isPressed ? " active" : ""}`;
-          if (ts.resolved) item.style.opacity = "0.65";
-
-          const row = document.createElement("div");
-          row.className = "drill-card-row";
+          const item = document.createElement("article");
+          item.className = `trouble-card${isPressed ? " active" : ""}${ts.resolved ? " is-resolved" : ""}`;
 
           const filterToggle = document.createElement("button");
           filterToggle.type = "button";
           filterToggle.className = "trouble-select-btn";
           filterToggle.dataset.focusKey = `trouble-filter:${ts.id}`;
           filterToggle.setAttribute("aria-pressed", String(isPressed));
+
+          const headRow = document.createElement("div");
+          headRow.className = "trouble-card-head";
 
           const titleRow = document.createElement("div");
           titleRow.className = "row-inline wrap";
@@ -395,7 +402,13 @@ export function renderSpeakTab() {
             cBadge.textContent = ts.category;
             titleRow.append(cBadge);
           }
-          filterToggle.append(titleRow);
+
+          const cnt = document.createElement("span");
+          cnt.className = "pill pill-warn num trouble-hit-pill";
+          cnt.textContent = `${ts.hit_count}×`;
+
+          headRow.append(titleRow, cnt);
+          filterToggle.append(headRow);
 
           if (ts.last_tip) {
             const tip = document.createElement("div");
@@ -422,33 +435,64 @@ export function renderSpeakTab() {
             renderSpeakTab();
           });
 
-          const right = document.createElement("div");
-          right.className = "row-inline";
-          const cnt = document.createElement("span");
-          cnt.className = "pill pill-warn num";
-          cnt.textContent = `${ts.hit_count}×`;
+          /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+          const troublePrimary = [
+            {
+              label: "Remember",
+              icon: "memory",
+              hidden: !state.memoryEnabled,
+              title: "Save trouble spot to Memory",
+              ariaLabel: `Remember trouble spot ${ts.label}`,
+              onClick: () => {
+                const pid = getActiveSpeakProfileId();
+                const dialect = state.profile?.spoken_dialect || "es-MX";
+                const phrase = String(ts.recent_example || ts.label || "").slice(0, 240);
+                const sourceUrl = `${window.location.origin}/#tab=speak&profile=${encodeURIComponent(pid)}&phrase=${encodeURIComponent(phrase)}&dialect=${encodeURIComponent(dialect)}`;
+                openRememberDialog({
+                  defaultDeck: state.profile?.name || "Language",
+                  front: ts.label,
+                  back: ts.last_tip || ts.recent_example || ts.label,
+                  notes: ts.recent_example ? `Recent example: “${ts.recent_example}”` : "",
+                  tags: ["trouble-spot", ts.category || "accent"],
+                  ttsDialect: dialect,
+                  sourceId: pid,
+                  sourceRef: { profile_id: pid, trouble_tag: ts.tag || "", phrase, dialect },
+                  sourceLabel: state.profile?.name || "Language Lab",
+                  sourceUrl,
+                  apiFetch: memoryApiFetch,
+                  onSaved: () => actions.loadProfiles?.(),
+                });
+              },
+            },
+            {
+              label: ts.resolved ? "Reopen" : "Resolved",
+              icon: ts.resolved ? "undo" : "check",
+              dataset: { focusKey: `trouble:${ts.id}` },
+              onClick: async (_ev, btn) => {
+                btn.disabled = true;
+                try {
+                  await apiJson(`/api/trouble-spots/${encodeURIComponent(ts.id)}`, {
+                    method: "PATCH",
+                    body: JSON.stringify({
+                      resolved: !ts.resolved,
+                      profile_id: getActiveSpeakProfileId(),
+                    }),
+                  });
+                  await loadSpeakData();
+                } catch (err) {
+                  btn.disabled = false;
+                  showToast(err.message || "Could not update trouble spot.", { tone: "danger" });
+                }
+              },
+            },
+          ];
 
-          const tog = document.createElement("button");
-          tog.type = "button";
-          tog.className = "btn btn-sm btn-ghost";
-          tog.dataset.focusKey = `trouble:${ts.id}`;
-          const tSpan = document.createElement("span");
-          tSpan.textContent = ts.resolved ? "Reopen" : "Resolved";
-          tog.append(tSpan);
-          tog.addEventListener("click", async () => {
-            await apiJson(`/api/trouble-spots/${encodeURIComponent(ts.id)}`, {
-              method: "PATCH",
-              body: JSON.stringify({
-                resolved: !ts.resolved,
-                profile_id: getActiveSpeakProfileId(),
-              }),
-            });
-            await loadSpeakData();
+          const actionsBar = createCardActions({
+            ariaLabel: `Actions for ${ts.label}`,
+            primary: troublePrimary,
           });
 
-          right.append(cnt, tog);
-          row.append(filterToggle, right);
-          item.append(row);
+          item.append(filterToggle, actionsBar);
           tList.append(item);
         }
       }
@@ -527,6 +571,25 @@ export function renderSpeakTab() {
   );
 }
 
+export function openSpeakWithDeepLink({ phrase = "", dialect = "" } = {}) {
+  cancelRecording();
+  stopActiveAudio();
+  state.speakEvalSeq += 1;
+  state.freeSpeakMode = true;
+  const freeBtnSpan = $("speak-free-btn")?.querySelector("span");
+  if (freeBtnSpan) freeBtnSpan.textContent = "Back to Drills";
+  const targetInput = $("free-target-input");
+  if (targetInput && phrase) {
+    targetInput.value = phrase;
+  }
+  $("speak-result-host").hidden = true;
+  renderSpeakTab();
+  if (phrase) {
+    const dLabel = dialect ? ` (${dialect})` : "";
+    showToast(`Ready to practice phrase${dLabel} — tap Record when ready.`, { tone: "accent" });
+  }
+}
+
 export function wireSpeakEvents() {
   $("speak-free-btn").addEventListener("click", () => {
     cancelRecording();
@@ -591,6 +654,12 @@ export function wireSpeakEvents() {
     const isFree = state.freeSpeakMode || !state.activeDrill;
     const targetDrillId = isFree ? "" : state.activeDrill.id;
     const targetProfileId = getActiveSpeakProfileId();
+    const resetTimer = () => {
+      if (!timer) return;
+      timer.classList.remove("is-recording");
+      timer.textContent = "0:00";
+      timer.hidden = true;
+    };
     toggleRecording({
       key: `speak:${targetDrillId || "free"}`,
       onStart: () => {
@@ -598,31 +667,41 @@ export function wireSpeakEvents() {
         $("speak-result-host").hidden = true;
         $("speak-result-host").replaceChildren();
         btn.classList.add("recording");
-        lbl.textContent = "Stop & Evaluate";
-        timer.textContent = "0:00";
+        lbl.textContent = "Stop";
+        if (timer) {
+          timer.textContent = "0:00";
+          timer.classList.add("is-recording");
+          timer.hidden = false;
+        }
       },
       onTick: (sec) => {
-        timer.textContent = formatDuration(sec);
+        if (timer) timer.textContent = formatDuration(sec);
       },
       onCancel: () => {
         btn.classList.remove("recording");
         btn.disabled = false;
-        lbl.textContent = "Tap to Record";
+        lbl.textContent = "Record";
+        resetTimer();
       },
       onError: (msg) => {
         btn.classList.remove("recording");
-        lbl.textContent = "Tap to Record";
+        lbl.textContent = "Record";
+        resetTimer();
         showToast(msg, { tone: "danger" });
       },
       onStop: async ({ blob, mimeType, durationSec }) => {
         const mySeq = ++state.speakEvalSeq;
         btn.classList.remove("recording");
         btn.disabled = true;
+        if (timer) {
+          timer.classList.remove("is-recording");
+          timer.textContent = formatDuration(Math.round(durationSec));
+        }
         const evalStart = Date.now();
-        lbl.textContent = state.user?.accent_mode === "fast" ? "Evaluating (Fast)..." : "Evaluating (2-Pass)...";
+        lbl.textContent = "Evaluating...";
         const evalTimer = window.setInterval(() => {
           const s = Math.max(1, Math.floor((Date.now() - evalStart) / 1000));
-          lbl.textContent = `Evaluating (${s}s)...`;
+          lbl.textContent = `Evaluating (${s}s)`;
         }, 500);
         try {
           const promptText = isFree ? "Free speaking practice" : state.activeDrill.prompt;
@@ -651,7 +730,8 @@ export function wireSpeakEvents() {
         } finally {
           window.clearInterval(evalTimer);
           btn.disabled = false;
-          lbl.textContent = "Tap to Record";
+          lbl.textContent = "Record";
+          resetTimer();
         }
       },
     });

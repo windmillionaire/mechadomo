@@ -1,6 +1,6 @@
 /* Schedule — Tab 1: Today View, Slot Reassignment, Chunk Rollups & Calm Carryover Strip */
 
-import { preserveViewportState, tbIcon } from "toolbox-ui";
+import { createCardActions, disableAutofill, preserveViewportState, tbIcon } from "toolbox-ui";
 import { buildParentLinkChip, buildParentRollupDisclosure } from "../chunks.js";
 import {
   $,
@@ -18,6 +18,7 @@ import {
   moveTaskToDate,
   moveTaskToSlot,
   performRollover,
+  scheduleTaskDelete,
   toggleTaskDone,
 } from "../tasks.js";
 import { syncTodayPrintSheet } from "./print_card.js";
@@ -62,7 +63,7 @@ export function renderCarryoverStrip() {
   }
   list.replaceChildren();
   for (const task of state.carryover) {
-    const row = document.createElement("div");
+    const row = document.createElement("article");
     row.className = "carryover-item";
 
     const info = document.createElement("div");
@@ -76,22 +77,48 @@ export function renderCarryoverStrip() {
     meta.textContent = `${formatMins(task.est_minutes)} · from ${formatShortDay(task.scheduled_date, state.today)}${rollText}`;
     info.append(title, meta);
 
-    const actions = document.createElement("div");
-    actions.className = "carryover-item-actions";
-    const mkBtn = (label, action) => {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "task-mini-btn";
-      b.textContent = label;
-      b.addEventListener("click", () => performRollover([task.id], action));
-      return b;
-    };
-    actions.append(
-      mkBtn("Today", "today"),
-      mkBtn("Tomorrow", "tomorrow"),
-      mkBtn("Backlog", "backlog"),
-      mkBtn("Drop", "drop"),
+    /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+    const carryoverPrimary = [
+      {
+        label: "Today",
+        variant: "primary",
+        className: "carryover-act-btn",
+        onClick: () => performRollover([task.id], "today"),
+      },
+      {
+        label: "Tomorrow",
+        className: "carryover-act-btn",
+        onClick: () => performRollover([task.id], "tomorrow"),
+      },
+    ];
+    /** @type {() => import("toolbox-ui").ActionMenuItem[]} */
+    const carryoverOverflow = () => [
+      {
+        label: "Backlog",
+        icon: "archive",
+        onSelect: () => performRollover([task.id], "backlog"),
+      },
+      { divider: true },
+      {
+        label: "Drop",
+        icon: "trash",
+        tone: "danger",
+        onSelect: () => performRollover([task.id], "drop"),
+      },
+    ];
+    const actions = createCardActions({
+      ariaLabel: `Actions for "${task.title}"`,
+      moreLabel: `More actions for "${task.title}"`,
+      className: "carryover-item-actions",
+      primary: carryoverPrimary,
+      overflow: carryoverOverflow,
+    });
+    const moreBtn = /** @type {HTMLButtonElement | null} */ (
+      actions.querySelector?.(".tb-card-act-more") ?? null
     );
+    if (moreBtn) {
+      moreBtn.classList.add("carryover-row-more-btn");
+    }
     row.append(info, actions);
     list.append(row);
   }
@@ -258,9 +285,6 @@ export function renderTodayView() {
   if (state.expandedSlotTaskId && !openTasks.some((t) => t.id === state.expandedSlotTaskId)) {
     state.expandedSlotTaskId = "";
   }
-  if (state.expandedTodayActionsTaskId && !openTasks.some((t) => t.id === state.expandedTodayActionsTaskId)) {
-    state.expandedTodayActionsTaskId = "";
-  }
 
   const wrapupBtn = $("today-wrapup-btn");
   const wrapupLabel = $("today-wrapup-label");
@@ -375,10 +399,8 @@ export function renderTodayView() {
 export function buildTodayTaskCard(task, idx, siblings, dateIso) {
   const isTodo = task.status === "todo";
   const currentSlot = SLOT_ORDER.includes(task.time_slot) ? task.time_slot : "anytime";
-  const actionsOpen =
-    isTodo && (state.expandedTodayActionsTaskId === task.id || state.expandedSlotTaskId === task.id);
   const card = document.createElement("article");
-  card.className = `task-card today-task-card tier-${task.tier || "should"}${task.status === "done" ? " is-done" : ""}${actionsOpen ? " is-actions-open" : ""}`;
+  card.className = `task-card today-task-card tier-${task.tier || "should"}${task.status === "done" ? " is-done" : ""}`;
   card.dataset.taskId = task.id;
   card.dataset.slot = currentSlot;
 
@@ -426,14 +448,23 @@ export function buildTodayTaskCard(task, idx, siblings, dateIso) {
     });
   }
 
-  const handle = document.createElement("span");
-  handle.className = "drag-handle today-drag-handle";
-  handle.setAttribute("aria-hidden", "true");
-  if (isTodo) handle.append(tbIcon("more", "sm"));
+  const body = document.createElement("div");
+  body.className = "today-task-body";
+
+  if (isTodo) {
+    const handle = document.createElement("span");
+    handle.className = "drag-handle today-drag-handle";
+    handle.setAttribute("aria-hidden", "true");
+    handle.append(tbIcon("more", "sm"));
+    body.append(handle);
+  }
+
+  const head = document.createElement("div");
+  head.className = "today-task-head";
 
   const checkLabel = document.createElement("label");
   checkLabel.className = "task-check-wrap";
-  const cb = document.createElement("input");
+  const cb = disableAutofill(document.createElement("input"));
   cb.type = "checkbox";
   cb.checked = task.status === "done";
   cb.dataset.focusKey = `today-check:${task.id}`;
@@ -441,19 +472,17 @@ export function buildTodayTaskCard(task, idx, siblings, dateIso) {
   cb.addEventListener("change", () => toggleTaskDone(task));
   checkLabel.append(cb);
 
-  const main = document.createElement("div");
-  main.className = "task-main";
-
   const titleBtn = document.createElement("button");
   titleBtn.type = "button";
   titleBtn.className = "task-title-btn task-title";
   titleBtn.dataset.focusKey = `today-title:${task.id}`;
   titleBtn.textContent = task.title;
   titleBtn.addEventListener("click", () => appHooks.openTaskDialog(task));
-  main.append(titleBtn);
+  head.append(checkLabel, titleBtn);
+  body.append(head);
 
   const meta = document.createElement("div");
-  meta.className = "task-meta-line";
+  meta.className = "task-meta-line today-task-meta";
   const tierBadge = document.createElement("span");
   tierBadge.className = `badge badge-${task.tier || "should"}`;
   tierBadge.textContent = TIER_LABELS[task.tier] || "Should";
@@ -487,118 +516,133 @@ export function buildTodayTaskCard(task, idx, siblings, dateIso) {
     });
     meta.append(splitBtn);
   }
-  main.append(meta);
+  body.append(meta);
 
   const rollupEl = buildParentRollupDisclosure(task, {
     onToggleSubtask: (sub) => toggleTaskDone(sub),
     onOpenTask: (sub) => appHooks.openTaskDialog(sub),
   });
-  if (rollupEl) main.append(rollupEl);
+  if (rollupEl) body.append(rollupEl);
 
-  if (isTodo && state.expandedSlotTaskId === task.id) {
-    const slotBar = document.createElement("div");
-    slotBar.className = "today-slot-bar";
-    slotBar.setAttribute("role", "group");
-    slotBar.setAttribute("aria-label", `Move "${task.title}" to time of day`);
-
-    for (const slotKey of SLOT_ORDER) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "today-slot-choice-btn";
-      btn.dataset.slotTarget = slotKey;
-      btn.dataset.focusKey = `today-slot-choice:${task.id}:${slotKey}`;
-      btn.setAttribute("aria-pressed", String(currentSlot === slotKey));
-      const sp = document.createElement("span");
-      sp.textContent = SLOT_LABELS[slotKey];
-      btn.append(sp);
-      btn.addEventListener("click", () => {
-        if (currentSlot === slotKey) {
-          state.expandedSlotTaskId = "";
-          renderTodayView();
-          return;
-        }
-        moveTaskToSlot(task, slotKey, { dateIso });
-      });
-      slotBar.append(btn);
-    }
-    main.append(slotBar);
-  }
-
-  const actions = document.createElement("div");
-  actions.className = "task-actions";
   if (isTodo) {
     const slotOpen = state.expandedSlotTaskId === task.id;
-    const slotBtn = document.createElement("button");
-    slotBtn.type = "button";
-    slotBtn.className = "task-mini-btn today-slot-toggle-btn";
-    slotBtn.dataset.todaySlotToggle = task.id;
-    slotBtn.dataset.focusKey = `today-slot-toggle:${task.id}`;
-    slotBtn.setAttribute("aria-expanded", String(slotOpen));
-    slotBtn.setAttribute(
-      "aria-label",
-      `Change time of day for "${task.title}" (currently ${SLOT_LABELS[currentSlot]})`,
+    /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+    const primaryActions = [
+      {
+        label: SLOT_LABELS[currentSlot],
+        active: slotOpen,
+        className: "today-slot-toggle-btn",
+        ariaLabel: `Change time of day for "${task.title}" (currently ${SLOT_LABELS[currentSlot]})`,
+        dataset: {
+          todaySlotToggle: task.id,
+          focusKey: `today-slot-toggle:${task.id}`,
+        },
+        onClick: () => {
+          state.expandedSlotTaskId = slotOpen ? "" : task.id;
+          renderTodayView();
+        },
+      },
+      {
+        label: "Tomorrow",
+        icon: "arrow-right",
+        title: "Move to tomorrow",
+        className: "today-tmrw-btn",
+        onClick: () => moveTaskToDate(task, addDaysIso(state.today, 1)),
+      },
+    ];
+    /** @type {() => import("toolbox-ui").ActionMenuItem[]} */
+    const overflowItems = () => [
+      {
+        label: "Move…",
+        icon: "chevron-right",
+        onSelect: () => appHooks.openMoveDialog(task),
+      },
+      {
+        label: "Move up",
+        icon: "arrow-left",
+        disabled: idx === 0,
+        onSelect: () => moveTaskInOrder(dateIso, siblings, idx, -1, currentSlot),
+      },
+      {
+        label: "Move down",
+        icon: "arrow-right",
+        disabled: idx >= siblings.length - 1,
+        onSelect: () => moveTaskInOrder(dateIso, siblings, idx, 1, currentSlot),
+      },
+      { divider: true },
+      {
+        label: "Edit",
+        icon: "edit",
+        onSelect: () => appHooks.openTaskDialog(task),
+      },
+      {
+        label: "Delete",
+        icon: "trash",
+        tone: "danger",
+        onSelect: () => scheduleTaskDelete(task),
+      },
+    ];
+
+    const actionsBar = createCardActions({
+      ariaLabel: `Actions for "${task.title}"`,
+      moreLabel: `More actions for "${task.title}"`,
+      className: "today-task-actions",
+      primary: primaryActions,
+      overflow: overflowItems,
+    });
+
+    const slotBtn = /** @type {HTMLButtonElement | null} */ (
+      actionsBar.querySelector?.(".today-slot-toggle-btn") ?? null
     );
-    const slotTxt = document.createElement("span");
-    slotTxt.textContent = SLOT_LABELS[currentSlot];
-    slotBtn.append(slotTxt, tbIcon("chevron-down", "sm"));
-    slotBtn.addEventListener("click", () => {
-      state.expandedSlotTaskId = slotOpen ? "" : task.id;
-      renderTodayView();
-    });
+    if (slotBtn) {
+      slotBtn.setAttribute("aria-expanded", String(slotOpen));
+      slotBtn.append(tbIcon("chevron-down", "sm"));
+    }
 
-    const tmrwBtn = document.createElement("button");
-    tmrwBtn.type = "button";
-    tmrwBtn.className = "task-mini-btn";
-    const tmrwLabel = document.createElement("span");
-    tmrwLabel.textContent = "Tmrw";
-    tmrwBtn.append(tbIcon("arrow-right", "sm"), tmrwLabel);
-    tmrwBtn.title = "Move to tomorrow";
-    tmrwBtn.addEventListener("click", () => moveTaskToDate(task, addDaysIso(state.today, 1)));
+    const moreBtn = /** @type {HTMLButtonElement | null} */ (
+      actionsBar.querySelector?.(".tb-card-act-more") ?? null
+    );
+    if (moreBtn) {
+      moreBtn.classList.add("today-row-more-btn");
+      moreBtn.dataset.focusKey = `today-more:${task.id}`;
+    }
 
-    const moveBtn = document.createElement("button");
-    moveBtn.type = "button";
-    moveBtn.className = "task-mini-btn";
-    moveBtn.textContent = "Move...";
-    moveBtn.addEventListener("click", () => appHooks.openMoveDialog(task));
+    card.append(body, actionsBar);
 
-    const upBtn = document.createElement("button");
-    upBtn.type = "button";
-    upBtn.className = "btn-icon";
-    upBtn.append(tbIcon("chevron-down", { className: "ui-icon-up" }));
-    upBtn.setAttribute("aria-label", `Move "${task.title}" up`);
-    upBtn.disabled = idx === 0;
-    upBtn.addEventListener("click", () => moveTaskInOrder(dateIso, siblings, idx, -1, currentSlot));
+    if (slotOpen) {
+      const drawer = document.createElement("div");
+      drawer.className = "tb-card-drawer today-slot-drawer";
 
-    const downBtn = document.createElement("button");
-    downBtn.type = "button";
-    downBtn.className = "btn-icon";
-    downBtn.append(tbIcon("chevron-down"));
-    downBtn.setAttribute("aria-label", `Move "${task.title}" down`);
-    downBtn.disabled = idx >= siblings.length - 1;
-    downBtn.addEventListener("click", () => moveTaskInOrder(dateIso, siblings, idx, 1, currentSlot));
+      const slotBar = document.createElement("div");
+      slotBar.className = "today-slot-bar";
+      slotBar.setAttribute("role", "group");
+      slotBar.setAttribute("aria-label", `Move "${task.title}" to time of day`);
 
-    actions.append(slotBtn, tmrwBtn, moveBtn, upBtn, downBtn);
-  }
-  if (isTodo) {
-    const moreBtn = document.createElement("button");
-    moreBtn.type = "button";
-    moreBtn.className = "btn-icon today-actions-more-btn";
-    moreBtn.dataset.focusKey = `today-more:${task.id}`;
-    moreBtn.setAttribute("aria-expanded", String(actionsOpen));
-    moreBtn.setAttribute("aria-label", `Actions for "${task.title}"`);
-    moreBtn.append(tbIcon("more"));
-    moreBtn.addEventListener("click", () => {
-      if (actionsOpen) {
-        state.expandedTodayActionsTaskId = "";
-        if (state.expandedSlotTaskId === task.id) state.expandedSlotTaskId = "";
-      } else {
-        state.expandedTodayActionsTaskId = task.id;
+      for (const slotKey of SLOT_ORDER) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "today-slot-choice-btn";
+        btn.dataset.slotTarget = slotKey;
+        btn.dataset.focusKey = `today-slot-choice:${task.id}:${slotKey}`;
+        btn.setAttribute("aria-pressed", String(currentSlot === slotKey));
+        const sp = document.createElement("span");
+        sp.textContent = SLOT_LABELS[slotKey];
+        btn.append(sp);
+        btn.addEventListener("click", () => {
+          if (currentSlot === slotKey) {
+            state.expandedSlotTaskId = "";
+            renderTodayView();
+            return;
+          }
+          moveTaskToSlot(task, slotKey, { dateIso });
+        });
+        slotBar.append(btn);
       }
-      renderTodayView();
-    });
-    card.append(handle, checkLabel, main, moreBtn, actions);
+      drawer.append(slotBar);
+      card.append(drawer);
+    }
   } else {
-    card.append(handle, checkLabel, main, actions);
+    card.append(body);
   }
   return card;
 }

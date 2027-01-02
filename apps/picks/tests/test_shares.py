@@ -100,7 +100,7 @@ def test_picks_share_book_scrubs_private_fields_and_cascades_delete(tmp_path: Pa
     slug = pub_resp.json()["share"]["slug"]
     card = stub.published[slug]
     assert card["kind"] == "book"
-    assert card["badge"] == "Book Pick"
+    assert card["badge"] == ""
     assert card["title"] == "Piranesi"
     assert card["rating"] == "Great"
     assert card["shared_by"] == "Alex"
@@ -177,7 +177,7 @@ def test_picks_share_movie_ignores_synthetic_trailer_search_urls(tmp_path: Path)
     )
     assert pub_legacy.status_code == 200
     legacy_card = stub.published[pub_legacy.json()["share"]["slug"]]
-    assert [a["label"] for a in legacy_card["actions"]] == ["Look up Movie"]
+    assert [a["label"] for a in legacy_card["actions"]] == ["Google"]
     assert legacy_card["actions"][0]["primary"] is True
 
     # Real YouTube watch URL renders Watch Trailer as the primary CTA
@@ -197,6 +197,6 @@ def test_picks_share_movie_ignores_synthetic_trailer_search_urls(tmp_path: Path)
     )
     assert pub_real.status_code == 200
     real_card = stub.published[pub_real.json()["share"]["slug"]]
-    assert [a["label"] for a in real_card["actions"]] == ["Watch Trailer", "Look up Movie"]
+    assert [a["label"] for a in real_card["actions"]] == ["Watch Trailer", "Google"]
     assert real_card["actions"][0]["url"] == "https://www.youtube.com/watch?v=bpXfcTF6iVk"
     assert real_card["actions"][0]["primary"] is True

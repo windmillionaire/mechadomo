@@ -18,10 +18,8 @@ let _initialized = false;
 /** @param {string} action */
 async function refreshAfterProposalMutation(action) {
   const jobs = [
-    actions.loadReviewQueue?.(),
     actions.loadSpeakData?.(),
     actions.loadVideos?.(),
-    actions.loadAllCards?.(),
     actions.loadProfiles?.(),
   ].filter(Boolean);
   if (action === "update_profile") {

@@ -3,21 +3,23 @@
 from __future__ import annotations
 
 import base64
-import hashlib
-import io
 import json
 import logging
-import os
 import re
-import tempfile
 import threading
-import wave
 from pathlib import Path
 from typing import Any
 
 import requests
 
 from app.config import Settings
+from toolbox_core.tts import (
+    DIALECT_LABELS,
+    VOICE_BY_DIALECT,
+    TTSError,
+    wrap_pcm_as_wav,
+)
+from toolbox_core.tts import GeminiTTSClient as _CoreGeminiTTSClient
 
 logger = logging.getLogger("language_lab.audio_coach")
 
@@ -62,18 +64,6 @@ VALID_INTELLIGIBILITY: tuple[str, ...] = (
     "needs_effort",
     "likely_misheard",
 )
-
-DIALECT_LABELS: dict[str, str] = {
-    "es-MX": "Mexican / neutral Latin American Spanish",
-    "es-ES": "Spain (Castilian) Spanish",
-    "es-419": "Latin American Spanish",
-    "ca": "Catalan",
-    "fr-FR": "Metropolitan French (Paris)",
-    "ja-JP": "Standard Tokyo Japanese",
-    "it-IT": "Standard Italian",
-    "de-DE": "Standard German",
-    "pt-BR": "Brazilian Portuguese",
-}
 
 _BLIND_LISTEN_SCHEMA: dict[str, Any] = {
     "type": "OBJECT",
@@ -536,50 +526,34 @@ class GeminiAudioCoach:
         }
 
 
-def _wrap_pcm_as_wav(pcm_bytes: bytes, *, sample_rate: int = 24000, channels: int = 1, sample_width: int = 2) -> bytes:
-    if pcm_bytes[:4] == b"RIFF":
-        return pcm_bytes
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as wf:
-        wf.setnchannels(channels)
-        wf.setsampwidth(sample_width)
-        wf.setframerate(sample_rate)
-        wf.writeframes(pcm_bytes)
-    return buf.getvalue()
+def _wrap_pcm_as_wav(
+    pcm_bytes: bytes,
+    *,
+    sample_rate: int = 24000,
+    channels: int = 1,
+    sample_width: int = 2,
+) -> bytes:
+    return wrap_pcm_as_wav(
+        pcm_bytes,
+        sample_rate=sample_rate,
+        channels=channels,
+        sample_width=sample_width,
+    )
 
 
-class GeminiTTSClient:
-    """On-demand cached native TTS using Gemini Flash TTS models."""
+class GeminiTTSClient(_CoreGeminiTTSClient):
+    """Language Lab adapter over shared ``toolbox_core.tts.GeminiTTSClient``."""
 
-    VOICE_BY_DIALECT: dict[str, str] = {
-        "es-ES": "Kore",
-        "es-MX": "Aoede",
-        "es-419": "Aoede",
-        "ca": "Leda",
-        "fr-FR": "Aoede",
-        "ja-JP": "Kore",
-        "it-IT": "Aoede",
-        "de-DE": "Kore",
-        "pt-BR": "Aoede",
-    }
+    VOICE_BY_DIALECT: dict[str, str] = VOICE_BY_DIALECT
 
     def __init__(self, settings: Settings, *, timeout_seconds: float = 35.0) -> None:
         self.settings = settings
-        self.timeout_seconds = timeout_seconds
-        self._local = threading.local()
-
-    def _get_session(self) -> requests.Session:
-        sess = getattr(self._local, "session", None)
-        if sess is None:
-            sess = requests.Session()
-            self._local.session = sess
-        return sess
-
-    def cache_path(self, user_id: str, text: str, voice_dialect: str, speed: str) -> Path:
-        key = hashlib.sha256(
-            f"{self.settings.tts_model}|{voice_dialect}|{speed}|{text.strip()}".encode()
-        ).hexdigest()[:24]
-        return self.settings.user_tts_dir(user_id) / f"{key}.wav"
+        super().__init__(
+            api_key=lambda: self.settings.gemini_api_key,
+            cache_dir_fn=self.settings.user_tts_dir,
+            tts_model=settings.tts_model,
+            timeout_seconds=timeout_seconds,
+        )
 
     def synthesize_or_get_cached(
         self,
@@ -589,105 +563,12 @@ class GeminiTTSClient:
         voice_dialect: str = "es-MX",
         speed: str = "normal",
     ) -> tuple[Path, bool, dict[str, int]]:
-        clean_text = text.strip()[:450]
-        if not clean_text:
-            raise AudioCoachError("Nothing to speak for this card.", status_code=400)
-        clean_speed = "slow" if speed == "slow" else "normal"
-        target_path = self.cache_path(user_id, clean_text, voice_dialect, clean_speed)
-        if target_path.is_file() and target_path.stat().st_size > 100:
-            return target_path, True, {}
-
-        api_key = self.settings.gemini_api_key.strip()
-        if not api_key:
-            raise AudioCoachError(
-                "Native TTS requires GEMINI_API_KEY in apps/language-lab/.env.",
-                status_code=503,
-            )
-
-        dialect_desc = _dialect_label(voice_dialect)
-        pace_desc = (
-            "slow, clear, learner-friendly articulation with clean syllables"
-            if clean_speed == "slow"
-            else "natural everyday conversational native speed"
-        )
-        voice_name = self.VOICE_BY_DIALECT.get(voice_dialect, "Aoede")
-        prompt = (
-            f"Read ONLY the exact text below aloud in {dialect_desc} at {pace_desc}. "
-            "Do not add any commentary, translation, or extra words.\n\n"
-            f"{clean_text}"
-        )
-
-        url = f"{GEMINI_API_BASE}/{self.settings.tts_model}:generateContent"
-        payload = {
-            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {
-                "responseModalities": ["AUDIO"],
-                "speechConfig": {
-                    "voiceConfig": {
-                        "prebuiltVoiceConfig": {"voiceName": voice_name},
-                    }
-                },
-            },
-        }
         try:
-            resp = self._get_session().post(
-                url,
-                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                json=payload,
-                timeout=self.timeout_seconds,
+            return super().synthesize_or_get_cached(
+                user_id=user_id,
+                text=text,
+                voice_dialect=voice_dialect,
+                speed=speed,
             )
-        except requests.RequestException as exc:
-            raise AudioCoachError(f"Could not reach Gemini TTS API: {exc}", status_code=502) from exc
-
-        if resp.status_code >= 400:
-            raise AudioCoachError(
-                f"Gemini TTS error ({resp.status_code}): {resp.text[:220].strip()}",
-                status_code=502,
-            )
-
-        data = resp.json()
-        candidates = data.get("candidates") or []
-        audio_b64 = ""
-        mime = ""
-        for cand in candidates:
-            for part in ((cand or {}).get("content") or {}).get("parts") or []:
-                inline = part.get("inlineData") or part.get("inline_data")
-                if isinstance(inline, dict) and inline.get("data"):
-                    audio_b64 = str(inline["data"])
-                    mime = str(inline.get("mimeType") or inline.get("mime_type") or "")
-                    break
-            if audio_b64:
-                break
-
-        if not audio_b64:
-            raise AudioCoachError("TTS model did not return audio data.", status_code=502)
-
-        raw = base64.b64decode(audio_b64)
-        sample_rate = 24000
-        m = re.search(r"rate=(\d+)", mime)
-        if m:
-            sample_rate = max(8000, min(48000, int(m.group(1))))
-        wav_bytes = _wrap_pcm_as_wav(raw, sample_rate=sample_rate)
-
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_name = ""
-        try:
-            with tempfile.NamedTemporaryFile(
-                dir=str(target_path.parent),
-                prefix=f".{target_path.stem}-",
-                suffix=".tmp",
-                delete=False,
-            ) as tmp_file:
-                tmp_name = tmp_file.name
-                tmp_file.write(wav_bytes)
-                tmp_file.flush()
-                os.fsync(tmp_file.fileno())
-            os.replace(tmp_name, target_path)
-        except Exception:
-            if tmp_name:
-                try:
-                    os.unlink(tmp_name)
-                except OSError:
-                    pass
-            raise
-        return target_path, False, _extract_usage(data)
+        except TTSError as exc:
+            raise AudioCoachError(str(exc), status_code=exc.status_code) from exc

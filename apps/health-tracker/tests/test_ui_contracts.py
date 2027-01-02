@@ -391,9 +391,9 @@ def test_editorial_badge_pill_system_and_lab_actions_nowrap() -> None:
     assert ".pill:has(*) > span:not(.truncate)" in comp_css
     assert ".tl-type-label" in css
 
-    # 2. Labs table action cell never wraps vertically
+    # 2. Labs table action cell never wraps vertically on wide table view
     assert 'tdAct.className = "lab-actions";' in app_js
-    assert 'actWrap.className = "lab-actions-group";' in app_js
+    assert 'className: "lab-actions-group"' in app_js
     act_group = re.search(r"(?m)^\s*\.lab-actions-group\s*\{([^}]*)\}", css)
     assert act_group, ".lab-actions-group missing in styles.css"
     for decl in (
@@ -472,7 +472,7 @@ def test_omni_log_clean_chips_and_busy_feedback_contract() -> None:
         "js/views/today_meds.js",
     ):
         src = (static_dir / rel_js).read_text(encoding="utf-8")
-        assert 'tbIcon("check"' in src, f"Expected canonical check sprite icon in {rel_js}"
+        assert 'tbIcon("check"' in src or 'icon: "check"' in src, f"Expected canonical check sprite icon in {rel_js}"
 
     # Modern Web Guidance <progress> spinner + slim bar CSS contracts
     assert "progress.loading-spinner:indeterminate" in css
@@ -989,3 +989,145 @@ assert.deepEqual(
 """
     res = subprocess.run(["node", "--input-type=module", "-e", node_check], capture_output=True, text=True, check=False)
     assert res.returncode == 0, f"Node health-polish lab sort check failed: {res.stderr}"
+
+
+def test_wave3_card_actions_and_shared_overflow_menu_contract() -> None:
+    """Verify Wave 3 .tb-card-actions + createOverflowButton migration and dead custom overflow removal."""
+    import json
+    import re
+
+    from toolbox_core.ui import UI_STATIC_DIR
+
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    app_js = read_all_static_js(static_dir)
+    meds_labs_js = (static_dir / "js" / "views" / "meds_labs.js").read_text(encoding="utf-8")
+    timeline_js = (static_dir / "js" / "views" / "timeline.js").read_text(encoding="utf-8")
+    today_meds_js = (static_dir / "js" / "views" / "today_meds.js").read_text(encoding="utf-8")
+    events_js = (static_dir / "js" / "events.js").read_text(encoding="utf-8")
+
+    # 1. Dead custom <details class="med-overflow-menu"> & legacy med action bar CSS/JS removed
+    for dead in (
+        "med-overflow-menu",
+        "med-overflow-trigger",
+        "med-overflow-popover",
+        "med-overflow-item",
+        "med-secondary-inline",
+        "med-card-actions",
+        "med-primary-btn",
+        "lab-del-btn",
+    ):
+        assert dead not in app_js, f"Dead token {dead!r} still in JS"
+        assert dead not in css, f"Dead token {dead!r} still in styles.css"
+        assert dead not in html, f"Dead token {dead!r} still in index.html"
+    assert "med-overflow-menu" not in events_js
+
+    # 2. Med / Supplement cards use createCardActions() + .tb-card-drawer directly after .tb-card-actions
+    assert "createCardActions(" in meds_labs_js
+    assert 'drawer.className = "tb-card-drawer"' in meds_labs_js
+    assert '"Dose Response"' in meds_labs_js
+    assert '"Log Dose"' in meds_labs_js
+    assert '"Track as Trial"' in meds_labs_js
+    assert 'icon: "flask"' in meds_labs_js
+    assert 'icon: m.active ? "pause" : "play"' in meds_labs_js
+    assert 'tone: "danger"' in meds_labs_js
+
+    # Single-source card padding & radius + flex column gap: 0 on .ledger-item
+    ledger_match = re.search(r"(?m)^\s*\.ledger-item\s*\{([^}]*)\}", css)
+    assert ledger_match, ".ledger-item rule missing in styles.css"
+    ledger_block = ledger_match.group(1)
+    for decl in (
+        "--tb-card-pad-t:",
+        "--tb-card-pad-x:",
+        "--tb-card-pad-b:",
+        "--tb-card-radius:",
+        "padding: var(--tb-card-pad-t) var(--tb-card-pad-x) var(--tb-card-pad-b);",
+        "border-radius: var(--tb-card-radius);",
+        "corner-shape: squircle;",
+        "display: flex;",
+        "flex-direction: column;",
+        "gap: 0;",
+    ):
+        assert decl in ledger_block, f"Missing {decl!r} in .ledger-item"
+    assert ".med-card-body {" in css
+    assert ".tb-card-drawer .inline-drawer-form {" in css
+    assert ".tb-card-drawer > .dose-response-workbench:first-child {" in css
+
+    # 3. Nested trial sub-bar keeps Graduate + Extend inline and moves Edit/Archive/Delete into createOverflowButton
+    trial_fn = meds_labs_js[
+        meds_labs_js.index("function buildTrialLifecycleSection(") : meds_labs_js.index("function formatRespMetricVal(")
+    ]
+    assert '"Graduate"' in trial_fn
+    assert "Extend +${extDays}d" in trial_fn
+    assert "createOverflowButton(" in trial_fn
+    assert 'icon: "archive"' in trial_fn
+
+    # 4. Labs rows use canonical createCardActions() with overflow ONLY when PDF is attached (4 actions)
+    lab_fn = meds_labs_js[
+        meds_labs_js.index("const makeLabActionWrap =") : meds_labs_js.index("// Group by biomarker")
+    ]
+    assert "createCardActions(" in lab_fn
+    assert 'icon: "robot"' in lab_fn
+    assert 'label: "Analyze"' in lab_fn
+    assert 'label: "PDF"' in lab_fn
+    assert 'icon: "external"' in lab_fn
+    assert 'label: "Edit"' in lab_fn
+    assert 'label: "Delete"' in lab_fn
+    assert 'className: "lab-actions-group"' in lab_fn
+    lab_tr_match = re.search(r"(?m)^\s*\.labs-table tbody tr\[data-lab-parent\]\s*\{([^}]*)\}", css)
+    assert lab_tr_match, ".labs-table tbody tr[data-lab-parent] mobile card rule missing"
+    for decl in (
+        "--tb-card-pad-t:",
+        "--tb-card-pad-x:",
+        "--tb-card-pad-b:",
+        "--tb-card-radius:",
+        "corner-shape: squircle;",
+    ):
+        assert decl in lab_tr_match.group(1), f"Missing {decl!r} in narrow lab card"
+    assert ".labs-table tbody tr[data-lab-parent] td.lab-actions > .tb-card-actions {" in css
+
+    # 5. Timeline cards use vertical 3-line body + canonical flush createCardActions() (overflow only for needs_review)
+    assert "createCardActions(" in timeline_js
+    assert "createOverflowButton(" not in timeline_js
+    assert '"timeline-card-body"' in timeline_js
+    assert '"timeline-head-main"' in timeline_js
+    assert 'label: "Approve"' in timeline_js
+    assert 'label: "Again"' in timeline_js
+    assert 'icon: "retry"' in timeline_js
+    assert 'variant: "danger"' in timeline_js
+    assert timeline_js.count("createCardActions(") == 2
+    tl_row_match = re.search(r"(?m)^\s*\.timeline-row\s*\{([^}]*)\}", css)
+    assert tl_row_match, ".timeline-row rule missing in styles.css"
+    for decl in (
+        "--tb-card-pad-t:",
+        "--tb-card-pad-x:",
+        "--tb-card-pad-b:",
+        "--tb-card-radius:",
+        "padding: var(--tb-card-pad-t) var(--tb-card-pad-x) var(--tb-card-pad-b);",
+        "border-radius: var(--tb-card-radius);",
+        "corner-shape: squircle;",
+        "display: flex;",
+        "flex-direction: column;",
+        "gap: 0;",
+    ):
+        assert decl in tl_row_match.group(1), f"Missing {decl!r} in .timeline-row"
+    tl_sub_match = re.search(r"(?m)^\s*\.timeline-sub\s*\{([^}]*)\}", css)
+    assert tl_sub_match, ".timeline-sub rule missing in styles.css"
+    assert "flex-direction: column;" in tl_sub_match.group(1)
+    assert "justify-content: space-between;" not in tl_sub_match.group(1)
+    assert ".timeline-actions" not in css
+    assert ".timeline-card-body {" in css
+
+    # 6. Today Med Stacks remain untouched 1-tap check-in controls
+    for shared_menu in ("createCardActions", "createOverflowButton", "openActionMenu"):
+        assert shared_menu not in today_meds_js
+
+    # 7. Every icon name referenced via `icon:` in meds_labs.js & timeline.js is valid in manifest.json
+    manifest = json.loads((UI_STATIC_DIR / "manifest.json").read_text(encoding="utf-8"))
+    allowed_icons = set(manifest["icons"]["allowed"])
+    for fname, src in (("meds_labs.js", meds_labs_js), ("timeline.js", timeline_js)):
+        for m in re.finditer(r'\bicon:\s*([^,\n}]+)', src):
+            for icon_name in re.findall(r'["\']([a-z0-9-]+)["\']', m.group(1)):
+                assert icon_name in allowed_icons, f"Invalid action menu icon {icon_name!r} in {fname}"
+

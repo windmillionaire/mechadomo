@@ -672,7 +672,7 @@ export function renderAlastairMatrix(visibleDays, allOpenTasks, allDoneTasks = n
           const isOpen = state.expandedNoteTaskId === task.id;
           const noteBtn = document.createElement("button");
           noteBtn.type = "button";
-          noteBtn.className = "btn-icon matrix-note-btn";
+          noteBtn.className = "btn-icon btn-icon-ghost matrix-note-btn";
           noteBtn.dataset.focusKey = `matrix-note:${task.id}`;
           noteBtn.setAttribute("aria-expanded", String(isOpen));
           noteBtn.setAttribute("aria-label", `Toggle notes for ${task.title}`);
@@ -693,60 +693,61 @@ export function renderAlastairMatrix(visibleDays, allOpenTasks, allDoneTasks = n
         tierBadge.textContent = TIER_LABELS[task.tier] || "Should";
         meta.append(tierBadge);
 
-        const minsSpan = document.createElement("span");
-        minsSpan.className = "tiny muted num";
-        minsSpan.textContent = formatMins(task.est_minutes);
-        meta.append(minsSpan);
+        const details = document.createElement("span");
+        details.className = "matrix-meta-line tiny muted num";
+        let detailCount = 0;
 
+        /** @param {string | HTMLElement} part */
+        const pushDetail = (part) => {
+          if (detailCount > 0) {
+            details.append(" · ");
+          }
+          details.append(part);
+          detailCount += 1;
+        };
+
+        pushDetail(formatMins(task.est_minutes));
         if (task.time_slot && task.time_slot !== "anytime" && SLOT_LABELS[task.time_slot]) {
-          const slotBadge = document.createElement("span");
-          slotBadge.className = "badge matrix-slot-badge";
-          slotBadge.dataset.timeSlot = task.time_slot;
-          slotBadge.textContent = SLOT_LABELS[task.time_slot];
-          meta.append(slotBadge);
+          const slotEl = document.createElement("span");
+          slotEl.className = "matrix-slot-badge";
+          slotEl.dataset.timeSlot = task.time_slot;
+          slotEl.textContent = SLOT_LABELS[task.time_slot];
+          pushDetail(slotEl);
         }
+        if (task.tag) pushDetail(task.tag);
+        if (task.effort === "deep") pushDetail("Deep focus");
+        if (!conflict && !unschedDue && task.due_date) {
+          pushDetail(`Due ${formatShortDay(task.due_date, state.today)}`);
+        }
+        meta.append(details);
 
-        if (task.tag) {
-          const tagBadge = document.createElement("span");
-          tagBadge.className = "badge";
-          tagBadge.textContent = task.tag;
-          meta.append(tagBadge);
-        }
-        if (task.effort === "deep") {
-          const deepBadge = document.createElement("span");
-          deepBadge.className = "badge";
-          deepBadge.textContent = "Deep";
-          meta.append(deepBadge);
-        }
+        const flags = document.createElement("div");
+        flags.className = "matrix-task-flags";
         if (Number(task.rollover_count || 0) >= 2) {
           const rollBadge = document.createElement("span");
           rollBadge.className = "badge badge-warn num";
           rollBadge.textContent = `Moved ${task.rollover_count}x`;
-          meta.append(rollBadge);
+          flags.append(rollBadge);
         }
         if (conflict) {
           const dueBadge = document.createElement("span");
           dueBadge.className = "badge badge-danger";
           dueBadge.textContent = `Past due ${formatShortDay(task.due_date, state.today)}`;
-          meta.append(dueBadge);
+          flags.append(dueBadge);
         } else if (unschedDue) {
           const dueBadge = document.createElement("span");
           dueBadge.className = "badge badge-warn";
           dueBadge.textContent = `Due ${formatShortDay(task.due_date, state.today)} · Unscheduled`;
-          meta.append(dueBadge);
-        } else if (task.due_date) {
-          const dueSpan = document.createElement("span");
-          dueSpan.className = "tiny muted num";
-          dueSpan.textContent = `Due ${formatShortDay(task.due_date, state.today)}`;
-          meta.append(dueSpan);
+          flags.append(dueBadge);
         }
 
         const parentChip = buildParentLinkChip(task, {
           onOpenParent: (parent) => appHooks.openTaskDialog(parent),
         });
-        if (parentChip) meta.append(parentChip);
+        if (parentChip) flags.append(parentChip);
 
         th.append(top, meta);
+        if (flags.childElementCount > 0) th.append(flags);
         const rollupEl = buildParentRollupDisclosure(task, {
           onToggleSubtask: (sub) => toggleTaskDone(sub),
           onOpenTask: (sub) => appHooks.openTaskDialog(sub),

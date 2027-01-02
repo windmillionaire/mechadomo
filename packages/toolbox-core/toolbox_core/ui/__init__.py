@@ -51,11 +51,13 @@ _CORE_SW_UI_ASSETS: tuple[str, ...] = (
     "icons.svg",
     "ui.js",
     "motion.js",
+    "action_menu.js",
     "icons.js",
     "suite.js",
     "tz.js",
     "push.js",
     "share.js",
+    "memory.js",
     "settings.js",
     "dialog.js",
     "toast.js",
@@ -92,6 +94,10 @@ _APP_PUSH_RULE_ICONS: dict[str, dict[str, str]] = {
     "radar": {
         "daily": "push-icons/radar-daily.png",
         "default": "push-icons/radar-default.png",
+    },
+    "memory": {
+        "daily_review": "push-icons/memory-daily.png",
+        "default": "push-icons/memory-default.png",
     },
 }
 _FALLBACK_PUSH_ICON_REL = "push-icons/default-bell.png"
@@ -222,6 +228,14 @@ _CURATED_APP_ACCENTS: dict[str, dict[str, str]] = {
         "dark": "#f27c8e",
         "fg_light": "#ffffff",
         "fg_dark": "#22060b",
+    },
+    "memory": {
+        "name": "Memory",
+        "hue": "Spruce Emerald",
+        "light": "#146350",
+        "dark": "#66d4b8",
+        "fg_light": "#ffffff",
+        "fg_dark": "#06241c",
     },
 }
 

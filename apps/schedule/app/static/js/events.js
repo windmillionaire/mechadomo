@@ -2,7 +2,6 @@
 
 import {
   closeDialog,
-  confirmDialog,
   focusIfFinePointer,
   initSettingsModal,
   initShortcutsDialog,
@@ -60,6 +59,7 @@ import {
 import {
   addPresetAnchorRow,
   applySuggestedCalibration,
+  deletePresetWithConfirm,
   initRoutineTagInput,
   loadRhythm,
   openPresetDialog,
@@ -564,22 +564,9 @@ export function wireEvents() {
   $("preset-dialog-form").addEventListener("submit", savePresetDialog);
   $("pd-delete-btn").addEventListener("click", async () => {
     const id = $("pd-id").value;
+    const preset = state.presets.find((p) => p.id === id) || { id, name: $("pd-name").value.trim() || "routine" };
     closeDialog($("preset-dialog"));
-    const ok = await confirmDialog({
-      title: "Delete routine preset?",
-      message: "Your scheduled tasks will stay intact.",
-      confirmLabel: "Delete",
-      danger: true,
-    });
-    if (!ok) return;
-    try {
-      await apiFetch(`/api/presets/${encodeURIComponent(id)}`, { method: "DELETE" });
-      await loadBoardImpl({ silent: true });
-      if (state.activeTab === "routine") loadRhythm({ silent: true });
-      showToast("Routine deleted.", { tone: "ok" });
-    } catch (err) {
-      showToast(err.message || "Could not delete routine.", { tone: "danger" });
-    }
+    await deletePresetWithConfirm(preset);
   });
 
   // Clipboard image/PDF paste for Guided Plan Step 2 (Task Modal paste is handled by attachAutofillPane)

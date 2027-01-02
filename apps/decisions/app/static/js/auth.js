@@ -77,6 +77,8 @@ export function showAuthGate() {
   state.worriesJarKind = "worry";
   const jarDlg = /** @type {HTMLDialogElement | null} */ ($("worries-jar-dialog"));
   if (jarDlg?.open) closeDialog(jarDlg);
+  const editDlg = /** @type {HTMLDialogElement | null} */ ($("item-edit-dialog"));
+  if (editDlg?.open) closeDialog(editDlg);
   state.standingsHighlightCriterionId = "";
   state.whatIfOpen = false;
   state.whatIfWeights = null;

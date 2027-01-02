@@ -287,7 +287,7 @@ def serialize_share_card(
     if clean_kind not in {"book", "movie", "place", "event", "item"}:
         clean_kind = "item"
 
-    clean_badge = " ".join(str(card.badge or app_name or "Shared").split())[:MAX_BADGE_LEN]
+    clean_badge = " ".join(str(card.badge or "").split())[:MAX_BADGE_LEN]
     clean_subtitle = " ".join(str(card.subtitle or "").split())[:MAX_SUBTITLE_LEN]
     clean_title_slug = slugify_title(card.title_slug or clean_title)
 

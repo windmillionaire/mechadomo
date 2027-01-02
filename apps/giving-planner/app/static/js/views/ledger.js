@@ -1,6 +1,14 @@
 /* Giving Planner — Grants, DAF Contributions, Checkpoints Ledger, Interactive Grant Docket & Tax Sheet */
 
-import { getEffectiveTimezone, preserveViewportState, printSection, tbIcon, wireCopyButtons } from "toolbox-ui";
+import {
+  createCardActions,
+  createOverflowButton,
+  getEffectiveTimezone,
+  preserveViewportState,
+  printSection,
+  tbIcon,
+  wireCopyButtons,
+} from "toolbox-ui";
 import { fmtExactUsd, fmtUsd } from "../../charts.js";
 import { apiFetch } from "../api.js";
 import {
@@ -307,22 +315,7 @@ function _renderLedgerTablesInner() {
         tdBasis.append(cashSpan);
       }
 
-      const tdAct = document.createElement("td");
-      tdAct.dataset.label = "Actions";
-      tdAct.className = "num";
-      const acts = document.createElement("div");
-      acts.className = "row-actions";
-      const edBtn = document.createElement("button");
-      edBtn.type = "button";
-      edBtn.className = "btn btn-sm";
-      edBtn.textContent = "Edit";
-      edBtn.addEventListener("click", () => appHooks.openContribModal(c));
-      const delBtn = document.createElement("button");
-      delBtn.type = "button";
-      delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
-      delBtn.setAttribute("aria-label", "Delete contribution");
-      delBtn.append(tbIcon("close"));
-      delBtn.addEventListener("click", () => {
+      const handleDeleteContrib = () => {
         const snapshot = [...state.contributions];
         scheduleUndoableDelete(`contrib:${c.id}`, {
           label: `${fmtUsd(c.fmv_usd)} ${sym} contribution`,
@@ -336,9 +329,57 @@ function _renderLedgerTablesInner() {
             renderLedgerTables();
           },
         });
-      });
-      acts.append(edBtn, delBtn);
-      tdAct.append(acts);
+      };
+
+      /** @type {import("toolbox-ui").ActionMenuItem[]} */
+      const contribMenuItems = [
+        {
+          label: "Edit",
+          icon: "edit",
+          onSelect: () => appHooks.openContribModal(c),
+        },
+        { divider: true },
+        {
+          label: "Delete",
+          icon: "trash",
+          tone: "danger",
+          onSelect: handleDeleteContrib,
+        },
+      ];
+
+      /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+      const contribCardPrimary = [
+        {
+          label: "Edit",
+          icon: "edit",
+          ariaLabel: `Edit ${sym} contribution`,
+          onClick: () => appHooks.openContribModal(c),
+        },
+        {
+          icon: "trash",
+          variant: "danger",
+          ariaLabel: `Delete ${sym} contribution`,
+          title: "Delete contribution",
+          onClick: handleDeleteContrib,
+        },
+      ];
+
+      const tdAct = document.createElement("td");
+      tdAct.dataset.label = "Actions";
+      tdAct.className = "num actions-col table-actions-cell";
+      tdAct.append(
+        createOverflowButton({
+          items: contribMenuItems,
+          ariaLabel: `Actions for ${sym} contribution`,
+          title: "Contribution actions",
+          className: "table-row-more-desktop",
+        }),
+        createCardActions({
+          primary: contribCardPrimary,
+          ariaLabel: `Actions for ${sym} contribution`,
+          className: "table-row-actions-mobile",
+        }),
+      );
 
       tr.append(th, tdAsset, tdSh, tdFmv, tdBasis, tdAct);
       cBody.append(tr);
@@ -386,12 +427,12 @@ function _renderLedgerTablesInner() {
 
       const tdAct = document.createElement("td");
       tdAct.dataset.label = "Actions";
-      tdAct.className = "num";
+      tdAct.className = "num actions-col";
       const delBtn = document.createElement("button");
       delBtn.type = "button";
       delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
       delBtn.setAttribute("aria-label", "Delete balance checkpoint");
-      delBtn.append(tbIcon("close"));
+      delBtn.append(tbIcon("trash", "sm"));
       delBtn.addEventListener("click", async () => {
         const ok = await confirmAction({
           title: "Delete Checkpoint",
@@ -568,12 +609,6 @@ function _buildSlateDocketCard(s) {
   const headActs = document.createElement("div");
   headActs.className = "row-inline docket-head-actions";
 
-  const editBtn = document.createElement("button");
-  editBtn.type = "button";
-  editBtn.className = "btn btn-sm";
-  editBtn.textContent = "Edit";
-  editBtn.addEventListener("click", () => appHooks.openSlateModal(s));
-
   const rebalanceBtn = document.createElement("button");
   rebalanceBtn.type = "button";
   rebalanceBtn.className = "btn btn-sm";
@@ -585,12 +620,7 @@ function _buildSlateDocketCard(s) {
   recordAllBtn.type = "button";
   recordAllBtn.className = "btn btn-primary btn-sm";
 
-  const delBtn = document.createElement("button");
-  delBtn.type = "button";
-  delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger docket-delete-btn";
-  delBtn.setAttribute("aria-label", `Delete slate ${s.title}`);
-  delBtn.append(tbIcon("trash", "sm"));
-  delBtn.addEventListener("click", async () => {
+  const handleDeleteSlate = async () => {
     const ok = await confirmAction({
       title: "Delete Grant Slate",
       message: `Delete grant slate "${s.title}"? (Already recorded grants remain in your ledger.)`,
@@ -599,12 +629,40 @@ function _buildSlateDocketCard(s) {
     if (!ok) return;
     await apiFetch(`/api/slates/${s.id}`, { method: "DELETE" });
     await appHooks.refreshAll();
-  });
+  };
 
   if (s.status !== "executed") {
-    headActs.append(editBtn, rebalanceBtn, recordAllBtn);
+    /** @type {import("toolbox-ui").ActionMenuItem[]} */
+    const slateMenuItems = [
+      {
+        label: "Edit Slate",
+        icon: "edit",
+        onSelect: () => appHooks.openSlateModal(s),
+      },
+      { divider: true },
+      {
+        label: "Delete Slate",
+        icon: "trash",
+        tone: "danger",
+        onSelect: handleDeleteSlate,
+      },
+    ];
+    const moreBtn = createOverflowButton({
+      items: slateMenuItems,
+      ariaLabel: `More actions for ${s.title || "grant slate"}`,
+      title: "More actions",
+      className: "docket-more-btn",
+    });
+    headActs.append(rebalanceBtn, recordAllBtn, moreBtn);
+  } else {
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
+    delBtn.setAttribute("aria-label", `Delete slate ${s.title}`);
+    delBtn.append(tbIcon("trash", "sm"));
+    delBtn.addEventListener("click", handleDeleteSlate);
+    headActs.append(delBtn);
   }
-  headActs.append(delBtn);
   head.append(headLeft, headActs);
 
   // Progress bar (CORE compositor-only scaleX)

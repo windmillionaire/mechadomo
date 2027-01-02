@@ -686,6 +686,26 @@ def render_lab_html(
         </div>
       </div>
 
+      <div id="lab-card-actions-demo" style="display:grid;gap:0.75rem;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));">
+        <article class="tb-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;">
+            <strong>Card Action Footer (.tb-card-actions)</strong>
+            <span class="badge">Flush hairline</span>
+          </div>
+          <p class="muted tiny">Left-aligned primary actions (1–3 max) with a right-pinned overflow menu on desktop and equal-width 44px touch bars on mobile.</p>
+          <div id="lab-card-actions-slot"></div>
+        </article>
+        <article class="tb-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;">
+            <strong>Compact Row Overflow (createOverflowButton)</strong>
+            <div id="lab-row-overflow-slot" style="display:inline-flex;align-items:center;gap:0.35rem;">
+              <button type="button" class="btn btn-ai btn-sm"><tb-icon name="robot" size="sm"></tb-icon><span>Ask</span></button>
+            </div>
+          </div>
+          <p class="muted tiny">Dense table rows and card headers keep 0–1 inline action beside a shared <code>⋯</code> menu trigger.</p>
+        </article>
+      </div>
+
       <article id="lab-print-demo" class="tb-print-sheet card-well">
         <div class="tb-print-header">
           <strong>Bifold Pocket Print Sheet Demo</strong>
@@ -780,6 +800,8 @@ def render_lab_html(
     import {{
       attachAutofillPane,
       confirmDialog,
+      createCardActions,
+      createOverflowButton,
       initChatComposer,
       initPaneResizer,
       initShortcutsDialog,
@@ -1069,6 +1091,41 @@ def render_lab_html(
       const busy = skCard.getAttribute("aria-busy") === "true";
       skCard.setAttribute("aria-busy", String(!busy));
     }});
+
+    // Card Action Footer & Anchored Overflow Menu demo
+    const cardActionsSlot = document.getElementById("lab-card-actions-slot");
+    if (cardActionsSlot) {{
+      cardActionsSlot.replaceWith(
+        createCardActions({{
+          ariaLabel: "Demo card actions",
+          moreLabel: "More demo actions",
+          primary: [
+            {{ label: "Finish & Rate", variant: "primary", onClick: () => showToast("Primary action triggered.", {{ tone: "ok" }}) }},
+            {{ label: "Pin", icon: "pin", onClick: () => showToast("Pinned item.", {{ tone: "accent" }}) }},
+          ],
+          overflow: [
+            {{ label: "Edit", icon: "edit", onSelect: () => showToast("Edit selected.") }},
+            {{ label: "Share", icon: "share", onSelect: () => showToast("Share selected.") }},
+            {{ divider: true }},
+            {{ label: "Delete", icon: "trash", tone: "danger", onSelect: () => showToast("Delete selected.", {{ tone: "danger" }}) }},
+          ],
+        }}),
+      );
+    }}
+    const rowOverflowSlot = document.getElementById("lab-row-overflow-slot");
+    if (rowOverflowSlot) {{
+      rowOverflowSlot.append(
+        createOverflowButton({{
+          ariaLabel: "More row actions",
+          items: [
+            {{ label: "Edit item", icon: "edit", onSelect: () => showToast("Row edit selected.") }},
+            {{ label: "Open external", icon: "external", href: "https://example.com", target: "_blank" }},
+            {{ divider: true }},
+            {{ label: "Remove", icon: "trash", tone: "danger", onSelect: () => showToast("Row removed.", {{ tone: "danger" }}) }},
+          ],
+        }}),
+      );
+    }}
 
     // CORE-1 / CORE-4 demos
     wireCopyButtons(stage);

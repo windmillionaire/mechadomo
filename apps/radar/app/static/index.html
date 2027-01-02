@@ -181,10 +181,10 @@
                 <div>
                   <h1>Nearby</h1>
                 </div>
-                <button type="button" id="now-locate-btn" class="btn btn-secondary btn-sm btn-loadable" data-loading="false">
+                <button type="button" id="now-locate-btn" class="btn btn-secondary btn-sm btn-loadable" data-loading="false" hidden>
                   <span class="btn-content">
                     <tb-icon name="pin" size="sm"></tb-icon>
-                    <span id="now-locate-label">Find Nearby</span>
+                    <span id="now-locate-label">Refresh</span>
                   </span>
                   <progress class="tb-spinner tb-spinner-sm" aria-label="Checking location"></progress>
                 </button>
@@ -192,16 +192,14 @@
 
               <!-- Location Prompt (shown until browser location is granted) -->
               <div id="now-location-prompt" class="card now-prompt-card">
-                <p id="now-location-prompt-text" class="muted">Share your location to show saved places within 5 miles (checked locally, no external calls).</p>
-                <div>
-                  <button type="button" id="now-enable-loc-btn" class="btn btn-primary btn-sm btn-loadable" data-loading="false">
-                    <span class="btn-content">
-                      <tb-icon name="pin" size="sm"></tb-icon>
-                      <span>Show Saved Places Near Me</span>
-                    </span>
-                    <progress class="tb-spinner tb-spinner-sm" aria-label="Checking location"></progress>
-                  </button>
-                </div>
+                <p id="now-location-prompt-text" class="muted tiny">Show saved places within 5 miles (checked locally on device).</p>
+                <button type="button" id="now-enable-loc-btn" class="btn btn-primary btn-sm btn-loadable" data-loading="false">
+                  <span class="btn-content">
+                    <tb-icon name="pin" size="sm"></tb-icon>
+                    <span>Find Nearby</span>
+                  </span>
+                  <progress class="tb-spinner tb-spinner-sm" aria-label="Checking location"></progress>
+                </button>
               </div>
 
               <!-- Nearby Saved Places Results -->

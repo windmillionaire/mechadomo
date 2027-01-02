@@ -1,4 +1,6 @@
 import {
+  createCardActions,
+  createOverflowButton,
   disableAutofill as sharedDisableAutofill,
   focusIfFinePointer,
   sortRows,
@@ -681,6 +683,182 @@ export function getMatrixColumnsForTemplate(tpl) {
   ];
 }
 
+export function buildDecisionCardActions(dec, { tripId = "", mapUrl = "", isAdmin = false, callbacks }) {
+  /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+  const linkActions = [];
+  if (mapUrl) {
+    linkActions.push({
+      label: "Google Maps",
+      icon: "external",
+      href: mapUrl,
+      target: "_blank",
+      title: "Open in Google Maps",
+    });
+  }
+  if (dec.booking_url) {
+    linkActions.push({
+      label: "Booking",
+      icon: "external",
+      href: dec.booking_url,
+      target: "_blank",
+      title: "Open booking link",
+    });
+  }
+  if (dec.attachment_filename) {
+    linkActions.push({
+      label: dec.attachment_filename,
+      icon: "download",
+      href: `/api/trips/${encodeURIComponent(tripId)}/uploads/${encodeURIComponent(dec.attachment_filename)}`,
+      target: "_blank",
+      title: `Download ${dec.attachment_filename}`,
+    });
+  }
+
+  const totalActions = linkActions.length + (isAdmin ? 2 : 0);
+
+  /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+  const primary = [];
+  /** @type {import("toolbox-ui").ActionMenuItem[]} */
+  const overflow = [];
+
+  if (totalActions <= 3) {
+    primary.push(...linkActions);
+    if (isAdmin) {
+      primary.push(
+        {
+          label: "Edit",
+          icon: "edit",
+          title: `Edit ${dec.title}`,
+          onClick: () => callbacks.openDecisionDialog({ decision: dec }),
+        },
+        {
+          label: "Unlock",
+          icon: "undo",
+          variant: "danger",
+          title: `Unlock ${dec.title}`,
+          onClick: () => callbacks.deleteDecision(dec.id),
+        },
+      );
+    }
+  } else {
+    primary.push(...linkActions.slice(0, 2));
+    for (const extra of linkActions.slice(2)) {
+      overflow.push({
+        label: extra.label,
+        icon: extra.icon,
+        href: extra.href,
+        target: extra.target,
+      });
+    }
+    if (isAdmin) {
+      if (overflow.length) overflow.push({ divider: true });
+      overflow.push(
+        {
+          label: "Edit",
+          icon: "edit",
+          onSelect: () => callbacks.openDecisionDialog({ decision: dec }),
+        },
+        { divider: true },
+        {
+          label: "Unlock",
+          icon: "undo",
+          tone: "danger",
+          onSelect: () => callbacks.deleteDecision(dec.id),
+        },
+      );
+    }
+  }
+
+  return { primary, overflow };
+}
+
+/**
+ * Build primary + overflow actions for a stage board header card.
+ * Keeps <= 3 total actions directly in `.tb-card-actions` (zero 1-item overflow menus),
+ * and moves `Apply Votes` + `Delete` into `⋯` when all 4 actions are available.
+ *
+ * @param {any} artifact
+ * @param {{ canDelete?: boolean, callbacks: any }} opts
+ * @returns {{ primary: import("toolbox-ui").CardPrimaryAction[], overflow: import("toolbox-ui").ActionMenuItem[] }}
+ */
+export function buildBoardHeaderActions(artifact, { canDelete = false, callbacks }) {
+  const tpl = artifact?.template_type || "";
+  const canAdd = tpl !== "day_plan_proposal";
+  const canApplyVotes = tpl !== "prep_checklist";
+  const addLabel = tpl === "prep_checklist" ? "Item" : "Option";
+  const addTitle = tpl === "prep_checklist" ? "Add checklist item" : "Add option manually";
+  const applyVotesPrompt = tpl === "day_plan_proposal"
+    ? `Update the day plan "${artifact.title}" (artifacts/${artifact.slug}/data.json) in place based on our current Yes/Maybe/No votes and comments in trip_state.json: drop or replace any "No" stops with better alternatives, address questions raised in comments, and preserve the existing block IDs for stops you keep.`
+    : `Update the board "${artifact.title}" (artifacts/${artifact.slug}/data.json) in place based on our current Yes/Maybe/No votes and comments in trip_state.json: drop or replace any "No" options with better alternatives, address questions raised in comments, and preserve the existing option IDs for options you keep.`;
+
+  /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+  const primary = [
+    {
+      label: "Refine",
+      icon: "robot",
+      variant: "ai",
+      title: "Refine board with AI",
+      onClick: () => callbacks.openGenerateArtifact({ artifact }),
+    },
+  ];
+
+  if (canAdd) {
+    primary.push({
+      label: addLabel,
+      icon: "plus",
+      ariaLabel: addTitle,
+      title: addTitle,
+      onClick: () => callbacks.openManualOptionDialog(artifact),
+    });
+  }
+
+  const totalActions = 1 + (canAdd ? 1 : 0) + (canApplyVotes ? 1 : 0) + (canDelete ? 1 : 0);
+
+  /** @type {import("toolbox-ui").ActionMenuItem[]} */
+  const overflow = [];
+
+  if (totalActions <= 3) {
+    if (canApplyVotes) {
+      primary.push({
+        label: "Apply Votes",
+        icon: "robot",
+        variant: "ai",
+        title: "Have the AI refine this board based on everyone's votes and comments",
+        onClick: () => callbacks.sendQuickPrompt(applyVotesPrompt, { artifact }),
+      });
+    }
+    if (canDelete) {
+      primary.push({
+        label: "Delete",
+        icon: "trash",
+        variant: "danger",
+        title: `Delete ${artifact.title}`,
+        onClick: () => callbacks.deleteArtifact(artifact.id),
+      });
+    }
+  } else {
+    if (canApplyVotes) {
+      overflow.push({
+        label: "Apply Votes",
+        icon: "robot",
+        tone: "accent",
+        onSelect: () => callbacks.sendQuickPrompt(applyVotesPrompt, { artifact }),
+      });
+    }
+    if (canDelete) {
+      if (overflow.length) overflow.push({ divider: true });
+      overflow.push({
+        label: "Delete",
+        icon: "trash",
+        tone: "danger",
+        onSelect: () => callbacks.deleteArtifact(artifact.id),
+      });
+    }
+  }
+
+  return { primary, overflow };
+}
+
 export function renderStageBoard(container, state, callbacks) {
   destroyMap();
   container.replaceChildren();
@@ -760,11 +938,21 @@ export function renderStageBoard(container, state, callbacks) {
 
   // Legs summary strip (helpful on destinations, flights, accommodations)
   if (legs.length || isAdmin) {
-    const legRow = el("div", { className: "legs-strip" });
-    const legHeader = el("span", { className: "muted-small", textContent: "Trip stops:" });
-    legRow.append(legHeader);
+    const legRow = el("section", { className: "legs-strip legs-strip-board", "aria-label": "Trip stops" });
+    const legHeaderRow = el("div", { className: "legs-strip-head" },
+      el("span", { className: "legs-strip-label", textContent: "Trip stops" }),
+      isAdmin
+        ? el("button", {
+            type: "button",
+            className: "text-btn legs-add-btn",
+            onClick: () => callbacks.openLegDialog(null),
+          }, tbIcon("plus", "sm"), el("span", { textContent: "Add Stop" }))
+        : null,
+    );
+    const legList = el("div", { className: "legs-pill-list" });
     legs.forEach((leg, idx) => {
       const range = formatDateRange(leg.start_date, leg.end_date);
+      const dateText = range || (leg.nights ? `${leg.nights}n` : "");
       const swapLegs = (dir) => {
         const nextIdx = idx + dir;
         if (nextIdx < 0 || nextIdx >= legs.length) return;
@@ -772,52 +960,51 @@ export function renderStageBoard(container, state, callbacks) {
         [ids[idx], ids[nextIdx]] = [ids[nextIdx], ids[idx]];
         callbacks.reorderLegs(ids);
       };
-      legRow.append(
-        el("span", { className: "leg-pill" },
-          el("strong", { textContent: leg.name }),
-          el("span", { className: "muted-small", textContent: range || (leg.nights ? `${leg.nights}n` : "") }),
-          isAdmin && legs.length > 1
-            ? el("button", {
-                type: "button",
-                className: "order-btn",
-                title: "Move stop earlier",
-                "aria-label": `Move ${leg.name} earlier`,
-                disabled: idx === 0,
-                onClick: () => swapLegs(-1),
-              }, makeUiIcon("arrow-left"))
-            : null,
-          isAdmin && legs.length > 1
-            ? el("button", {
-                type: "button",
-                className: "order-btn",
-                title: "Move stop later",
-                "aria-label": `Move ${leg.name} later`,
-                disabled: idx === legs.length - 1,
-                onClick: () => swapLegs(1),
-              }, makeUiIcon("arrow-right"))
-            : null,
-          isAdmin
-            ? el("button", {
-                type: "button",
-                className: "btn-icon btn-icon-ghost",
-                title: "Edit stop",
-                "aria-label": `Edit ${leg.name}`,
-                onClick: () => callbacks.openLegDialog(leg),
-              }, tbIcon("edit", "sm"))
-            : null,
+      const controls = isAdmin
+        ? el("div", { className: "leg-pill-controls" },
+            legs.length > 1
+              ? el("button", {
+                  type: "button",
+                  className: "order-btn",
+                  title: "Move stop earlier",
+                  "aria-label": `Move ${leg.name} earlier`,
+                  disabled: idx === 0,
+                  onClick: () => swapLegs(-1),
+                }, makeUiIcon("arrow-left"))
+              : null,
+            legs.length > 1
+              ? el("button", {
+                  type: "button",
+                  className: "order-btn",
+                  title: "Move stop later",
+                  "aria-label": `Move ${leg.name} later`,
+                  disabled: idx === legs.length - 1,
+                  onClick: () => swapLegs(1),
+                }, makeUiIcon("arrow-right"))
+              : null,
+            el("button", {
+              type: "button",
+              className: "btn-icon btn-icon-ghost leg-edit-btn",
+              title: "Edit stop",
+              "aria-label": `Edit ${leg.name}`,
+              onClick: () => callbacks.openLegDialog(leg),
+            }, tbIcon("edit", "sm")),
+          )
+        : null;
+      legList.append(
+        el("div", { className: "leg-pill" },
+          el("div", { className: "leg-pill-info" },
+            el("strong", { className: "leg-pill-name", textContent: leg.name }),
+            dateText
+              ? el("span", { className: "leg-pill-dates muted-small num", textContent: dateText })
+              : null,
+          ),
+          controls,
         ),
       );
     });
-    if (isAdmin) {
-      legRow.append(
-        el("button", {
-          type: "button",
-          className: "btn btn-sm",
-          textContent: "+ Add Stop",
-          onClick: () => callbacks.openLegDialog(null),
-        }),
-      );
-    }
+    legRow.append(legHeaderRow);
+    if (legList.childElementCount) legRow.append(legList);
     container.append(legRow);
   }
 
@@ -831,10 +1018,15 @@ export function renderStageBoard(container, state, callbacks) {
       const mapUrl = (det.address || (typeof det.lat === "number" && typeof det.lng === "number"))
         ? googleMapsUrl({ name: dec.title, address: det.address, lat: det.lat, lng: det.lng })
         : "";
-      const statusTone = dec.booking_status === "booked" ? "ok" : (dec.booking_status === "to_book" ? "warm" : "accent");
-      const meta = el("div", { className: "decision-meta" },
-        el("span", { className: `tag-chip ${statusTone}`, textContent: formatBookingStatusLabel(dec.booking_status) }),
+      const statusTone = dec.booking_status === "to_book" ? "warm" : "ok";
+      const statusLabel = formatBookingStatusLabel(dec.booking_status) || "Decided";
+      const badges = el("div", { className: "decision-badges" },
+        el("span", { className: `tag-chip ${statusTone}` },
+          tbIcon("check", "sm"),
+          el("span", { textContent: statusLabel }),
+        ),
         leg ? el("span", { className: "tag-chip", textContent: leg.name }) : null,
+        dec.estimated_cost ? el("span", { className: "tag-chip num", textContent: formatMoney(dec.estimated_cost, dec.currency) }) : null,
         dec.confirmation_code
           ? makeCopyTagButton({
               value: dec.confirmation_code,
@@ -844,24 +1036,29 @@ export function renderStageBoard(container, state, callbacks) {
               callbacks,
             })
           : null,
-        dec.estimated_cost ? el("span", { className: "tag-chip num", textContent: formatMoney(dec.estimated_cost, dec.currency) }) : null,
-        mapUrl ? el("a", { className: "tag-chip", href: mapUrl, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Google Maps" }), makeUiIcon("arrow-up-right")) : null,
-        dec.booking_url ? el("a", { className: "tag-chip", href: dec.booking_url, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Booking" }), makeUiIcon("arrow-up-right")) : null,
-        dec.attachment_filename ? el("a", { className: "tag-chip", href: `/api/trips/${encodeURIComponent(trip.id)}/uploads/${encodeURIComponent(dec.attachment_filename)}`, target: "_blank" }, tbIcon("download", "sm"), el("span", { textContent: dec.attachment_filename })) : null,
       );
+      const { primary: decPrimary, overflow: decOverflow } = buildDecisionCardActions(dec, {
+        tripId: trip?.id || "",
+        mapUrl,
+        isAdmin,
+        callbacks,
+      });
+      const hasDecActions = decPrimary.length > 0 || decOverflow.length > 0;
       strip.append(
-        el("article", { className: "decision-banner" },
-          el("div", {},
-            el("div", { className: "inline-icon-link" }, tbIcon("check", "sm"), el("strong", { textContent: `Decided: ${dec.title}` })),
-            dec.summary ? el("div", { className: "muted-small", textContent: dec.summary }) : null,
+        el("article", { className: `decision-banner${hasDecActions ? " has-card-actions" : ""}` },
+          el("div", { className: "decision-banner-body" },
+            badges,
+            el("h3", { className: "decision-title", textContent: dec.title }),
+            dec.summary ? el("div", { className: "muted-small decision-summary", textContent: dec.summary }) : null,
             det.address ? makeCopyAddressButton({ value: det.address, label: "address", callbacks }) : null,
-            meta,
           ),
-          isAdmin
-            ? el("div", { className: "stage-header-actions" },
-                el("button", { type: "button", className: "btn btn-sm", textContent: "Edit", onClick: () => callbacks.openDecisionDialog({ decision: dec }) }),
-                el("button", { type: "button", className: "btn btn-danger-ghost btn-sm", textContent: "Unlock", onClick: () => callbacks.deleteDecision(dec.id) }),
-              )
+          hasDecActions
+            ? createCardActions({
+                ariaLabel: `Actions for ${dec.title}`,
+                moreLabel: `More actions for ${dec.title}`,
+                primary: decPrimary,
+                overflow: decOverflow,
+              })
             : null,
         ),
       );
@@ -991,51 +1188,25 @@ export function renderArtifactDetail(
     );
   }
 
-  // Board toolbar
-  const toolbar = el("section", { className: "stage-header-card" },
-    el("div", {},
-      el("h2", { textContent: artifact.title }),
-      el("div", { className: "muted-small", textContent: artifact.summary || `${tpl.replaceAll("_", " ")} · v${artifact.version}` }),
-    ),
-    el("div", { className: "stage-header-actions" },
+  // Board header card (canonical flush .tb-card-actions layout)
+  const { primary: boardPrimary, overflow: boardOverflow } = buildBoardHeaderActions(artifact, {
+    canDelete: canDeleteArt,
+    callbacks,
+  });
+  const toolbar = el("section", { className: "board-header-card has-card-actions" },
+    el("div", { className: "board-header-body" },
+      el("div", { className: "board-header-copy" },
+        el("h2", { textContent: artifact.title }),
+        el("div", { className: "muted-small", textContent: artifact.summary || `${tpl.replaceAll("_", " ")} · v${artifact.version}` }),
+      ),
       viewSwitcher,
-      el("button", {
-        type: "button",
-        className: "btn btn-ai btn-sm",
-        title: "Refine board with AI",
-        onClick: () => callbacks.openGenerateArtifact({ artifact }),
-      }, makeRobotIcon(), el("span", { textContent: "Refine" })),
-      tpl !== "prep_checklist"
-        ? el("button", {
-            type: "button",
-            className: "btn btn-ai btn-sm",
-            title: "Have the AI refine this board based on everyone's votes and comments",
-            onClick: () => callbacks.sendQuickPrompt(
-              tpl === "day_plan_proposal"
-                ? `Update the day plan "${artifact.title}" (artifacts/${artifact.slug}/data.json) in place based on our current Yes/Maybe/No votes and comments in trip_state.json: drop or replace any "No" stops with better alternatives, address questions raised in comments, and preserve the existing block IDs for stops you keep.`
-                : `Update the board "${artifact.title}" (artifacts/${artifact.slug}/data.json) in place based on our current Yes/Maybe/No votes and comments in trip_state.json: drop or replace any "No" options with better alternatives, address questions raised in comments, and preserve the existing option IDs for options you keep.`,
-              { artifact },
-            ),
-          }, makeRobotIcon(), el("span", { textContent: "Apply Votes" }))
-        : null,
-      tpl !== "day_plan_proposal"
-        ? el("button", {
-            type: "button",
-            className: "btn btn-sm",
-            textContent: tpl === "prep_checklist" ? "+ Item" : "+ Option",
-            title: tpl === "prep_checklist" ? "Add checklist item" : "Add option manually",
-            onClick: () => callbacks.openManualOptionDialog(artifact),
-          })
-        : null,
-      canDeleteArt
-        ? el("button", {
-            type: "button",
-            className: "btn btn-danger-ghost btn-sm",
-            textContent: "Delete",
-            onClick: () => callbacks.deleteArtifact(artifact.id),
-          })
-        : null,
     ),
+    createCardActions({
+      ariaLabel: `Actions for ${artifact.title}`,
+      moreLabel: `More actions for ${artifact.title}`,
+      primary: boardPrimary,
+      overflow: boardOverflow,
+    }),
   );
   container.append(toolbar);
 
@@ -1133,6 +1304,25 @@ export function renderArtifactDetail(
           checked: item.checked,
           onChange: () => callbacks.toggleChecklistItem(artifact, grp.id, item.id, !item.checked),
         });
+        const rowMoreBtn = createOverflowButton({
+          ariaLabel: `Actions for ${item.text}`,
+          title: "Edit or remove checklist item",
+          size: "sm",
+          items: [
+            {
+              label: "Edit",
+              icon: "edit",
+              onSelect: () => callbacks.openManualOptionDialog(artifact, { groupId: grp.id, item }),
+            },
+            { divider: true },
+            {
+              label: "Remove",
+              icon: "trash",
+              tone: "danger",
+              onSelect: () => callbacks.deleteChecklistItem(artifact, grp.id, item),
+            },
+          ],
+        });
         card.append(
           el("div", { className: "checklist-row-wrap" },
             el("label", { className: "member-check-row", style: "cursor:pointer" },
@@ -1150,22 +1340,7 @@ export function renderArtifactDetail(
                 ? el("a", { className: "tag-chip", href: item.link, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Link" }), makeUiIcon("arrow-up-right"))
                 : null,
             ),
-            el("div", { className: "checklist-item-actions" },
-              el("button", {
-                type: "button",
-                className: "btn-icon",
-                title: "Edit checklist item",
-                "aria-label": `Edit ${item.text}`,
-                onClick: () => callbacks.openManualOptionDialog(artifact, { groupId: grp.id, item }),
-              }, tbIcon("edit", "sm")),
-              el("button", {
-                type: "button",
-                className: "btn-icon btn-icon-danger",
-                title: "Delete checklist item",
-                "aria-label": `Delete ${item.text}`,
-                onClick: () => callbacks.deleteChecklistItem(artifact, grp.id, item),
-              }, makeUiIcon("close")),
-            ),
+            rowMoreBtn,
           ),
         );
       }
@@ -1521,18 +1696,24 @@ export function renderArtifactDetail(
             title: `Ask AI about ${titleText}`,
             onClick: toggleOptionAsk,
           }, makeRobotIcon(), el("span", { textContent: "Ask AI" })),
-          el("button", {
-            type: "button",
-            className: "btn btn-sm",
-            title: `Edit ${titleText}`,
-            onClick: () => callbacks.openManualOptionDialog(artifact, { option: opt }),
-          }, tbIcon("edit", "sm"), el("span", { textContent: "Edit" })),
-          el("button", {
-            type: "button",
-            className: "btn btn-danger-ghost btn-sm",
-            title: `Remove ${titleText}`,
-            textContent: "Remove",
-            onClick: () => callbacks.deleteBoardOption(artifact, opt),
+          createOverflowButton({
+            ariaLabel: `More actions for ${titleText}`,
+            title: "Edit or remove option",
+            size: "sm",
+            items: [
+              {
+                label: "Edit",
+                icon: "edit",
+                onSelect: () => callbacks.openManualOptionDialog(artifact, { option: opt }),
+              },
+              { divider: true },
+              {
+                label: "Remove",
+                icon: "trash",
+                tone: "danger",
+                onSelect: () => callbacks.deleteBoardOption(artifact, opt),
+              },
+            ],
           }),
         );
         extraCol.append(rowMgmt, askSlot);
@@ -1891,7 +2072,10 @@ export function renderArtifactDetail(
         const isDecided = decidedOptionIds.has(opt.id);
         const isLeader = Boolean(leaderOpt && leaderOpt.id === opt.id);
 
-        const card = el("article", { className: `option-card ${isDecided ? "decided" : ""} ${isLeader ? "is-leader" : ""}`.trim() });
+        const card = el("article", {
+          className: `option-card has-card-actions ${isDecided ? "decided" : ""} ${isLeader ? "is-leader" : ""}`.trim(),
+        });
+        const cardBody = el("div", { className: "option-card-body" });
         const titleText = opt.name || opt.title || opt.route_label || opt.id;
 
         let priceLabel = "";
@@ -1900,7 +2084,7 @@ export function renderArtifactDetail(
         else if (opt.estimated_price) priceLabel = formatMoney(opt.estimated_price, opt.currency);
         else if (opt.estimated_cost) priceLabel = formatMoney(opt.estimated_cost, opt.currency);
 
-        card.append(
+        cardBody.append(
           el("div", { className: "option-head" },
             el("div", {},
               el("h3", { textContent: titleText }),
@@ -1913,7 +2097,7 @@ export function renderArtifactDetail(
         );
 
         if (opt.tagline || opt.summary || opt.why_go) {
-          card.append(el("div", { className: "muted-small", textContent: opt.tagline || opt.summary || opt.why_go }));
+          cardBody.append(el("div", { className: "muted-small", textContent: opt.tagline || opt.summary || opt.why_go }));
         }
 
         // Template-specific rich details
@@ -1939,7 +2123,7 @@ export function renderArtifactDetail(
         for (const bf of (opt.best_for || []).slice(0, 4)) {
           chips.append(el("span", { className: "tag-chip", textContent: formatBadgeTitleCase(bf) }));
         }
-        if (chips.childElementCount) card.append(chips);
+        if (chips.childElementCount) cardBody.append(chips);
 
         // Multi-leg route breakdown
         if (tpl === "route_options" && (opt.legs || []).length) {
@@ -1953,14 +2137,14 @@ export function renderArtifactDetail(
               ),
             );
           }
-          card.append(ul);
+          cardBody.append(ul);
         }
 
         // Pros/Cons or Highlights/Tradeoffs
         const pros = opt.pros || opt.highlights || [];
         const cons = opt.cons || opt.tradeoffs || [];
         if (pros.length || cons.length) {
-          card.append(
+          cardBody.append(
             el("div", { className: "pros-cons" },
               el("div", {},
                 el("div", { className: "pros-title", textContent: "Highlights" }),
@@ -1975,10 +2159,10 @@ export function renderArtifactDetail(
         }
 
         if (opt.address) {
-          card.append(makeCopyAddressButton({ value: opt.address, label: "address", callbacks }));
+          cardBody.append(makeCopyAddressButton({ value: opt.address, label: "address", callbacks }));
         }
         if (opt.notes || opt.tips) {
-          card.append(el("div", { className: "muted-small", textContent: [opt.notes, opt.tips].filter(Boolean).join(" · ") }));
+          cardBody.append(el("div", { className: "muted-small", textContent: [opt.notes, opt.tips].filter(Boolean).join(" · ") }));
         }
 
         // Links row (default to Google Maps place view rather than directions from home)
@@ -1999,16 +2183,47 @@ export function renderArtifactDetail(
         for (const lk of opt.links || []) {
           linksRow.append(el("a", { className: "tag-chip", href: lk.url, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: lk.label }), makeUiIcon("arrow-up-right")));
         }
-        if (linksRow.childElementCount) card.append(linksRow);
+        if (linksRow.childElementCount) cardBody.append(linksRow);
 
-        // Footer: 3-Way Votes + Ask AI + Decision Lock / Schedule Promote + Comments
-        const askSlot = el("div", { className: "quick-ask-slot" });
-        const toggleOptionAsk = () => {
-          if (askSlot.childElementCount) {
-            askSlot.replaceChildren();
+        // Votes & Comments grouped cleanly inside the card body
+        cardBody.append(
+          el("div", { className: "option-collab-section" },
+            el("div", { className: "option-vote-row" },
+              renderVoteControls({
+                approvals: approvers,
+                currentUser: user,
+                onVote: (v) => callbacks.toggleApproval(artifact.id, opt.id, v),
+              }),
+              renderVoteSummary(approvers),
+            ),
+            renderCommentsBlock({
+              comments: cmts,
+              currentUser: user,
+              placeholder: "Comment on this option...",
+              onSubmit: (txt) => callbacks.addComment(artifact.id, opt.id, txt),
+              onDelete: (cid) => callbacks.deleteComment(artifact.id, cid),
+            }),
+          ),
+        );
+
+        // Flush .tb-card-actions + inline .tb-card-drawer for Ask AI
+        const askDrawer = el("div", { className: "tb-card-drawer", hidden: true });
+        let askActionBtn = null;
+        const closeOptionAsk = () => {
+          askDrawer.replaceChildren();
+          askDrawer.hidden = true;
+          if (askActionBtn) {
+            askActionBtn.setAttribute("aria-pressed", "false");
+            askActionBtn.classList.remove("is-active");
+          }
+        };
+        const toggleOptionAsk = (btn) => {
+          if (btn) askActionBtn = btn;
+          if (!askDrawer.hidden) {
+            closeOptionAsk();
             return;
           }
-          askSlot.replaceChildren(
+          askDrawer.replaceChildren(
             renderQuickAskBox({
               placeholder: "Ask about this option…",
               presets: [
@@ -2021,77 +2236,73 @@ export function renderArtifactDetail(
                   prompt: `In "${artifact.title}" (artifacts/${artifact.slug}/data.json), replace "${titleText}" (id: "${opt.id}") with a better-fitting alternative while keeping all other options and their IDs unchanged.`,
                 },
               ],
-              onCancel: () => askSlot.replaceChildren(),
+              onCancel: closeOptionAsk,
               onAsk: (q) => callbacks.sendQuickPrompt(
                 `Regarding "${titleText}" (option id "${opt.id}" on board "${artifact.title}", artifacts/${artifact.slug}/data.json): ${q}`,
                 { artifact },
               ),
             }),
           );
+          askDrawer.hidden = false;
+          if (askActionBtn) {
+            askActionBtn.setAttribute("aria-pressed", "true");
+            askActionBtn.classList.add("is-active");
+          }
         };
 
-        const actions = el("div", { className: "option-actions" },
-          renderVoteControls({
-            approvals: approvers,
-            currentUser: user,
-            onVote: (v) => callbacks.toggleApproval(artifact.id, opt.id, v),
-          }),
-          el("button", {
-            type: "button",
-            className: "btn btn-ai btn-sm",
-            title: `Ask AI about ${titleText}`,
-            onClick: toggleOptionAsk,
-          }, makeRobotIcon(), el("span", { textContent: "Ask AI" })),
-          el("button", {
-            type: "button",
-            className: "btn btn-sm",
-            title: `Edit ${titleText}`,
-            "aria-label": `Edit ${titleText}`,
-            onClick: () => callbacks.openManualOptionDialog(artifact, { option: opt }),
-          }, tbIcon("edit", "sm"), el("span", { textContent: "Edit" })),
-          el("button", {
-            type: "button",
-            className: "btn-icon btn-icon-danger",
-            title: `Remove ${titleText}`,
-            "aria-label": `Remove ${titleText}`,
-            onClick: () => callbacks.deleteBoardOption(artifact, opt),
-          }, makeUiIcon("close")),
-        );
-
-        if (isAdmin && ["destination_comparison", "route_options", "flight_transit_matrix", "stay_comparison"].includes(tpl)) {
-          actions.append(
-            el("button", {
-              type: "button",
-              className: "btn btn-primary btn-sm",
-              textContent: isDecided ? "Update Decision" : "Save as Decision",
-              onClick: () => callbacks.openDecisionDialog({ stage: artifact.stage, artifact, option: opt }),
-            }),
-          );
-        }
+        /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+        const primaryActions = [];
         if (tpl === "activity_food_shortlist") {
-          actions.append(
-            el("button", {
-              type: "button",
-              className: "btn btn-primary btn-sm",
-              textContent: "+ Schedule / Book",
-              onClick: () => callbacks.openScheduleDialogFromOption(artifact, opt),
-            }),
-          );
+          primaryActions.push({
+            label: "Schedule",
+            icon: "plus",
+            variant: "primary",
+            ariaLabel: `Schedule or book ${titleText}`,
+            title: "Schedule or book this stop",
+            onClick: () => callbacks.openScheduleDialogFromOption(artifact, opt),
+          });
+        } else if (isAdmin && ["destination_comparison", "route_options", "flight_transit_matrix", "stay_comparison"].includes(tpl)) {
+          primaryActions.push({
+            label: isDecided ? "Update" : "Lock",
+            icon: "check",
+            variant: "primary",
+            ariaLabel: isDecided ? `Update decision for ${titleText}` : `Lock ${titleText} as decision`,
+            title: isDecided ? "Update saved decision" : "Lock as trip decision",
+            onClick: () => callbacks.openDecisionDialog({ stage: artifact.stage, artifact, option: opt }),
+          });
         }
+        primaryActions.push({
+          label: "Ask AI",
+          icon: "robot",
+          variant: "ai",
+          pressed: false,
+          title: `Ask AI about ${titleText}`,
+          onClick: (_ev, btn) => toggleOptionAsk(btn),
+        });
 
-        const footer = el("div", { className: "option-footer" },
-          actions,
-          askSlot,
-          renderVoteSummary(approvers),
-          renderCommentsBlock({
-            comments: cmts,
-            currentUser: user,
-            placeholder: "Comment on this option...",
-            onSubmit: (txt) => callbacks.addComment(artifact.id, opt.id, txt),
-            onDelete: (cid) => callbacks.deleteComment(artifact.id, cid),
+        card.append(
+          cardBody,
+          createCardActions({
+            ariaLabel: `Actions for ${titleText}`,
+            moreLabel: `More actions for ${titleText}`,
+            primary: primaryActions,
+            overflow: [
+              {
+                label: "Edit",
+                icon: "edit",
+                onSelect: () => callbacks.openManualOptionDialog(artifact, { option: opt }),
+              },
+              { divider: true },
+              {
+                label: "Remove",
+                icon: "trash",
+                tone: "danger",
+                onSelect: () => callbacks.deleteBoardOption(artifact, opt),
+              },
+            ],
           }),
+          askDrawer,
         );
-        card.append(footer);
         grid.append(card);
       }
       if (grid.childElementCount) container.append(grid);
@@ -2129,6 +2340,31 @@ export function renderArtifactDetail(
         }
 
         const itemLabel = item.title || opt.name || opt.title || "Item";
+        const canDeleteHandled = isAdmin || item.created_by_email === user?.email;
+        /** @type {import("toolbox-ui").ActionMenuItem[]} */
+        const handledOverflow = [
+          {
+            label: isScheduled ? "View in Timeline" : "View in Pool",
+            icon: "arrow-right",
+            onSelect: () => callbacks.setScheduleSubTab(isScheduled ? "timeline" : "ideas"),
+          },
+          {
+            label: "Edit",
+            icon: "edit",
+            onSelect: () => callbacks.openScheduleDialog(item),
+          },
+        ];
+        if (canDeleteHandled) {
+          handledOverflow.push(
+            { divider: true },
+            {
+              label: "Remove",
+              icon: "trash",
+              tone: "danger",
+              onSelect: () => callbacks.deleteScheduleItem(item),
+            },
+          );
+        }
         list.append(
           el("li", { className: "handled-shortlist-row" },
             el("div", { className: "handled-shortlist-info" },
@@ -2145,21 +2381,12 @@ export function renderArtifactDetail(
                   })
                 : null,
             ),
-            el("div", { className: "option-actions" },
-              el("button", {
-                type: "button",
-                className: "btn btn-sm",
-                textContent: isScheduled ? "View in Timeline" : "View in Pool",
-                onClick: () => callbacks.setScheduleSubTab(isScheduled ? "timeline" : "ideas"),
-              }),
-              el("button", {
-                type: "button",
-                className: "btn btn-sm",
-                "aria-label": `Edit ${itemLabel}`,
-                textContent: "Edit",
-                onClick: () => callbacks.openScheduleDialog(item),
-              }),
-            ),
+            createOverflowButton({
+              ariaLabel: `Actions for ${itemLabel}`,
+              title: "View, edit, or remove",
+              size: "sm",
+              items: handledOverflow,
+            }),
           ),
         );
       }

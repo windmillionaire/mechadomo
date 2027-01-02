@@ -163,7 +163,7 @@ export function renderThesisSettings() {
     delBtn.type = "button";
     delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
     delBtn.setAttribute("aria-label", `Delete cause ${c.name}`);
-    delBtn.append(tbIcon("close"));
+    delBtn.append(tbIcon("trash", "sm"));
     delBtn.addEventListener("click", async () => {
       const ok = await confirmAction({
         title: "Delete Cause Bucket",

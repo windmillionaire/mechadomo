@@ -142,7 +142,7 @@ def with_sentry_csp(policy: CSPPolicy, sentry_frontend_dsn: str) -> CSPPolicy:
     return replace(
         policy,
         script_src=(*policy.script_src, SENTRY_CDN_ORIGIN),
-        connect_src=(*policy.connect_src, dsn_origin),
+        connect_src=(*policy.connect_src, dsn_origin, SENTRY_CDN_ORIGIN),
         worker_src=(*policy.worker_src, "blob:"),
     )
 

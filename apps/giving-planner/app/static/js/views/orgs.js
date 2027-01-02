@@ -1,6 +1,6 @@
 /* Giving Planner — Organizations Roster Table, Sortable Headers & Compare Selection Bar */
 
-import { preserveViewportState, sortRows, tbIcon, wireSortableTable } from "toolbox-ui";
+import { createCardActions, preserveViewportState, sortRows, tbIcon, wireSortableTable } from "toolbox-ui";
 import { fmtCompactUsd, fmtUsd } from "../../charts.js";
 import { apiFetch } from "../api.js";
 import { $, applyNoAutofill, showToast, verdictLabel, verdictPillClass } from "../dom.js";
@@ -68,7 +68,10 @@ export function renderOrgCompareBar() {
 
   const openBtn = $("org-compare-open-btn");
   openBtn.disabled = count < 2;
-  openBtn.textContent = count >= 2 ? `Compare (${count})` : "Compare";
+  const openLabel = count >= 2 ? `Compare (${count})` : "Compare";
+  const openSpan = openBtn.querySelector("span");
+  if (openSpan) openSpan.textContent = openLabel;
+  else openBtn.textContent = openLabel;
 }
 
 function _renderOrgsTableInner() {
@@ -121,9 +124,12 @@ function _renderOrgsTableInner() {
     const isChecked = state.compareOrgIds.includes(o.id);
     if (isChecked) tr.classList.add("row-compare-selected");
 
-    // Compare checkbox cell
+    /** @type {HTMLButtonElement | null} */
+    let mobileCompareBtn = null;
+
+    // Compare checkbox cell (desktop table column; hidden on stacked mobile cards in favor of .tb-card-actions)
     const tdCmp = document.createElement("td");
-    tdCmp.className = "compare-cell";
+    tdCmp.className = "compare-cell compare-col";
     tdCmp.dataset.label = "Compare";
     const cmpLbl = document.createElement("label");
     cmpLbl.className = "compare-check-lbl";
@@ -131,22 +137,39 @@ function _renderOrgsTableInner() {
     cmpIn.type = "checkbox";
     cmpIn.checked = isChecked;
     cmpIn.setAttribute("aria-label", `Select ${o.name} to compare`);
-    cmpIn.addEventListener("change", () => {
-      if (cmpIn.checked) {
-        if (state.compareOrgIds.length >= MAX_COMPARE_SELECTION) {
-          cmpIn.checked = false;
-          showToast({ message: "Select up to 4 organizations to compare.", tone: "warm" });
-          return;
-        }
+
+    const setCompareSelected = (nextSelected) => {
+      if (nextSelected) {
         if (!state.compareOrgIds.includes(o.id)) {
+          if (state.compareOrgIds.length >= MAX_COMPARE_SELECTION) {
+            cmpIn.checked = false;
+            showToast({ message: "Select up to 4 organizations to compare.", tone: "warm" });
+            return;
+          }
           state.compareOrgIds = [...state.compareOrgIds, o.id];
         }
       } else {
         state.compareOrgIds = state.compareOrgIds.filter((id) => id !== o.id);
       }
-      tr.classList.toggle("row-compare-selected", cmpIn.checked);
+      const selected = state.compareOrgIds.includes(o.id);
+      cmpIn.checked = selected;
+      tr.classList.toggle("row-compare-selected", selected);
+      if (mobileCompareBtn) {
+        mobileCompareBtn.classList.toggle("is-active", selected);
+        mobileCompareBtn.setAttribute("aria-pressed", String(selected));
+        mobileCompareBtn.setAttribute(
+          "aria-label",
+          selected ? `Remove ${o.name} from comparison` : `Select ${o.name} to compare`,
+        );
+        const btnLbl = mobileCompareBtn.querySelector("span");
+        if (btnLbl) btnLbl.textContent = selected ? "Selected" : "Compare";
+      }
       _syncOrgsFilterToggleLabel();
-  renderOrgCompareBar();
+      renderOrgCompareBar();
+    };
+
+    cmpIn.addEventListener("change", () => {
+      setCompareSelected(cmpIn.checked);
     });
     cmpLbl.append(cmpIn);
     tdCmp.append(cmpLbl);
@@ -282,12 +305,12 @@ function _renderOrgsTableInner() {
     }
     tdAud.append(rowTop, fSub);
 
-    // Actions
+    // Actions (compact desktop Audit button; canonical flush .tb-card-actions footer on mobile cards)
     const tdAct = document.createElement("td");
     tdAct.dataset.label = "Actions";
-    tdAct.className = "num";
+    tdAct.className = "num actions-col table-actions-cell";
     const acts = document.createElement("div");
-    acts.className = "row-actions";
+    acts.className = "row-actions table-row-actions-desktop";
     const aiBtn = document.createElement("button");
     aiBtn.type = "button";
     aiBtn.className = "btn btn-ai btn-sm";
@@ -297,7 +320,38 @@ function _renderOrgsTableInner() {
     aiBtn.setAttribute("aria-label", `Audit ${o.name}`);
     aiBtn.addEventListener("click", () => appHooks.promptOrgAiAudit(o));
     acts.append(aiBtn);
-    tdAct.append(acts);
+
+    /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+    const orgCardPrimary = [
+      {
+        label: isChecked ? "Selected" : "Compare",
+        icon: "check",
+        active: isChecked,
+        pressed: isChecked,
+        ariaLabel: isChecked ? `Remove ${o.name} from comparison` : `Select ${o.name} to compare`,
+        className: "org-card-compare-act",
+        onClick: () => {
+          setCompareSelected(!state.compareOrgIds.includes(o.id));
+        },
+      },
+      {
+        label: "Audit",
+        icon: "robot",
+        variant: "ai",
+        ariaLabel: `Audit ${o.name}`,
+        onClick: () => appHooks.promptOrgAiAudit(o),
+      },
+    ];
+    const cardActions = createCardActions({
+      primary: orgCardPrimary,
+      ariaLabel: `Actions for ${o.name}`,
+      className: "table-row-actions-mobile",
+    });
+    mobileCompareBtn = /** @type {HTMLButtonElement | null} */ (
+      cardActions.querySelector(".org-card-compare-act")
+    );
+
+    tdAct.append(acts, cardActions);
 
     tr.append(tdCmp, th, tdCause, tdAmt, tdCad, td990, tdAud, tdAct);
     tbody.append(tr);

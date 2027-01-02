@@ -128,8 +128,9 @@
               <button
                 id="topic-actions-btn"
                 type="button"
-                class="btn-icon btn-icon-ghost topic-actions-btn"
-                popovertarget="topic-actions-menu"
+                class="btn-icon btn-icon-ghost tb-row-more-btn topic-actions-btn"
+                aria-haspopup="menu"
+                aria-expanded="false"
                 aria-label="Topic actions"
                 title="Topic actions"
               >
@@ -137,30 +138,11 @@
               </button>
             </div>
             <p id="sidebar-active-topic-desc" class="sidebar-topic-group-desc" hidden></p>
-            <div id="topic-actions-menu" class="study-popover topic-actions-popover" popover="auto" aria-label="Topic actions">
-              <button id="rename-topic-btn" type="button" class="study-menu-item">
-                <tb-icon name="edit" size="sm"></tb-icon>
-                <span>Rename topic</span>
-              </button>
-              <button id="export-topic-btn" type="button" class="study-menu-item" title="Download chat transcript as Markdown">
-                <tb-icon name="download" size="sm"></tb-icon>
-                <span>Export transcript (.md)</span>
-              </button>
-              <button id="print-topic-btn" type="button" class="study-menu-item" title="Print conversation transcript">
-                <tb-icon name="external" size="sm"></tb-icon>
-                <span>Print transcript</span>
-              </button>
-              <div class="study-menu-sep" role="separator"></div>
-              <button id="delete-topic-btn" type="button" class="study-menu-item study-menu-item-danger">
-                <tb-icon name="trash" size="sm"></tb-icon>
-                <span>Delete topic</span>
-              </button>
-            </div>
           </div>
 
           <details id="topic-notes-disclosure" class="tb-disclosure topic-notes-disclosure">
             <summary>
-              <span class="topic-notes-summary-label">Tutor Rules &amp; Rubric</span>
+              <span class="topic-notes-summary-label truncate">Tutor Rules &amp; Rubric</span>
               <span id="topic-notes-badge" class="tb-badge tb-badge-accent" hidden>Active</span>
             </summary>
             <form id="topic-notes-form" class="topic-notes-body" autocomplete="off">
@@ -427,47 +409,14 @@
             <button
               id="artifact-more-btn"
               type="button"
-              class="btn-icon artifact-more-btn mobile-only"
-              popovertarget="artifact-more-popover"
+              class="btn-icon btn-icon-ghost tb-row-more-btn artifact-more-btn mobile-only"
+              aria-haspopup="menu"
+              aria-expanded="false"
               aria-label="Study tool actions"
               hidden
             >
               <tb-icon name="more" size="md"></tb-icon>
             </button>
-            <div id="artifact-more-popover" class="study-popover artifact-more-popover" popover="auto" aria-label="Study tool actions">
-              <button id="artifact-more-attach" type="button" class="study-menu-item" hidden>
-                <tb-icon name="upload" size="sm"></tb-icon>
-                <span>Attach to Chat</span>
-              </button>
-              <a id="artifact-more-download" class="study-menu-item" download hidden>
-                <tb-icon name="download" size="sm"></tb-icon>
-                <span>Download</span>
-              </a>
-              <button id="artifact-more-print" type="button" class="study-menu-item" hidden>
-                <tb-icon name="external" size="sm"></tb-icon>
-                <span>Print</span>
-              </button>
-              <button id="artifact-more-print-worksheet" type="button" class="study-menu-item" data-print-test-mode="worksheet" hidden>
-                <tb-icon name="external" size="sm"></tb-icon>
-                <span>Print Blank Worksheet</span>
-              </button>
-              <button id="artifact-more-print-key" type="button" class="study-menu-item" data-print-test-mode="worksheet-key" hidden>
-                <tb-icon name="external" size="sm"></tb-icon>
-                <span>Print Worksheet + Key</span>
-              </button>
-              <button id="artifact-more-print-graded" type="button" class="study-menu-item" data-print-test-mode="graded" hidden>
-                <tb-icon name="external" size="sm"></tb-icon>
-                <span>Print Graded Report</span>
-              </button>
-              <button id="artifact-more-export-pinned" type="button" class="study-menu-item" hidden>
-                <tb-icon name="download" size="sm"></tb-icon>
-                <span>Export .md</span>
-              </button>
-              <button id="artifact-more-reload" type="button" class="study-menu-item" hidden>
-                <tb-icon name="retry" size="sm"></tb-icon>
-                <span>Reload</span>
-              </button>
-            </div>
           </div>
         </div>
         <div id="artifact-empty" class="artifact-empty">
@@ -500,6 +449,7 @@
           title="Study artifact preview"
           sandbox="allow-scripts allow-forms allow-modals"
           referrerpolicy="no-referrer"
+          data-sentry-block
           hidden
         ></iframe>
         <div id="error-log-view" class="native-tool-view" hidden></div>

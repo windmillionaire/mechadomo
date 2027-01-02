@@ -14,6 +14,7 @@ from app.audio_coach import DIALECT_LABELS, GeminiAudioCoach, GeminiTTSClient
 from app.main import create_language_app
 from tests.conftest import (
     FakeAudioCoach,
+    FakeMemoryBridge,
     FakeRunner,
     FakeTTS,
     FakeYouTube,
@@ -24,13 +25,14 @@ from tests.conftest import (
 
 def test_two_pass_neon_and_fast_helium_accent_evaluation_and_trouble_log(tmp_path: Path) -> None:
     client, coach, tts = signed_in_client(tmp_path)
-    card = client.get("/api/review/queue").json()["cards"][0]
+    drill = client.get("/api/speak/drills").json()["drills"][0]
+    target_phrase = drill["target_phrase"] or "Hola, un café con hielo para llevar."
 
     # Test iOS audio/mp4 upload in Neon 2-Pass mode
     res = client.post(
         "/api/speak/evaluate",
         files={"audio": ("speech.m4a", b"fake-mp4-audio-bytes", "audio/mp4")},
-        data={"card_id": card["id"], "target_text": card["back"], "duration_sec": "3.4"},
+        data={"drill_id": drill["id"], "target_text": target_phrase, "duration_sec": "3.4"},
     )
     assert res.status_code == 200
     body = res.json()
@@ -53,17 +55,24 @@ def test_two_pass_neon_and_fast_helium_accent_evaluation_and_trouble_log(tmp_pat
     res_fast = client.post(
         "/api/speak/evaluate",
         files={"audio": ("speech.webm", b"fake-webm-bytes", "audio/webm;codecs=opus")},
-        data={"target_text": card["back"], "duration_sec": "2.1"},
+        data={"target_text": target_phrase, "duration_sec": "2.1"},
     )
     assert res_fast.status_code == 200
     assert res_fast.json()["attempt"]["eval_mode"] == "fast"
     assert len(coach.calls) == 2
 
-    # Cached TTS hits disk on second fetch
-    t1 = client.get(f"/api/tts/card/{card['id']}?speed=normal")
+    # Retired card TTS route returns 404; phrase TTS caches to disk on second fetch
+    assert client.get("/api/tts/card/crd_retired").status_code == 404
+    t1 = client.post(
+        "/api/tts/phrase",
+        json={"text": target_phrase, "voice_dialect": "es-MX", "speed": "normal"},
+    )
     assert t1.status_code == 200
     assert t1.headers.get("x-tts-cached") == "0"
-    t2 = client.get(f"/api/tts/card/{card['id']}?speed=normal")
+    t2 = client.post(
+        "/api/tts/phrase",
+        json={"text": target_phrase, "voice_dialect": "es-MX", "speed": "normal"},
+    )
     assert t2.status_code == 200
     assert t2.headers.get("x-tts-cached") == "1"
     assert tts.synth_count == 1
@@ -74,7 +83,8 @@ def test_youtube_curate_paste_analyze_and_mine_to_flashcards(tmp_path: Path) -> 
 
     cur = client.post("/api/videos/curate", json={"query": "Barcelona tapas", "topic_tag": "Food"}).json()
     assert cur["added_count"] == 1
-    vid_id = cur["videos"][0]["id"]
+    vid = cur["videos"][0]
+    vid_id = vid["id"]
 
     analyzed = client.post(f"/api/videos/{vid_id}/analyze").json()["video"]
     assert analyzed["breakdown"]["dialect_tag"] == "Spain (Barcelona)"
@@ -91,8 +101,11 @@ def test_youtube_curate_paste_analyze_and_mine_to_flashcards(tmp_path: Path) -> 
             "end_sec": kp["end_sec"],
         },
     ).json()
-    assert mined["card"]["deck"] == "YouTube Immersion"
-    assert mined["card"]["source"] == "youtube"
+    assert mined["ok"] is True
+    assert mined["card"]["source_app"] == "language"
+    assert "YouTube Immersion" in mined["card"]["tags"]
+    assert mined["card"]["source_ref"]["video_id"] == vid["youtube_id"]
+    assert "#tab=watch&" in mined["card"]["source_url"]
 
     # Paste URL works too
     pasted = client.post("/api/videos/add", json={"url": "https://youtu.be/abcDEF12345"}).json()
@@ -299,6 +312,7 @@ def test_cross_user_profile_id_isolation_and_video_profile_scoping(tmp_path: Pat
         tts_client=FakeTTS(settings),
         youtube_curator=FakeYouTube(settings),
         runner=FakeRunner(),  # type: ignore[arg-type]
+        memory_client=FakeMemoryBridge(),
     )
     rt = app.state.runtime
 
@@ -339,8 +353,12 @@ def test_cross_user_profile_id_isolation_and_video_profile_scoping(tmp_path: Pat
         },
     )
     assert mined.status_code == 200
-    assert mined.json()["card"]["profile_id"] == a_fr["id"]
-    assert not any(c["id"] == mined.json()["card"]["id"] for c in client_a.get("/api/cards").json()["cards"])
+    assert mined.json()["card"]["source_id"] == a_fr["id"]
+    assert mined.json()["card"]["deck"] == a_fr["name"]
+    assert not any(
+        c["id"] == mined.json()["card"]["id"]
+        for c in client_a.get(f"/api/memory/refs?source_id={a_es['id']}").json()["cards"]
+    )
 
     # User B (separate allowlisted member) signs in with a valid signed session cookie
     user_b = rt.db.upsert_user(
@@ -382,13 +400,6 @@ def test_cross_user_profile_id_isolation_and_video_profile_scoping(tmp_path: Pat
     )
     assert (
         client_b.post(
-            "/api/cards/extract",
-            data={"profile_id": a_fr["id"], "text": "Bonjour"},
-        ).status_code
-        == 404
-    )
-    assert (
-        client_b.post(
             "/api/drills/extract",
             data={"profile_id": a_fr["id"], "text": "Cafe"},
         ).status_code
@@ -397,16 +408,12 @@ def test_cross_user_profile_id_isolation_and_video_profile_scoping(tmp_path: Pat
 
 
 def test_dialect_dropdown_synced_with_backend_dialect_labels() -> None:
-    """#card-voice-input options in index.html stay 100% synced with backend DIALECT_LABELS and TTS map."""
-    html_path = Path(__file__).resolve().parents[1] / "app" / "static" / "index.html"
-    html = html_path.read_text(encoding="utf-8")
-    m = re.search(r'<select id="card-voice-input"[^>]*>([\s\S]*?)</select>', html)
-    assert m is not None, "#card-voice-input select not found in index.html"
-    option_values = re.findall(r'<option value="([^"]+)">', m.group(1))
-    assert len(option_values) == len(set(option_values)), "Duplicate dialect options in #card-voice-input"
-    assert set(option_values) == set(DIALECT_LABELS.keys())
-    for required_code in ("es-419", "it-IT", "de-DE", "pt-BR"):
-        assert required_code in option_values
+    """Backend DIALECT_LABELS stay synced with shared toolbox_core.tts VOICE_BY_DIALECT."""
+    from toolbox_core.tts import DIALECT_LABELS as CORE_DIALECT_LABELS
+
+    assert set(DIALECT_LABELS.keys()) == set(CORE_DIALECT_LABELS.keys())
+    for required_code in ("es-MX", "es-ES", "es-419", "ca", "fr-FR", "ja-JP", "it-IT", "de-DE", "pt-BR"):
+        assert required_code in DIALECT_LABELS
         assert required_code in GeminiTTSClient.VOICE_BY_DIALECT
 
 
@@ -447,7 +454,29 @@ export function createQueryEpoch() {{
   let seq = 0;
   return {{ next() {{ const id = ++seq; return {{ isCurrent: () => id === seq, signal: undefined }}; }} }};
 }}
+export function createCardActions({{ primary = [], overflow = [], ariaLabel = "Card actions", className = "" }} = {{}}) {{
+  const bar = globalThis.document.createElement("div");
+  bar.className = "tb-card-actions" + (className ? " " + className : "");
+  bar.setAttribute("role", "group");
+  bar.setAttribute("aria-label", ariaLabel);
+  for (const act of primary) {{
+    if (!act || act.hidden) continue;
+    const btn = globalThis.document.createElement("button");
+    btn.className = "tb-card-act" + (act.variant ? " is-" + act.variant : "") + (act.active ? " is-active" : "") + (act.className ? " " + act.className : "");
+    btn.dataset = {{ ...(act.dataset || {{}}), icon: act.icon || "" }};
+    btn.textContent = act.label;
+    if (act.disabled) btn.disabled = true;
+    bar.append(btn);
+  }}
+  if (Array.isArray(overflow) && overflow.length > 0) {{
+    const more = globalThis.document.createElement("button");
+    more.className = "tb-card-act tb-card-act-more";
+    bar.append(more);
+  }}
+  return bar;
+}}
 export function scrollIntoViewSafe() {{}}
+export function openRememberDialog() {{}}
 export function showToast() {{}}
 export function showUndoToast() {{}}
 export function swapPanel(_r, fn) {{ fn?.(); }}
@@ -526,11 +555,59 @@ const {{
   formatClipTime,
   computeSpeakGapMs,
   nudgeLoopBounds,
+  mountVideoPlayer,
   renderTheaterHeaderAndSheet,
   startVideoLoop,
   nudgeActiveLoop,
   stopVideoLoop,
 }} = await import({watch_url!r});
+
+// 0. YouTube Error 153 guard: origin in playerVars + strict-origin-when-cross-origin on YT & fallback iframes
+globalThis.window.location = {{ origin: "https://language.example.com" }};
+let capturedYtOpts = null;
+const mockYtIframe = makeEl("iframe");
+const mockAsyncIframe = makeEl("iframe");
+let readyIframe = mockYtIframe;
+globalThis.window.YT = {{
+  Player: function MockYTPlayer(_id, opts) {{
+    capturedYtOpts = opts;
+    this.getIframe = () => readyIframe;
+    this.setPlaybackRate = () => {{}};
+  }},
+}};
+await mountVideoPlayer("dQw4w9WgXcQ");
+if (!capturedYtOpts || capturedYtOpts.playerVars?.origin !== "https://language.example.com") {{
+  throw new Error("Expected window.location.origin in YT.Player playerVars");
+}}
+if (
+  mockYtIframe.referrerPolicy !== "strict-origin-when-cross-origin" ||
+  mockYtIframe.getAttribute("referrerpolicy") !== "strict-origin-when-cross-origin"
+) {{
+  throw new Error("Expected referrerpolicy set immediately on YT.Player iframe");
+}}
+readyIframe = mockAsyncIframe;
+capturedYtOpts.events.onReady({{ target: {{ getIframe: () => mockAsyncIframe }} }});
+if (
+  mockAsyncIframe.referrerPolicy !== "strict-origin-when-cross-origin" ||
+  mockAsyncIframe.getAttribute("referrerpolicy") !== "strict-origin-when-cross-origin"
+) {{
+  throw new Error("Expected referrerpolicy set inside YT.Player onReady");
+}}
+globalThis.window.YT = {{
+  Player: function FailingYTPlayer() {{
+    throw new Error("YT init failed");
+  }},
+}};
+await mountVideoPlayer("dQw4w9WgXcQ");
+const fallbackIframe = document.getElementById("yt-player-mount").children[0];
+if (
+  !fallbackIframe ||
+  fallbackIframe.tagName !== "IFRAME" ||
+  fallbackIframe.referrerPolicy !== "strict-origin-when-cross-origin" ||
+  fallbackIframe.getAttribute("referrerpolicy") !== "strict-origin-when-cross-origin"
+) {{
+  throw new Error("Expected referrerpolicy set on fallback YouTube iframe");
+}}
 
 // 1. Pure helpers
 if (formatClipTime(0) !== "0:00" || formatClipTime(42.5) !== "0:42.5" || formatClipTime(65) !== "1:05") {{
@@ -553,7 +630,8 @@ if (n4.end_sec !== 50 || !n4.changed) throw new Error("end +0.5s within maxDurat
 const n5 = nudgeLoopBounds(42, 50, {{ edge: "end", delta: 0.5, maxDuration: 50 }});
 if (n5.end_sec !== 50 || n5.changed) throw new Error("end clamp at maxDuration failed");
 
-// 2. Spoiler-free Comprehension Check: answers sealed inside collapsed <details class="tb-disclosure">
+// 2. Spoiler-free Comprehension Check & Wave 4 flush .tb-card-actions on Theater Key Phrases
+state.memoryEnabled = true;
 state.activeVideo = {{
   id: "vid_1",
   youtube_id: "dQw4w9WgXcQ",
@@ -578,6 +656,18 @@ function walk(node, out = []) {{
   return out;
 }}
 const sheetNodes = walk(document.getElementById("theater-study-sheet"));
+const phraseBars = sheetNodes.filter((n) => String(n.className).includes("tb-card-actions"));
+if (phraseBars.length !== 1) throw new Error("Expected 1 flush .tb-card-actions on key phrase, got " + phraseBars.length);
+const phraseBtns = phraseBars[0].children;
+if (phraseBtns.map((b) => b.textContent).join("|") !== "Loop Clip|Shadow|Mine Card") {{
+  throw new Error("Unexpected key phrase actions: " + phraseBtns.map((b) => b.textContent).join("|"));
+}}
+if (phraseBtns.map((b) => b.dataset.icon).join("|") !== "retry|play|memory") {{
+  throw new Error("Unexpected key phrase icons: " + phraseBtns.map((b) => b.dataset.icon).join("|"));
+}}
+if (phraseBtns.some((b) => String(b.className).includes("tb-card-act-more"))) {{
+  throw new Error("Key phrase card with 3 actions must not render overflow menu");
+}}
 const answerDisclosures = sheetNodes.filter(
   (n) => n.tagName === "DETAILS" && String(n.className).includes("tb-disclosure") && String(n.className).includes("comprehension-answer-disclosure")
 );
@@ -684,7 +774,29 @@ export function createQueryEpoch() {{
   let seq = 0;
   return {{ next() {{ const id = ++seq; return {{ isCurrent: () => id === seq, signal: undefined }}; }} }};
 }}
+export function createCardActions({{ primary = [], overflow = [], ariaLabel = "Card actions", className = "" }} = {{}}) {{
+  const bar = globalThis.document.createElement("div");
+  bar.className = "tb-card-actions" + (className ? " " + className : "");
+  bar.setAttribute("role", "group");
+  bar.setAttribute("aria-label", ariaLabel);
+  for (const act of primary) {{
+    if (!act || act.hidden) continue;
+    const btn = globalThis.document.createElement("button");
+    btn.className = "tb-card-act" + (act.variant ? " is-" + act.variant : "") + (act.active ? " is-active" : "") + (act.className ? " " + act.className : "");
+    btn.dataset = {{ ...(act.dataset || {{}}), icon: act.icon || "" }};
+    btn.textContent = act.label;
+    if (act.disabled) btn.disabled = true;
+    bar.append(btn);
+  }}
+  if (Array.isArray(overflow) && overflow.length > 0) {{
+    const more = globalThis.document.createElement("button");
+    more.className = "tb-card-act tb-card-act-more";
+    bar.append(more);
+  }}
+  return bar;
+}}
 export function scrollIntoViewSafe() {{}}
+export function openRememberDialog() {{}}
 export function showToast() {{}}
 export function showUndoToast() {{}}
 export function swapPanel(_r, fn) {{ fn?.(); }}
@@ -780,6 +892,32 @@ if (document.getElementById("video-curate-chips").children.length !== 1) throw n
 const confText = allText(document.getElementById("video-grid"));
 if (!confText.includes("Pick a topic")) throw new Error("Expected topic empty copy when configured, got: " + confText);
 
+// Wave 4: Watch Video cards use flush .tb-card-actions with 2 direct actions and ZERO overflow menu
+state.videos = [
+  {{
+    id: "vid_1",
+    youtube_id: "dQw4w9WgXcQ",
+    title: "Madrid Café Morning",
+    channel: "Local Spanish",
+    topic_tag: "Cafés",
+    duration_sec: 185,
+    breakdown: {{ key_phrases: [{{ id: "kp_1", phrase: "Un cortado", meaning: "A cortado" }}] }},
+  }},
+];
+renderWatchTab();
+const vCard = document.getElementById("video-grid").children[0];
+const vFooter = vCard.children.find((c) => String(c.className).includes("tb-card-actions"));
+if (!vFooter) throw new Error("Expected flush .tb-card-actions on video card");
+if (vFooter.children.map((b) => b.textContent).join("|") !== "Study & Shadow|Remove") {{
+  throw new Error("Unexpected video card actions: " + vFooter.children.map((b) => b.textContent).join("|"));
+}}
+if (vFooter.children.map((b) => b.dataset.icon).join("|") !== "play|trash") {{
+  throw new Error("Unexpected video card icons: " + vFooter.children.map((b) => b.dataset.icon).join("|"));
+}}
+if (vFooter.children.some((b) => String(b.className).includes("tb-card-act-more"))) {{
+  throw new Error("Video card with 2 actions must not render overflow menu");
+}}
+
 console.log("WATCH_GATE_OK");
 """
     proc = subprocess.run(
@@ -863,17 +1001,57 @@ def test_speak_video_shadow_profile_resolution_and_focus_sounds(tmp_path: Path) 
     ph = re.search(r'placeholder="([^"]+)"', tag_html)
     assert ph is not None and len(ph.group(1)) <= 30
 
+    # Wave 4 polish: Speak recorder row uses flush .tb-card-actions + .tb-card-drawer + header #speak-timer
+    assert 'class="recorder-controls tb-card-actions"' in html
+    assert 'id="speak-record-btn" class="tb-card-act is-primary record-btn"' in html
+    assert '<span id="speak-record-label">Record</span>' in html
+    assert 'id="speak-model-normal-btn" class="tb-card-act" hidden' in html
+    assert '<span>Native</span>' in html
+    assert 'id="speak-model-slow-btn" class="tb-card-act" hidden' in html
+    assert '<span>0.75× Slow</span>' in html
+    assert 'id="speak-result-host" class="speak-result-host tb-card-drawer" hidden' in html
+    recorder_block = re.search(
+        r'<div class="recorder-controls tb-card-actions"[\s\S]*?</div>',
+        html,
+    )
+    assert recorder_block is not None and 'id="speak-timer"' not in recorder_block.group(0)
+    title_row_block = re.search(
+        r'<div class="speak-stage-title-row">[\s\S]*?</div>',
+        html,
+    )
+    assert title_row_block is not None and 'id="speak-timer"' in title_row_block.group(0)
+
     speak_url = (static_dir / "js" / "views" / "speak.js").as_uri()
     dialogs_url = (static_dir / "js" / "modals" / "dialogs.js").as_uri()
     script = f"""
 import module from "node:module";
 
 const mockToolboxUi = `
+export function createCardActions({{ primary = [], overflow = [], ariaLabel = "Card actions", className = "" }} = {{}}) {{
+  const bar = globalThis.document.createElement("div");
+  bar.className = "tb-card-actions" + (className ? " " + className : "");
+  bar.setAttribute("role", "group");
+  bar.setAttribute("aria-label", ariaLabel);
+  for (const act of primary) {{
+    if (!act || act.hidden) continue;
+    const btn = globalThis.document.createElement("button");
+    btn.className = "tb-card-act" + (act.variant ? " is-" + act.variant : "");
+    btn.dataset = {{ ...(act.dataset || {{}}), icon: act.icon || "" }};
+    btn.textContent = act.label;
+    bar.append(btn);
+  }}
+  if (Array.isArray(overflow) && overflow.length > 0) {{
+    const more = globalThis.document.createElement("button");
+    more.className = "tb-card-act tb-card-act-more";
+    bar.append(more);
+  }}
+  return bar;
+}}
 export function createQueryEpoch() {{ return {{ next() {{ return {{ isCurrent: () => true, signal: undefined }}; }} }}; }}
 export function preserveViewportState(_s, fn) {{ fn?.(); }}
 export function showToast() {{}}
 export function showUndoToast() {{}}
-export function tbIcon() {{ return {{}}; }}
+export function tbIcon() {{ return globalThis.document.createElement("span"); }}
 export function attachAutofillPane() {{ return {{ open() {{}}, reset() {{}}, setMode() {{}}, setStatus() {{}}, runExtract() {{}} }}; }}
 export function closeDialog() {{}}
 export function confirmDialog() {{ return Promise.resolve(true); }}
@@ -881,6 +1059,7 @@ export function disableAutofill(el) {{ return el; }}
 export function flushPendingUndoCommits() {{}}
 export function focusIfFinePointer() {{}}
 export function openDialog() {{}}
+export function openRememberDialog() {{}}
 export function scrollIntoViewSafe() {{}}
 export function formatModelLabel(m) {{ return String(m || ""); }}
 export function getTimezoneHeaders() {{ return {{}}; }}
@@ -897,8 +1076,45 @@ module.registerHooks({{
   }},
 }});
 
-const {{ formatAttemptContextLabel }} = await import({speak_url!r});
+const {{ state }} = await import({(static_dir / "js" / "state.js").as_uri()!r});
+const {{ formatAttemptContextLabel, renderSpeakTab }} = await import({speak_url!r});
 const {{ parseFocusSoundsInput }} = await import({dialogs_url!r});
+
+const elements = new Map();
+function makeEl(tag = "div", id = "") {{
+  const attrs = new Map();
+  const el = {{
+    tagName: tag.toUpperCase(),
+    id,
+    hidden: false,
+    disabled: false,
+    className: "",
+    textContent: "",
+    value: "",
+    dataset: {{}},
+    style: {{}},
+    children: [],
+    setAttribute(k, v) {{ attrs.set(k, String(v)); }},
+    getAttribute(k) {{ return attrs.get(k) ?? ""; }},
+    addEventListener() {{}},
+    append(...nodes) {{ this.children.push(...nodes); }},
+    replaceChildren(...nodes) {{ this.children = [...nodes]; }},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  }};
+  if (id) elements.set(id, el);
+  return el;
+}}
+globalThis.window = {{ location: {{ origin: "https://language.example.com" }} }};
+globalThis.document = {{
+  getElementById(id) {{
+    if (!elements.has(id)) makeEl("div", id);
+    return elements.get(id);
+  }},
+  createElement: (tag) => makeEl(tag),
+  querySelector: () => null,
+  querySelectorAll: () => [],
+}};
 
 const parsed = parseFocusSoundsInput("Single-tap R, pure vowels; single_tap_r\\nrolled-rr");
 if (JSON.stringify(parsed) !== JSON.stringify(["single_tap_r", "pure_vowels", "rolled_rr"])) {{
@@ -919,6 +1135,45 @@ if (formatAttemptContextLabel({{ card_id: "crd_1" }}) !== "Card check") {{
 }}
 if (formatAttemptContextLabel({{}}) !== "Free speak") {{
   throw new Error("Expected Free speak label");
+}}
+
+// Wave 4: Accent Trouble Spots use flush .tb-card-actions (<=2 direct actions, zero overflow); single-action drills stay untouched
+state.memoryEnabled = true;
+state.profile = {{ id: "prof_1", name: "Spanish — Travel", spoken_dialect: "es-MX" }};
+state.drills = [
+  {{ id: "drl_1", title: "Café Order", category: "scenario", difficulty: "A2", prompt: "Order coffee.", focus_sounds: ["single_tap_r"] }},
+];
+state.activeDrill = state.drills[0];
+state.troubleSpots = [
+  {{ id: "ts_1", tag: "single_tap_r", label: "Single-tap R", category: "consonant", hit_count: 3, resolved: false, last_tip: "Tap once." }},
+  {{ id: "ts_2", tag: "pure_vowels", label: "Pure vowels", category: "vowel", hit_count: 2, resolved: true, last_tip: "Keep crisp." }},
+];
+state.attempts = [];
+renderSpeakTab();
+
+const drillItem = document.getElementById("drills-list").children[0];
+if (drillItem.children.some((c) => String(c.className).includes("tb-card-actions"))) {{
+  throw new Error("Single-action Speaking Drills must remain untouched without .tb-card-actions");
+}}
+const troubleCards = document.getElementById("trouble-spots-list").children;
+if (troubleCards.length !== 2) throw new Error("Expected 2 trouble cards");
+const openBar = troubleCards[0].children.find((c) => String(c.className).includes("tb-card-actions"));
+const resolvedBar = troubleCards[1].children.find((c) => String(c.className).includes("tb-card-actions"));
+if (!openBar || !resolvedBar) throw new Error("Expected flush .tb-card-actions on trouble cards");
+if (openBar.children.map((b) => b.textContent).join("|") !== "Remember|Resolved") {{
+  throw new Error("Unexpected open trouble actions: " + openBar.children.map((b) => b.textContent).join("|"));
+}}
+if (openBar.children.map((b) => b.dataset.icon).join("|") !== "memory|check") {{
+  throw new Error("Unexpected open trouble icons: " + openBar.children.map((b) => b.dataset.icon).join("|"));
+}}
+if (resolvedBar.children.map((b) => b.textContent).join("|") !== "Remember|Reopen") {{
+  throw new Error("Unexpected resolved trouble actions: " + resolvedBar.children.map((b) => b.textContent).join("|"));
+}}
+if (resolvedBar.children.map((b) => b.dataset.icon).join("|") !== "memory|undo") {{
+  throw new Error("Unexpected resolved trouble icons: " + resolvedBar.children.map((b) => b.dataset.icon).join("|"));
+}}
+if ([...openBar.children, ...resolvedBar.children].some((b) => String(b.className).includes("tb-card-act-more"))) {{
+  throw new Error("Trouble spot cards with <=2 actions must not render overflow menu");
 }}
 console.log("SPEAK_LOOP_OK");
 """

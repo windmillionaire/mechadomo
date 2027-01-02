@@ -1,15 +1,19 @@
 import {
   ariaNotify,
+  closeActionMenu,
+  createCardActions,
   createQueryEpoch,
   disableAutofill,
+  fetchMemoryRefs,
+  openRememberDialog,
   printSection,
   showToast,
   tbIcon,
 } from "toolbox-ui";
-import { api } from "./api.js";
+import { api, memoryApiFetch } from "./api.js";
 import { els, setMobileView } from "./dom.js";
 import { renderStudyMarkdown } from "./markdown.js";
-import { state } from "./state.js";
+import { ERROR_LOG_PATH, state } from "./state.js";
 
 export const MISTAKE_CAUSES = Object.freeze([
   { id: "concept", label: "Concept Gap", cls: "cause-concept", color: "var(--danger)" },
@@ -46,6 +50,7 @@ export function configureMistakesHandlers(handlers = {}) {
 }
 
 export function resetMistakesViewState() {
+  closeActionMenu();
   for (const timer of noteSaveTimers.values()) {
     clearTimeout(timer);
   }
@@ -57,6 +62,7 @@ export function resetMistakesViewState() {
   loadingMistakes = false;
   creatingDrill = false;
   state.mistakes = [];
+  state.memoryMistakeRefs = new Set();
 }
 
 function mistakeKey(m) {
@@ -160,11 +166,24 @@ export async function loadTopicMistakes(topicId = state.activeTopicId, { force =
   loadingMistakes = true;
   renderErrorLogView();
   try {
-    const data = await api(`/api/topics/${encodeURIComponent(topicId)}/mistakes`);
+    const [data, memRefs] = await Promise.all([
+      api(`/api/topics/${encodeURIComponent(topicId)}/mistakes`),
+      state.memoryEnabled
+        ? fetchMemoryRefs(topicId, { apiFetch: memoryApiFetch })
+        : Promise.resolve({ configured: false, cards: [], memory_origin: "" }),
+    ]);
     if (!token.isCurrent() || state.activeTopicId !== topicId) return;
     loadedTopicId = topicId;
     state.mistakes = Array.isArray(data.mistakes) ? data.mistakes : [];
     state.mistakesSummary = data.summary || computeSummaryFromItems(state.mistakes);
+    const refKeys = new Set();
+    for (const c of memRefs.cards || []) {
+      const ref = c?.source_ref;
+      if (!ref || typeof ref !== "object") continue;
+      if (ref.mistake_id) refKeys.add(String(ref.mistake_id));
+      if (ref.test_slug && ref.question_id) refKeys.add(`${ref.test_slug}::${ref.question_id}`);
+    }
+    state.memoryMistakeRefs = refKeys;
     state.mistakesNeedsRefresh = false;
     loadingMistakes = false;
     mistakesHandlers.onSummaryChanged();
@@ -283,6 +302,7 @@ function formatTestLabel(slug) {
 }
 
 export function renderErrorLogView() {
+  closeActionMenu();
   const container = els.errorLogView;
   if (!container) return;
   container.replaceChildren();
@@ -496,6 +516,9 @@ export function renderErrorLogView() {
       card.className = "mistake-card tb-print-keep"
         + (isCleared ? " is-cleared" : m.result_status === "incorrect" ? " is-incorrect" : "");
 
+      const cardBody = document.createElement("div");
+      cardBody.className = "mistake-card-body";
+
       const cardHead = document.createElement("div");
       cardHead.className = "mistake-card-head";
 
@@ -519,29 +542,30 @@ export function renderErrorLogView() {
       ptsBadge.textContent = `${m.earned_points}/${m.max_points} pts`;
       badges.append(ptsBadge);
 
-      if (isCleared && m.cleared_by_slug) {
+      if (isCleared) {
         const clrBadge = document.createElement("span");
         clrBadge.className = "tb-badge tb-badge-ok";
         clrBadge.append(tbIcon("check", "sm"));
         const clrText = document.createElement("span");
-        clrText.textContent = `Cleared in ${formatTestLabel(m.cleared_by_slug)}`;
+        clrText.textContent = m.cleared_by_slug
+          ? `Cleared in ${formatTestLabel(m.cleared_by_slug)}`
+          : "Cleared";
         clrBadge.append(clrText);
         badges.append(clrBadge);
       }
 
-      const toggleStatusBtn = document.createElement("button");
-      toggleStatusBtn.type = "button";
-      toggleStatusBtn.className = "btn btn-sm tb-no-print";
-      const toggleSpan = document.createElement("span");
-      toggleSpan.textContent = isCleared ? "Reopen" : "Mark Cleared";
-      toggleStatusBtn.append(toggleSpan);
-      toggleStatusBtn.addEventListener("click", () => {
-        const nextStatus = isCleared ? "open" : "cleared";
-        ariaNotify(nextStatus === "cleared" ? "Marked mistake cleared" : "Reopened mistake");
-        void patchMistake(m, { status: nextStatus });
-      });
+      const mKey = mistakeKey(m);
+      if (state.memoryEnabled && state.memoryMistakeRefs?.has?.(mKey)) {
+        const memBadge = document.createElement("span");
+        memBadge.className = "tb-badge tb-badge-ok";
+        memBadge.append(tbIcon("memory", "sm"));
+        const memText = document.createElement("span");
+        memText.textContent = "In Memory";
+        memBadge.append(memText);
+        badges.append(memBadge);
+      }
 
-      cardHead.append(badges, toggleStatusBtn);
+      cardHead.append(badges);
 
       const promptBox = document.createElement("div");
       promptBox.className = "mistake-prompt prose";
@@ -719,20 +743,7 @@ export function renderErrorLogView() {
 
       details.append(summary, body);
 
-      const actions = document.createElement("div");
-      actions.className = "mistake-card-actions tb-no-print";
-
-      const askBtn = document.createElement("button");
-      askBtn.type = "button";
-      askBtn.className = "btn btn-sm";
-      const askFull = document.createElement("span");
-      askFull.className = "mistake-ask-full";
-      askFull.textContent = "Ask Tutor in Chat";
-      const askShort = document.createElement("span");
-      askShort.className = "mistake-ask-short";
-      askShort.textContent = "Ask Tutor";
-      askBtn.append(askFull, askShort);
-      askBtn.addEventListener("click", () => {
+      const onAskTutor = () => {
         const causeNote = m.cause && CAUSE_LABEL_BY_ID[m.cause]
           ? ` (tagged: ${CAUSE_LABEL_BY_ID[m.cause]})`
           : "";
@@ -740,24 +751,121 @@ export function renderErrorLogView() {
         const prompt = `Walk me through Test #${m.test_number} Q${m.question_number}${tagNote}${causeNote} one step at a time, then give me one check problem.`;
         setMobileView("chat");
         mistakesHandlers.onSendPrompt(prompt);
-      });
+      };
 
-      const openTestBtn = document.createElement("button");
-      openTestBtn.type = "button";
-      openTestBtn.className = "btn btn-ghost btn-sm";
-      const openTestSpan = document.createElement("span");
-      openTestSpan.textContent = `Open Test #${m.test_number}`;
-      openTestBtn.append(openTestSpan);
-      openTestBtn.addEventListener("click", () => {
+      const onToggleCleared = () => {
+        const nextStatus = isCleared ? "open" : "cleared";
+        ariaNotify(nextStatus === "cleared" ? "Marked mistake cleared" : "Reopened mistake");
+        void patchMistake(m, { status: nextStatus });
+      };
+
+      const onOpenTest = () => {
         mistakesHandlers.onOpenTestQuestion(m.test_slug, m.question_id);
+      };
+
+      const onRemember = () => {
+        const rule = String(m.prevention_note || "").trim();
+        const sol = String(m.solution || m.feedback || "").trim();
+        const prefillBack = [rule ? `Next-time rule: ${rule}` : "", sol].filter(Boolean).join("\n\n");
+        const tags = [String(m.topic_tag || "").trim(), "error-log"].filter(Boolean);
+        const sourceUrl = state.activeTopicId
+          ? `${window.location.origin}/#topic=${encodeURIComponent(state.activeTopicId)}&preview=${encodeURIComponent(ERROR_LOG_PATH)}`
+          : "";
+        void openRememberDialog({
+          defaultDeck: state.activeTopic?.title || "Study",
+          front: String(m.prompt || "").trim().slice(0, 1000),
+          back: prefillBack.slice(0, 1800),
+          hint: rule.slice(0, 260),
+          tags,
+          sourceText: [m.prompt, rule, m.feedback, m.solution].filter(Boolean).join("\n\n"),
+          sourceHeading: `Test #${m.test_number} Q${m.question_number}${m.topic_tag ? ` (${m.topic_tag})` : ""}`,
+          sourceId: state.activeTopicId || "",
+          sourceRef: {
+            mistake_id: mKey,
+            test_slug: m.test_slug,
+            question_id: m.question_id,
+          },
+          sourceLabel: `${state.activeTopic?.title || "Study"} — Test #${m.test_number} Q${m.question_number}`,
+          sourceUrl,
+          apiFetch: memoryApiFetch,
+          onSaved: () => {
+            state.memoryMistakeRefs.add(mKey);
+            renderErrorLogView();
+          },
+          onUndone: () => {
+            state.memoryMistakeRefs.delete(mKey);
+            renderErrorLogView();
+          },
+        });
+      };
+
+      const hasLinkedTest = Boolean(m.test_slug);
+      const hasMemory = Boolean(state.memoryEnabled);
+      const itemRef = `Test #${m.test_number} Q${m.question_number}`;
+
+      /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+      const primaryActions = [
+        {
+          label: "Ask Tutor",
+          icon: "robot",
+          variant: "ai",
+          ariaLabel: `Ask Tutor about ${itemRef}`,
+          onClick: onAskTutor,
+        },
+        {
+          label: isCleared ? "Reopen" : "Mark Cleared",
+          icon: isCleared ? "undo" : "check",
+          ariaLabel: isCleared ? `Reopen ${itemRef}` : `Mark ${itemRef} cleared`,
+          onClick: onToggleCleared,
+        },
+      ];
+
+      /** @type {import("toolbox-ui").ActionMenuItem[]} */
+      const overflowActions = [];
+      if (hasMemory && hasLinkedTest) {
+        overflowActions.push(
+          {
+            label: "Remember",
+            icon: "memory",
+            onSelect: onRemember,
+          },
+          {
+            label: `Open Test #${m.test_number}`,
+            icon: "arrow-right",
+            onSelect: onOpenTest,
+          },
+        );
+      } else if (hasMemory) {
+        primaryActions.push({
+          label: "Remember",
+          icon: "memory",
+          ariaLabel: `Save ${itemRef} to Memory`,
+          onClick: onRemember,
+        });
+      } else if (hasLinkedTest) {
+        primaryActions.push({
+          label: `Test #${m.test_number}`,
+          icon: "arrow-right",
+          title: `Open Test #${m.test_number}`,
+          ariaLabel: `Open Test #${m.test_number} Q${m.question_number}`,
+          onClick: onOpenTest,
+        });
+      }
+
+      const actions = createCardActions({
+        primary: primaryActions,
+        overflow: overflowActions,
+        ariaLabel: `Actions for ${itemRef}`,
+        moreLabel: `More actions for ${itemRef}`,
+        className: "tb-no-print",
       });
 
-      actions.append(askBtn, openTestBtn);
-      card.append(cardHead, promptBox, causeRow, causeSelectWrap, prevRow);
+      cardBody.append(cardHead, promptBox, causeRow, causeSelectWrap, prevRow);
       if (printSummary.childNodes.length > 0) {
-        card.append(printSummary);
+        cardBody.append(printSummary);
       }
-      card.append(details, actions);
+      cardBody.append(details);
+      card.append(cardBody, actions);
       listForm.append(card);
     }
   }

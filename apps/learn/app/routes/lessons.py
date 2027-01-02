@@ -18,8 +18,10 @@ from app.routes.deps import (
     enrich_lesson_response,
     generate_lesson_media,
     get_db,
+    get_memory_client,
     get_settings,
     get_signer,
+    overlay_lesson_memory_cards,
     require_user,
     unlink_media_file,
 )
@@ -68,10 +70,12 @@ def api_get_lesson(
     cfg = get_settings(request)
     db = get_db(request)
     signer = get_signer(request)
+    mem_client = get_memory_client(request)
     bundle = db.get_lesson_bundle(user["id"], lesson_id)
     if not bundle:
         raise HTTPException(status_code=404, detail="Lesson not found.")
     db.touch_lesson_opened(user["id"], lesson_id)
+    overlay_lesson_memory_cards(mem_client, user, bundle)
     return {"lesson": enrich_lesson_response(cfg, signer, user["id"], bundle)}
 
 
@@ -88,6 +92,7 @@ def api_patch_lesson(
     bundle = db.mark_lesson_status(user["id"], lesson_id, body.status)
     if not bundle:
         raise HTTPException(status_code=404, detail="Lesson not found.")
+    overlay_lesson_memory_cards(get_memory_client(request), user, bundle)
     return {"lesson": enrich_lesson_response(cfg, signer, user["id"], bundle)}
 
 
@@ -143,6 +148,7 @@ def api_deepen_lesson(
         model_used=model_used,
     )
     assert updated is not None
+    overlay_lesson_memory_cards(get_memory_client(request), user, updated)
     return {"lesson": enrich_lesson_response(cfg, signer, user["id"], updated)}
 
 

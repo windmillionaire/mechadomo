@@ -16,7 +16,6 @@ import {
 } from "./js/advisor.js";
 import { bootstrapApp, showAuthGate, wireAuthEvents } from "./js/auth.js";
 import { els } from "./js/dom.js";
-import { wireCardEditEvents } from "./js/modals/card_edit.js";
 import { openArtifactDialog, wireMediaArtifactEvents } from "./js/modals/media_artifact.js";
 import { openDomainsDialog, openShareDialog, wireShareDomainsEvents } from "./js/modals/share_domains.js";
 import { applyHashState, switchTab, wireScrollJumpControls } from "./js/nav.js";
@@ -35,14 +34,6 @@ import {
   showExploreHome,
   wireExploreEvents,
 } from "./js/views/explore.js";
-import {
-  flipFlashcard,
-  gradeCurrentCard,
-  loadReviewData,
-  syncPendingOfflineReviews,
-  undoLastReview,
-  wireReviewEvents,
-} from "./js/views/review.js";
 
 // ── Wire Acyclic Cross-Module Callback Registry ─────────────────────────────
 
@@ -58,8 +49,6 @@ Object.assign(appHooks, {
   renderLessonMediaStrip,
   renderLessonArtifacts,
   refreshActiveLessonCues,
-  loadReviewData,
-  syncPendingOfflineReviews,
   loadAtlasData,
   renderAtlasTopicsList,
   openShareDialog,
@@ -78,7 +67,6 @@ function wireEvents() {
     els.artifactDialog,
     els.shareDialog,
     els.domainsDialog,
-    els.cardEditDialog,
   ].forEach((dlg) => attachBackdropDismiss(dlg));
 
   const shortcutsCtrl = initShortcutsDialog({
@@ -87,11 +75,8 @@ function wireEvents() {
     title: "Keyboard Shortcuts",
     shortcuts: [
       { keys: ["Ctrl/⌘", "."], description: "Toggle AI Guide (or press a)" },
-      { keys: ["1", "2", "3"], description: "Switch Explore / Review / Atlas" },
+      { keys: ["1", "2"], description: "Switch Explore / Atlas" },
       { keys: ["n"], description: "New Topic" },
-      { keys: ["Space"], description: "Flip flashcard (Review)" },
-      { keys: ["1", "4"], description: "Rate flashcard Again to Easy (Review)" },
-      { keys: ["z"], description: "Undo last card rating (Review)" },
       { keys: [","], description: "Open settings" },
       { keys: ["?"], description: "Keyboard shortcuts" },
       { keys: ["Esc"], description: "Close drawer or dialog" },
@@ -133,8 +118,6 @@ function wireEvents() {
   }
 
   wireExploreEvents();
-  wireReviewEvents();
-  wireCardEditEvents();
   wireAtlasEvents();
   wireMediaArtifactEvents();
   wireShareDomainsEvents();
@@ -157,27 +140,9 @@ function wireEvents() {
     if (ev.key === "n") {
       ev.preventDefault();
       goNewTopic();
-    } else if (
-      ev.key.toLowerCase() === "z" &&
-      state.activeTab === "review" &&
-      state.reviewView === "session" &&
-      state.lastReviewUndo
-    ) {
-      ev.preventDefault();
-      undoLastReview();
-    } else if (state.activeTab === "review" && state.reviewView === "session" && state.reviewQueue[state.reviewIndex]) {
-      if (ev.key === " ") {
-        ev.preventDefault();
-        flipFlashcard();
-      } else if (state.reviewFlipped && ["1", "2", "3", "4"].includes(ev.key)) {
-        ev.preventDefault();
-        gradeCurrentCard(Number(ev.key));
-      }
     } else if (ev.key === "1") {
       switchTab("explore");
     } else if (ev.key === "2") {
-      switchTab("review");
-    } else if (ev.key === "3") {
       switchTab("atlas");
     }
   });
@@ -188,7 +153,6 @@ function wireEvents() {
   window.addEventListener("hashchange", () => {
     if (!els.appShell.hidden) applyHashState({ resetDefaults: true });
   });
-  window.addEventListener("online", () => syncPendingOfflineReviews({ quiet: false }));
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") syncTimezoneCookie();
   });

@@ -37,6 +37,7 @@ from toolbox_core.app_routes import (
     register_settings_routes,
 )
 from toolbox_core.auth import install_origin_csrf_middleware
+from toolbox_core.memory import MemoryBridgeClient, register_memory_routes
 from toolbox_core.preferences import SuitePrefsDB, resolve_settings_suite_prefs_db
 
 __all__ = [
@@ -64,6 +65,7 @@ def create_studio_app(
     app = FastAPI(title="Study Studio", docs_url=None, redoc_url=None, openapi_url=None)
     static_dir = Path(__file__).resolve().parent / "static"
     static_dir.mkdir(parents=True, exist_ok=True)
+    mem_client = MemoryBridgeClient(settings=cfg)
 
     app.state.settings = cfg
     app.state.db = db
@@ -71,6 +73,7 @@ def create_studio_app(
     app.state.signer = signer
     app.state.artifact_signer = artifact_signer
     app.state.runner = agent_runner
+    app.state.memory_bridge_client = mem_client
 
     install_origin_csrf_middleware(
         app,
@@ -244,6 +247,13 @@ def create_studio_app(
         allow_admin_prompt_edit=True,
     )
     register_topic_extract_route(app, settings=cfg, db=db, current_user_fn=current_user)
+    register_memory_routes(
+        app,
+        settings=cfg,
+        get_current_user=current_user,
+        app_key="study",
+        client=mem_client,
+    )
 
     for router in (
         topics_router,

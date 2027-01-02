@@ -1,6 +1,15 @@
 /* Picks — Explore Home, Branching Exploration Trails, Program Notes & Pick Cards */
 
-import { confirmDialog, preserveViewportState, safeHttpUrl, showToast, tbIcon } from "toolbox-ui";
+import {
+  closeActionMenu,
+  confirmDialog,
+  createCardActions,
+  openActionMenu,
+  preserveViewportState,
+  safeHttpUrl,
+  showToast,
+  tbIcon,
+} from "toolbox-ui";
 import { apiJson, refreshAllData } from "../api.js";
 import {
   $,
@@ -331,10 +340,7 @@ function formatRefinerBadges(refiners) {
 }
 
 function closeTrailMoreMenu() {
-  const menu = $("trail-more-menu");
-  const btn = $("trail-more-btn");
-  if (menu) menu.dataset.open = "false";
-  if (btn) btn.setAttribute("aria-expanded", "false");
+  closeActionMenu();
 }
 
 export function renderTrailView() {
@@ -544,7 +550,7 @@ export function renderProgramNotesContent(bodyEl, info, pick, onForkAngle = null
     for (const angle of angles) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "tb-chip pn-branch-chip";
+      btn.className = "btn btn-secondary btn-sm pn-branch-chip";
       const txt = document.createElement("span");
       txt.textContent = angle;
       btn.append(tbIcon("chevron-right", "sm"), txt);
@@ -788,56 +794,29 @@ export function buildPickCard(pick) {
 
   card.append(buildProgramNotesDisclosure(pick));
 
-  const footer = document.createElement("footer");
-  footer.className = "pick-footer";
-
-  const actionRow = document.createElement("div");
-  actionRow.className = "pick-action-row";
-
-  const moreBtn = document.createElement("button");
-  moreBtn.type = "button";
-  moreBtn.className = "btn btn-ai btn-sm";
-  setLabelWithRobotIcon(moreBtn, "More like this");
-  moreBtn.addEventListener("click", () =>
-    refineExploration({
-      anchorTitle: pick.title,
-      anchorCreator: pick.creator || "",
-      label: `Like ${pick.title}`,
-      steerPrompt: `Find 4 picks with the specific appeal of ${pick.title}`,
-    }),
-  );
-
-  const addBtn = document.createElement("button");
-  addBtn.type = "button";
-  addBtn.className = isAdded ? "btn btn-secondary btn-sm" : "btn btn-primary btn-sm";
-  addBtn.disabled = isAdded;
-  const addSpan = document.createElement("span");
-  addSpan.textContent = isAdded ? "Added" : "Add";
-  addBtn.append(addSpan);
-  addBtn.addEventListener("click", () => savePickAction(pick, "want", ""));
-
-  const consumedBtn = document.createElement("button");
-  consumedBtn.type = "button";
-  consumedBtn.className = "btn btn-secondary btn-sm";
-  const conSpan = document.createElement("span");
-  conSpan.textContent = isBook ? "Read" : "Watched";
-  consumedBtn.append(conSpan);
-
-  const passBtn = document.createElement("button");
-  passBtn.type = "button";
-  passBtn.className = "btn btn-ghost btn-sm";
-  const passSpan = document.createElement("span");
-  passSpan.textContent = "Pass";
-  passBtn.append(passSpan);
-
-  actionRow.append(addBtn, moreBtn, consumedBtn, passBtn);
-  footer.append(actionRow);
+  const drawer = document.createElement("div");
+  drawer.className = "tb-card-drawer";
+  drawer.hidden = true;
 
   const ratingStrip = document.createElement("div");
   ratingStrip.className = "rating-strip";
   ratingStrip.setAttribute("role", "group");
   ratingStrip.setAttribute("aria-label", isBook ? "Rate book" : "Rate movie");
   ratingStrip.hidden = true;
+
+  const passStrip = document.createElement("div");
+  passStrip.className = "pass-strip";
+  passStrip.hidden = true;
+
+  /** @type {HTMLButtonElement | null} */
+  let consumedBtnRef = null;
+  const syncDrawer = () => {
+    drawer.hidden = Boolean(ratingStrip.hidden && passStrip.hidden);
+    if (consumedBtnRef) {
+      consumedBtnRef.setAttribute("aria-pressed", String(!ratingStrip.hidden));
+    }
+  };
+
   for (const r of RATING_TIERS) {
     const rb = document.createElement("button");
     rb.type = "button";
@@ -852,19 +831,17 @@ export function buildPickCard(pick) {
     rb.append(em, lbl);
     rb.addEventListener("click", async () => {
       ratingStrip.hidden = true;
+      syncDrawer();
       await savePickAction(pick, "consumed", r.value);
     });
     ratingStrip.append(rb);
   }
-  footer.append(ratingStrip);
 
-  const passStrip = document.createElement("div");
-  passStrip.className = "pass-strip";
-  passStrip.hidden = true;
   const pLabel = document.createElement("span");
-  pLabel.className = "muted tiny";
+  pLabel.className = "pass-strip-label muted tiny";
   pLabel.textContent = "Why pass?";
-  passStrip.append(pLabel);
+  const pBtns = document.createElement("div");
+  pBtns.className = "pass-strip-btns";
   for (const [code, label] of [
     ["not_mood", "Not the mood"],
     ["not_taste", "Not my taste"],
@@ -876,20 +853,65 @@ export function buildPickCard(pick) {
     pb.textContent = label;
     pb.addEventListener("click", async () => {
       passStrip.hidden = true;
+      syncDrawer();
       await savePickAction(pick, "passed", "", code);
     });
-    passStrip.append(pb);
+    pBtns.append(pb);
   }
-  footer.append(passStrip);
+  passStrip.append(pLabel, pBtns);
+  drawer.append(ratingStrip, passStrip);
 
-  consumedBtn.addEventListener("click", () => {
-    passStrip.hidden = true;
-    ratingStrip.hidden = !ratingStrip.hidden;
+  const actionsBar = createCardActions({
+    ariaLabel: `Actions for ${pick.title}`,
+    moreLabel: `More actions for ${pick.title}`,
+    primary: [
+      {
+        label: isAdded ? "Added" : "Add",
+        variant: isAdded ? "default" : "primary",
+        disabled: isAdded,
+        onClick: () => savePickAction(pick, "want", ""),
+      },
+      {
+        label: isBook ? "Read" : "Watched",
+        pressed: false,
+        onClick: (_ev, btn) => {
+          consumedBtnRef = btn;
+          passStrip.hidden = true;
+          ratingStrip.hidden = !ratingStrip.hidden;
+          syncDrawer();
+        },
+      },
+    ],
+    overflow: [
+      {
+        label: "More like this",
+        icon: "robot",
+        tone: "accent",
+        onSelect: () =>
+          refineExploration({
+            anchorTitle: pick.title,
+            anchorCreator: pick.creator || "",
+            label: `Like ${pick.title}`,
+            steerPrompt: `Find 4 picks with the specific appeal of ${pick.title}`,
+          }),
+      },
+      { divider: true },
+      {
+        label: "Pass…",
+        icon: "ban",
+        tone: "danger",
+        onSelect: () => {
+          ratingStrip.hidden = true;
+          passStrip.hidden = !passStrip.hidden;
+          syncDrawer();
+        },
+      },
+    ],
   });
-  passBtn.addEventListener("click", () => {
-    ratingStrip.hidden = true;
-    passStrip.hidden = !passStrip.hidden;
-  });
+
+  const footer = document.createElement("footer");
+  footer.className = "pick-footer";
+  footer.append(actionsBar, drawer);
 
   card.append(footer);
   return card;
@@ -1006,29 +1028,7 @@ export function wireExploreEvents() {
     closeTrailMoreMenu();
     refineExploration({ reroll: true });
   });
-  const moreBtn = $("trail-more-btn");
-  const moreMenu = $("trail-more-menu");
-  if (moreBtn && moreMenu) {
-    moreBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const nextOpen = moreMenu.dataset.open !== "true";
-      moreMenu.dataset.open = nextOpen ? "true" : "false";
-      moreBtn.setAttribute("aria-expanded", String(nextOpen));
-    });
-    document.addEventListener("click", (e) => {
-      if (moreMenu.dataset.open !== "true") return;
-      const target = /** @type {Node | null} */ (e.target);
-      if (target && moreBtn.closest(".trail-more-wrap")?.contains(target)) return;
-      closeTrailMoreMenu();
-    });
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && moreMenu.dataset.open === "true") {
-        closeTrailMoreMenu();
-        moreBtn.focus();
-      }
-    });
-  }
-  $("delete-trail-btn").addEventListener("click", async () => {
+  const deleteActiveTrail = async () => {
     closeTrailMoreMenu();
     if (!state.activeTrail) return;
     const ok = await confirmDialog({
@@ -1044,7 +1044,30 @@ export function wireExploreEvents() {
     await refreshAllData();
     appHooks.syncHash?.({ push: false });
     showToast("Deleted trail.", { tone: "accent" });
-  });
+  };
+
+  const moreBtn = $("trail-more-btn");
+  if (moreBtn) {
+    moreBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openActionMenu(
+        moreBtn,
+        [
+          {
+            label: "Delete trail",
+            icon: "trash",
+            tone: "danger",
+            onSelect: () => void deleteActiveTrail(),
+          },
+        ],
+        {
+          ariaLabel: "More trail actions",
+          keyboard: e.detail === 0,
+        },
+      );
+    });
+  }
+  $("delete-trail-btn")?.addEventListener("click", () => void deleteActiveTrail());
   $("custom-steer-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const steer = $("custom-steer-input").value.trim();

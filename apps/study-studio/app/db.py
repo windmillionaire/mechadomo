@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS turns (
     attachments_json TEXT NOT NULL DEFAULT '[]',
     response_md TEXT NOT NULL DEFAULT '',
     steps_json TEXT NOT NULL DEFAULT '[]',
+    proposals_json TEXT NOT NULL DEFAULT '[]',
     status TEXT NOT NULL DEFAULT 'RUNNING',
     error TEXT NOT NULL DEFAULT '',
     model TEXT NOT NULL DEFAULT '',
@@ -212,11 +213,16 @@ def _migrate_v4_topic_tutor_mode(conn: sqlite3.Connection) -> None:
     ensure_columns(conn, "turns", (("tutor_mode", "TEXT NOT NULL DEFAULT ''"),))
 
 
+def _migrate_v5_turn_proposals(conn: sqlite3.Connection) -> None:
+    ensure_columns(conn, "turns", (("proposals_json", "TEXT NOT NULL DEFAULT '[]'"),))
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
     Migration(2, "add_api_usage_table", _migrate_v2_api_usage_table),
     Migration(3, "add_mistake_notes_table", _migrate_v3_mistake_notes_table),
     Migration(4, "add_topic_tutor_mode", _migrate_v4_topic_tutor_mode),
+    Migration(5, "add_turn_proposals", _migrate_v5_turn_proposals),
 )
 
 
@@ -359,6 +365,7 @@ class Database(SQLiteDatabase):
                 d = dict(r)
                 d["attachments"] = json.loads(d.pop("attachments_json") or "[]")
                 d["steps"] = json.loads(d.pop("steps_json") or "[]")
+                d["proposals"] = json.loads(d.pop("proposals_json", "[]") or "[]")
                 d["is_pinned"] = bool(d.get("is_pinned"))
                 out.append(d)
             return out
@@ -389,6 +396,7 @@ class Database(SQLiteDatabase):
             d = dict(row)
             d["attachments"] = json.loads(d.pop("attachments_json") or "[]")
             d["steps"] = json.loads(d.pop("steps_json") or "[]")
+            d["proposals"] = json.loads(d.pop("proposals_json", "[]") or "[]")
             d["is_pinned"] = bool(d.get("is_pinned"))
             return d
 
@@ -436,6 +444,7 @@ class Database(SQLiteDatabase):
             d = dict(row)
             d["attachments"] = attachments
             d["steps"] = []
+            d["proposals"] = []
             d["is_pinned"] = bool(d.get("is_pinned"))
             return d
 
@@ -576,6 +585,7 @@ class Database(SQLiteDatabase):
         status: str,
         response_md: str,
         steps: list[dict[str, Any]],
+        proposals: list[dict[str, Any]] | None = None,
         error: str = "",
         input_tokens: int = 0,
         output_tokens: int = 0,
@@ -587,7 +597,7 @@ class Database(SQLiteDatabase):
             conn.execute(
                 """
                 UPDATE turns
-                SET status = ?, response_md = ?, steps_json = ?, error = ?,
+                SET status = ?, response_md = ?, steps_json = ?, proposals_json = ?, error = ?,
                     input_tokens = ?, output_tokens = ?, thinking_tokens = ?,
                     cache_read_tokens = ?, duration_seconds = ?
                 WHERE id = ?
@@ -596,6 +606,7 @@ class Database(SQLiteDatabase):
                     status,
                     response_md,
                     json.dumps(steps),
+                    json.dumps(proposals or []),
                     error,
                     input_tokens,
                     output_tokens,
@@ -605,6 +616,47 @@ class Database(SQLiteDatabase):
                     turn_id,
                 ),
             )
+
+    def find_turn_proposal(self, topic_id: str, proposal_id: str) -> tuple[str, dict[str, Any]] | None:
+        pid = (proposal_id or "").strip()
+        if not pid:
+            return None
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT id, proposals_json FROM turns WHERE topic_id = ? ORDER BY created_at DESC, rowid DESC",
+                (topic_id,),
+            ).fetchall()
+            for r in rows:
+                props = json.loads(r["proposals_json"] or "[]")
+                for p in props:
+                    if isinstance(p, dict) and str(p.get("id") or "") == pid:
+                        return str(r["id"]), dict(p)
+        return None
+
+    def replace_turn_proposal(self, topic_id: str, proposal_id: str, updated: dict[str, Any]) -> bool:
+        pid = (proposal_id or "").strip()
+        if not pid:
+            return False
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT id, proposals_json FROM turns WHERE topic_id = ? ORDER BY created_at DESC, rowid DESC",
+                (topic_id,),
+            ).fetchall()
+            for r in rows:
+                props = json.loads(r["proposals_json"] or "[]")
+                changed = False
+                for i, p in enumerate(props):
+                    if isinstance(p, dict) and str(p.get("id") or "") == pid:
+                        props[i] = dict(updated)
+                        changed = True
+                        break
+                if changed:
+                    conn.execute(
+                        "UPDATE turns SET proposals_json = ? WHERE id = ?",
+                        (json.dumps(props), r["id"]),
+                    )
+                    return True
+        return False
 
     def add_upload(
         self,

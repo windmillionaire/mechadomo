@@ -377,11 +377,46 @@
   }
 
   /* ===== Recorder & Two-Pass Feedback Card ===== */
-  .recorder-controls {
+  .speak-stage {
+    --tb-card-pad-t: 1.05rem;
+    --tb-card-pad-x: 1.2rem;
+    --tb-card-pad-b: 1.05rem;
+    --tb-card-radius: var(--radius);
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+  }
+
+  .speak-stage-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    min-inline-size: 0;
+    margin-block-end: 0.85rem;
+  }
+
+  .speak-stage-heading-copy {
+    flex: 1 1 220px;
+    min-inline-size: 0;
+  }
+
+  .speak-stage-title-row {
     display: flex;
     align-items: center;
-    gap: 0.6rem;
-    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.5rem;
+    inline-size: 100%;
+  }
+
+  .speak-stage-title-row h2 {
+    margin: 0;
+    min-inline-size: 0;
+  }
+
+  @media (max-width: 640px), (pointer: coarse) {
+    .recorder-controls.tb-card-actions > .tb-card-act:not([hidden]):not(:has(~ .tb-card-act:not([hidden]))) {
+      border-inline-end: 0;
+    }
   }
 
   .btn.record-btn.recording,
@@ -393,12 +428,33 @@
     color: var(--danger-fg);
   }
 
+  .tb-card-act.record-btn.recording,
+  .tb-card-act.record-btn.recording:hover:not(:disabled),
+  .tb-card-act.record-btn.recording:active:not(:disabled),
+  .tb-card-act.record-btn.recording:focus-visible {
+    background: var(--danger);
+    color: var(--danger-fg);
+  }
+
+  .tb-card-act.record-btn.recording:focus-visible {
+    outline-color: var(--danger-fg);
+  }
+
   .rec-dot {
     display: none;
+    flex-shrink: 0;
     inline-size: 9px;
     block-size: 9px;
     border-radius: 50%;
     background: currentColor;
+  }
+
+  #speak-record-btn .rec-dot {
+    display: inline-block;
+  }
+
+  #speak-record-btn:disabled .rec-dot {
+    display: none;
   }
 
   .record-btn.recording .rec-dot {
@@ -407,8 +463,37 @@
   }
 
   .rec-timer {
-    font-size: 0.88rem;
-    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    padding: 0.16rem 0.5rem;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 0.78rem;
+    font-weight: 650;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .rec-timer.is-recording {
+    border-color: var(--danger-border);
+    background: var(--danger-tint);
+    color: var(--danger);
+  }
+
+  .speak-result-host.tb-card-drawer:not([hidden]) {
+    padding: 0.9rem var(--tb-card-pad-x);
+  }
+
+  .speak-result-host.tb-card-drawer > .feedback-card {
+    margin-top: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
   }
 
   .feedback-card {
@@ -437,11 +522,18 @@
   }
 
   .fix-item {
-    padding: 0.55rem 0.75rem;
+    padding: 0.6rem 0.78rem;
+    border: 1px solid var(--border);
     border-radius: var(--radius-sm);
+    corner-shape: squircle;
     background: var(--surface);
-    border-inline-start: 3px solid var(--accent);
     font-size: 0.86rem;
+    transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+  }
+
+  .fix-item.focused {
+    background: var(--accent-tint);
+    border-color: var(--accent);
   }
 
   .natural-alt-box {
@@ -572,7 +664,13 @@
     background: #0d0f12;
   }
 
+  #yt-player-mount {
+    inline-size: 100%;
+    block-size: 100%;
+  }
+
   .video-frame-wrap iframe {
+    display: block;
     inline-size: 100%;
     block-size: 100%;
     border: 0;
@@ -738,13 +836,36 @@
   }
 
   .phrase-item {
-    padding: 0.65rem 0.75rem;
-    border-radius: var(--radius-sm);
+    --tb-card-pad-t: 0.7rem;
+    --tb-card-pad-x: 0.8rem;
+    --tb-card-pad-b: 0.7rem;
+    --tb-card-radius: var(--radius-sm);
+    padding: var(--tb-card-pad-t) var(--tb-card-pad-x) var(--tb-card-pad-b);
+    border-radius: var(--tb-card-radius);
+    corner-shape: squircle;
     border: 1px solid var(--border);
     background: var(--bg);
     display: flex;
     flex-direction: column;
-    gap: 0.35rem;
+    gap: 0;
+  }
+
+  .phrase-item-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.32rem;
+    min-inline-size: 0;
+    margin-block-end: 0.65rem;
+  }
+
+  .phrase-item-body .small-copy {
+    margin: 0;
+  }
+
+  @media (min-width: 641px) and (pointer: fine) {
+    .phrase-item > .tb-card-actions > .tb-card-act {
+      padding-inline: 0.75rem;
+    }
   }
 
   .phrase-item.looping {
@@ -759,14 +880,19 @@
   }
 
   .video-card {
+    --tb-card-pad-t: 0px;
+    --tb-card-pad-x: 0px;
+    --tb-card-pad-b: 0px;
+    --tb-card-radius: var(--radius);
     background: var(--surface);
     border: 1px solid var(--border);
-    border-radius: var(--radius);
+    border-radius: var(--tb-card-radius);
     corner-shape: squircle;
     overflow: hidden;
     box-shadow: none;
     display: flex;
     flex-direction: column;
+    gap: 0;
   }
 
   .video-thumb-btn {
@@ -841,30 +967,18 @@
   }
 
   .video-card-body {
-    padding: 0.75rem;
+    padding: 0.75rem 0.85rem 0;
+    margin-block-end: 0.75rem;
     display: flex;
     flex-direction: column;
     gap: 0.45rem;
-    flex: 1;
+    min-inline-size: 0;
   }
 
   .video-card-title {
     font-size: 0.92rem;
     font-weight: 700;
     line-height: 1.3;
-  }
-
-  .video-card-actions {
-    display: flex;
-    align-items: center;
-    gap: 0.45rem;
-    margin-top: auto;
-    padding-top: 0.2rem;
-  }
-
-  .video-open-btn {
-    flex: 1 1 auto;
-    justify-content: center;
   }
 
   /* ===== Speak Lab & Trouble Log ===== */
@@ -899,11 +1013,49 @@
   .list-item-card {
     padding: 0.7rem 0.85rem;
     border-radius: var(--radius-sm);
+    corner-shape: squircle;
     border: 1px solid var(--border);
     background: var(--bg);
     display: flex;
     flex-direction: column;
     gap: 0.35rem;
+  }
+
+  .trouble-card {
+    --tb-card-pad-t: 0.7rem;
+    --tb-card-pad-x: 0.85rem;
+    --tb-card-pad-b: 0.7rem;
+    --tb-card-radius: var(--radius-sm);
+    padding: var(--tb-card-pad-t) var(--tb-card-pad-x) var(--tb-card-pad-b);
+    border-radius: var(--tb-card-radius);
+    corner-shape: squircle;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease;
+  }
+
+  @media (hover: hover) {
+    .trouble-card:has(> .trouble-select-btn:hover) {
+      border-color: var(--accent-border);
+      background: var(--accent-tint);
+    }
+  }
+
+  .trouble-card.active {
+    border-color: var(--accent);
+    background: var(--accent-tint);
+  }
+
+  .trouble-card.is-resolved {
+    border-style: dashed;
+    background: var(--surface-2);
+  }
+
+  .trouble-card.is-resolved .trouble-select-btn {
+    opacity: 0.68;
   }
 
   .list-item-card.interactive {
@@ -1018,12 +1170,57 @@
   .profile-deck-cell {
     display: flex;
     align-items: center;
-    gap: 0.55rem;
+    gap: 0.35rem;
     flex-wrap: wrap;
+    min-inline-size: 0;
+  }
+
+  .profile-deck-count,
+  .profile-deck-sep {
+    white-space: nowrap;
   }
 
   .profile-deck-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.28rem;
+    padding: 0.18rem 0.42rem;
+    margin-inline-start: -0.2rem;
+    border-radius: var(--radius-xs);
+    color: var(--accent);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    line-height: 1.25;
     text-decoration: none;
+    white-space: nowrap;
+    transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+  }
+
+  .profile-deck-link > tb-icon {
+    flex-shrink: 0;
+    opacity: 0.85;
+  }
+
+  @media (hover: hover) {
+    .profile-deck-link:hover {
+      background: var(--accent-tint);
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+  }
+
+  .profile-deck-link:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+    background: var(--accent-tint);
+  }
+
+  @media (pointer: coarse) {
+    .profile-deck-link {
+      min-block-size: 44px;
+      padding-block: 0.65rem;
+      margin-block: -0.5rem;
+    }
   }
 
   .profile-cards-link {
@@ -1081,6 +1278,57 @@
   }
 
   @container (width >= 560px) {
+    .profiles-table-wrapper .profile-row-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 0.3rem;
+      flex-wrap: nowrap;
+      white-space: nowrap;
+      margin: 0;
+      border-top: 0;
+      background: transparent;
+      border-radius: 0;
+      overflow: visible;
+    }
+
+    .profiles-table-wrapper .profile-row-actions > .tb-card-act {
+      flex: 0 0 auto;
+      min-block-size: max(30px, var(--target-size));
+      min-inline-size: max(30px, var(--target-size));
+      padding: 0.22rem 0.5rem;
+      gap: 0.3rem;
+      border: 1px solid transparent;
+      border-radius: var(--radius-xs);
+      corner-shape: squircle;
+      background: transparent;
+      color: var(--muted);
+      font-size: 0.8125rem;
+    }
+
+    .profiles-table-wrapper .profile-row-actions > .tb-card-act.is-primary {
+      border-color: var(--accent-border);
+      background: var(--accent-tint);
+      color: var(--accent);
+    }
+
+    @media (hover: hover) {
+      .profiles-table-wrapper .profile-row-actions > .tb-card-act:not(.is-primary, .is-danger):hover:where(:not(:disabled, [aria-disabled="true"])) {
+        background: var(--surface-2);
+        color: var(--text);
+      }
+
+      .profiles-table-wrapper .profile-row-actions > .tb-card-act.is-primary:hover:where(:not(:disabled, [aria-disabled="true"])) {
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+
+      .profiles-table-wrapper .profile-row-actions > .tb-card-act.is-danger:hover:where(:not(:disabled, [aria-disabled="true"])) {
+        background: var(--danger-tint);
+        color: var(--danger);
+      }
+    }
+
     .cards-table-wrapper #cards-table {
       table-layout: fixed;
       inline-size: 100%;
@@ -1242,29 +1490,50 @@
       min-block-size: 44px;
     }
 
-    .profiles-table-wrapper.stackable tr {
-      display: flex;
-      flex-wrap: wrap;
+    .profiles-table-wrapper.stackable tr[data-profile-row] {
+      --tb-card-pad-t: 0.85rem;
+      --tb-card-pad-x: 0.95rem;
+      --tb-card-pad-b: 0.85rem;
+      --tb-card-radius: var(--radius);
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-areas:
+        "head head"
+        "lang pace"
+        "deck deck"
+        "act  act";
       align-items: center;
       gap: 0.5rem;
       margin: 0 0 0.7rem;
-      padding: 0.85rem 0.95rem;
-      border-radius: var(--radius);
+      padding: var(--tb-card-pad-t) var(--tb-card-pad-x) var(--tb-card-pad-b);
+      border-radius: var(--tb-card-radius);
+      corner-shape: squircle;
     }
 
-    .profiles-table-wrapper.stackable tbody th {
-      flex: 1 0 100%;
-      order: 1;
-      padding: 0;
-      border: 0;
+    .profiles-table-wrapper.stackable tr.profile-row-active {
+      border-color: var(--accent-border);
+      background: color-mix(in oklab, var(--accent) 4%, var(--surface));
+    }
+
+    .profiles-table-wrapper.stackable tr.profile-row-active > :is(th, td) {
       background: transparent;
     }
 
+    .profiles-table-wrapper.stackable tbody th {
+      grid-area: head;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      position: static;
+      min-inline-size: 0;
+      text-align: start;
+    }
+
     .profiles-table-wrapper.stackable td.profile-col-lang {
-      flex: 1 1 auto;
-      order: 2;
+      grid-area: lang;
       display: flex;
       justify-content: flex-start;
+      min-inline-size: 0;
     }
 
     .profiles-table-wrapper.stackable .profile-lang-cell {
@@ -1275,64 +1544,51 @@
     }
 
     .profiles-table-wrapper.stackable td.profile-col-pace {
-      flex: 0 0 auto;
-      order: 2;
+      grid-area: pace;
       font-size: 0.76rem;
       color: var(--muted);
+      text-align: end;
+      white-space: nowrap;
     }
 
     .profiles-table-wrapper.stackable td.profile-col-deck {
-      flex: 1 0 100%;
-      order: 3;
+      grid-area: deck;
       display: block;
+      min-inline-size: 0;
     }
 
     .profiles-table-wrapper.stackable .profile-deck-cell {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 0.45rem;
+      display: flex;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 0.35rem;
+      flex-wrap: wrap;
       inline-size: 100%;
     }
 
-    .profiles-table-wrapper.stackable .profile-deck-link,
-    .profiles-table-wrapper.stackable .profile-cards-link {
-      inline-size: 100%;
+    .profiles-table-wrapper.stackable .profile-deck-link {
+      flex: 0 0 auto;
       min-block-size: 44px;
-      justify-content: center;
+      padding-block: 0.65rem;
+      padding-inline: 0.45rem;
+      margin-block: -0.5rem;
+      margin-inline-start: -0.2rem;
     }
 
     .profiles-table-wrapper.stackable td.profile-col-actions {
-      flex: 1 0 100%;
-      order: 4;
+      grid-area: act;
       display: block;
-      padding-top: 0.5rem;
-      border-top: 1px solid var(--border);
-    }
-
-    .profiles-table-wrapper.stackable .profile-row-actions {
-      display: flex;
-      align-items: center;
-      justify-content: flex-end;
-      gap: 0.45rem;
-      inline-size: 100%;
-    }
-
-    .profiles-table-wrapper.stackable .profile-set-active-btn {
-      margin-inline-end: auto;
-      min-block-size: 44px;
-    }
-
-    .profiles-table-wrapper.stackable .profile-edit-btn {
-      min-inline-size: 44px;
-      min-block-size: 44px;
+      inline-size: auto;
+      margin-inline: calc(var(--tb-card-pad-x) * -1);
+      margin-block-start: 0.25rem;
+      margin-block-end: calc(var(--tb-card-pad-b) * -1);
       padding: 0;
-      border-color: var(--border);
-      background: var(--surface);
-      color: var(--text);
+      border: 0;
     }
 
-    .profiles-table-wrapper.stackable .profile-edit-label {
-      display: none;
+    .profiles-table-wrapper.stackable td.profile-col-actions > .tb-card-actions {
+      margin: 0;
+      inline-size: 100%;
     }
   }
 
@@ -1594,18 +1850,6 @@
     margin-top: 0.35rem;
   }
 
-  .fix-item {
-    border: 1px solid var(--border);
-    border-inline-start: 3px solid var(--accent);
-    transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease;
-  }
-
-  .fix-item.focused {
-    background: var(--accent-tint);
-    border-color: var(--accent-border);
-    border-inline-start-color: var(--accent);
-  }
-
   .dual-track-deck {
     display: flex;
     flex-direction: column;
@@ -1672,9 +1916,10 @@
   }
 
   .trouble-select-btn {
-    flex: 1 1 auto;
+    inline-size: 100%;
     min-inline-size: 0;
     padding: 0;
+    margin-block-end: 0.65rem;
     border: 0;
     background: transparent;
     color: inherit;
@@ -1684,6 +1929,18 @@
     flex-direction: column;
     gap: 0.25rem;
     cursor: pointer;
+  }
+
+  .trouble-card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.5rem;
+    inline-size: 100%;
+  }
+
+  .trouble-hit-pill {
+    flex-shrink: 0;
   }
 
   .trouble-example {
@@ -2425,16 +2682,59 @@
       border-top: 0;
     }
 
-    .phrase-actions {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 0.4rem;
-      inline-size: 100%;
+    /* Strip outer card chrome on mobile to avoid double-nested card borders */
+    .speak-stage {
+      --tb-card-pad-t: 0.9rem;
+      --tb-card-pad-x: 0.95rem;
+      --tb-card-pad-b: 0.9rem;
     }
 
-    .phrase-actions .btn {
-      inline-size: 100%;
-      padding-inline: 0.4rem;
+    .speak-stage-body {
+      gap: 0.55rem;
+      margin-block-end: 0.75rem;
+    }
+
+    .speak-drills-card,
+    .speak-log-card {
+      padding: 0;
+      background: transparent;
+      border: 0;
+      border-radius: 0;
+      gap: 0.6rem;
+    }
+
+    .speak-drills-card .list-item-card,
+    .speak-log-card .trouble-card,
+    .speak-log-card .attempt-disclosure {
+      background: var(--surface);
+    }
+
+    .speak-drills-card .list-item-card.active,
+    .speak-log-card .trouble-card.active {
+      background: var(--accent-tint);
+    }
+
+    .speak-log-card .trouble-card.is-resolved {
+      background: var(--surface-2);
+    }
+
+    .video-theater {
+      padding: 0 0 0.85rem;
+      background: transparent;
+      border: 0;
+      border-bottom: 1px solid var(--border);
+      border-radius: 0;
+    }
+
+    .video-theater .phrase-item,
+    .video-theater .comprehension-item,
+    .video-theater .list-item-card,
+    .video-theater .shadow-console {
+      background: var(--surface);
+    }
+
+    .video-theater .phrase-item.looping {
+      background: var(--accent-tint);
     }
 
     /* language-06: Print Sheet Mobile Switches & Profile Header */

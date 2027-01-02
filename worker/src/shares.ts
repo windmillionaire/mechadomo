@@ -211,7 +211,7 @@ function validateCardPayload(
 	const suiteName = cleanLine(raw.suite_name, 48) || "Mechadomo";
 	const repoUrl = isSafeHttpsUrl(raw.repo_url) || "https://github.com/windmillionaire/mechadomo";
 	const kind = normalizeKind(raw.kind);
-	const badge = cleanLine(raw.badge, 48) || appName;
+	const badge = cleanLine(raw.badge, 48);
 
 	const rawTitleSlug =
 		typeof raw.title_slug === "string" ? raw.title_slug.trim().toLowerCase() : "";

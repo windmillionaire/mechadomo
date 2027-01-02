@@ -1,11 +1,11 @@
-"""Flashcards CRUD, AI card drafting/autofill, and FSRS review routes."""
+"""AI flashcard generation and drafting routes for Learn (saved to Memory)."""
 
 from __future__ import annotations
 
 import asyncio
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import ValidationError
 
 from app import learn_ai
@@ -13,20 +13,11 @@ from app.routes.deps import (
     check_usage_caps,
     get_db,
     get_settings,
-    get_suite_prefs_db,
     parse_card_draft_form,
     require_user,
 )
-from app.routes.schemas import (
-    CardCreateRequest,
-    CardDraftRequest,
-    CardPatchRequest,
-    ReviewGradeRequest,
-    ReviewUndoRequest,
-)
+from app.routes.schemas import CardDraftRequest
 from toolbox_core.gemini_extract import ExtractionError
-from toolbox_core.preferences import effective_suite_tz
-from toolbox_core.tz import resolve_request_tz
 
 router = APIRouter()
 
@@ -128,158 +119,3 @@ async def api_draft_card(
             usage=usage,
         )
     return {"draft": draft, "model_used": model_used}
-
-
-@router.get("/api/cards")
-def api_list_cards(
-    request: Request,
-    domain_key: str = "",
-    lesson_id: str = "",
-    q: str = "",
-    user: dict[str, Any] = Depends(require_user),
-) -> dict[str, Any]:
-    db = get_db(request)
-    return {
-        "cards": db.list_cards(
-            user["id"],
-            domain_key=domain_key,
-            lesson_id=lesson_id,
-            query=q,
-            include_suspended=True,
-        )
-    }
-
-
-@router.post("/api/cards")
-def api_create_card(
-    body: CardCreateRequest,
-    request: Request,
-    user: dict[str, Any] = Depends(require_user),
-) -> dict[str, Any]:
-    db = get_db(request)
-    clean_svg = learn_ai.sanitize_svg(body.svg_markup) if body.svg_markup else ""
-    card = db.create_card(
-        user["id"],
-        front=body.front,
-        back=body.back,
-        hint=body.hint,
-        lesson_id=body.lesson_id,
-        section_id=body.section_id,
-        domain_key=body.domain_key,
-        domain_name=body.domain_name,
-        lesson_title=body.lesson_title,
-        media_id=body.media_id,
-        svg_markup=clean_svg,
-    )
-    return {"card": card}
-
-
-@router.patch("/api/cards/{card_id}")
-def api_patch_card(
-    card_id: str,
-    body: CardPatchRequest,
-    request: Request,
-    user: dict[str, Any] = Depends(require_user),
-) -> dict[str, Any]:
-    db = get_db(request)
-    card = db.update_card(
-        user["id"],
-        card_id,
-        front=body.front,
-        back=body.back,
-        hint=body.hint,
-        suspended=body.suspended,
-        clear_visual=bool(body.clear_visual),
-    )
-    if not card:
-        raise HTTPException(status_code=404, detail="Card not found.")
-    return {"card": card}
-
-
-@router.delete("/api/cards/{card_id}")
-def api_delete_card(
-    card_id: str,
-    request: Request,
-    user: dict[str, Any] = Depends(require_user),
-) -> dict[str, bool]:
-    db = get_db(request)
-    if not db.delete_card(user["id"], card_id):
-        raise HTTPException(status_code=404, detail="Card not found.")
-    return {"ok": True}
-
-
-@router.get("/api/review/queue")
-def api_review_queue(
-    request: Request,
-    domain_key: str = "",
-    limit: int = Query(default=30, ge=1, le=100),
-    include_upcoming: bool = False,
-    user: dict[str, Any] = Depends(require_user),
-) -> dict[str, Any]:
-    db = get_db(request)
-    suite_tz = effective_suite_tz(get_suite_prefs_db(request).get_prefs(user["email"]))
-    tz_name = resolve_request_tz(request, suite_tz=suite_tz)
-    return db.get_due_queue(
-        user["id"],
-        domain_key=domain_key,
-        limit=limit,
-        include_upcoming=include_upcoming,
-        tz_name=tz_name,
-    )
-
-
-@router.post("/api/review/grade")
-def api_review_grade(
-    body: ReviewGradeRequest,
-    request: Request,
-    user: dict[str, Any] = Depends(require_user),
-) -> dict[str, Any]:
-    db = get_db(request)
-    res = db.record_card_review(
-        user["id"],
-        body.card_id,
-        grade=body.grade,
-        elapsed_ms=body.elapsed_ms,
-        client_review_id=body.client_review_id,
-        reviewed_at=body.reviewed_at,
-    )
-    if not res:
-        raise HTTPException(status_code=404, detail="Card not found.")
-    return res
-
-
-@router.post("/api/review/undo")
-def api_review_undo(
-    body: ReviewUndoRequest,
-    request: Request,
-    user: dict[str, Any] = Depends(require_user),
-) -> dict[str, Any]:
-    db = get_db(request)
-    try:
-        return db.undo_last_review(
-            user["id"],
-            review_id=body.review_id,
-            client_review_id=body.client_review_id,
-        )
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@router.get("/api/review/insights")
-def api_review_insights(
-    request: Request,
-    domain_key: str = "",
-    days: int = Query(default=7, ge=1, le=30),
-    user: dict[str, Any] = Depends(require_user),
-) -> dict[str, Any]:
-    db = get_db(request)
-    suite_tz = effective_suite_tz(get_suite_prefs_db(request).get_prefs(user["email"]))
-    tz_name = resolve_request_tz(request, suite_tz=suite_tz)
-    return db.get_review_insights(
-        user["id"],
-        tz_name=tz_name,
-        days=days,
-        domain_key=domain_key,
-    )

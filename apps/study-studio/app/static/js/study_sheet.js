@@ -1,4 +1,5 @@
-import { ariaNotify, printSection, showToast, tbIcon } from "toolbox-ui";
+import { ariaNotify, openRememberDialog, printSection, showToast, tbIcon } from "toolbox-ui";
+import { memoryApiFetch } from "./api.js";
 import { els, setMobileView } from "./dom.js";
 import { renderStudyMarkdown, sanitizeDefensiveStream } from "./markdown.js";
 import {
@@ -441,6 +442,40 @@ export function renderStudySheetView() {
         studySheetHandlers.onJumpToTurn(turn.id);
       });
       cueMeta.append(jumpBtn);
+
+      if (state.memoryEnabled) {
+        const remBtn = document.createElement("button");
+        remBtn.type = "button";
+        remBtn.className = "cornell-cue-link tb-no-print";
+        const remSpan = document.createElement("span");
+        remSpan.textContent = "Remember";
+        remBtn.append(tbIcon("memory", "sm"), remSpan);
+        remBtn.addEventListener("click", () => {
+          const cleanMd = sanitizeDefensiveStream(turn.response_md || "", { isFinal: true }).text.trim();
+          const promptText = String(turn.user_prompt || "").trim();
+          const sourceText = [
+            promptText ? `Question:\n${promptText}` : "",
+            cleanMd ? `Pinned Notes:\n${cleanMd}` : "",
+          ]
+            .filter(Boolean)
+            .join("\n\n");
+          const sourceUrl = state.activeTopicId
+            ? `${window.location.origin}/#topic=${encodeURIComponent(state.activeTopicId)}&turn=${encodeURIComponent(turn.id)}`
+            : "";
+          void openRememberDialog({
+            defaultDeck: topic.title || "Study",
+            sourceHeading: promptText.slice(0, 180) || topic.title || "Study Sheet",
+            sourceText,
+            sourceId: state.activeTopicId || "",
+            sourceRef: { turn_id: turn.id, source: "study_sheet" },
+            sourceLabel: `${topic.title || "Study"} — Study Sheet`,
+            sourceUrl,
+            autoDraft: true,
+            apiFetch: memoryApiFetch,
+          });
+        });
+        cueMeta.append(remBtn);
+      }
 
       const turnLvl = formatStudyLevelLabel(turn.level);
       if (turnLvl) {

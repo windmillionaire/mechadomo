@@ -37,6 +37,7 @@ from toolbox_core.app_routes import (
     register_settings_routes,
 )
 from toolbox_core.auth import TokenSigner, install_origin_csrf_middleware
+from toolbox_core.memory import MemoryBridgeClient, register_memory_routes
 from toolbox_core.preferences import SuitePrefsDB
 
 __all__ = [
@@ -77,6 +78,8 @@ def create_travel_app(
     app.state.runner = agent_runner
     app.state.extractor = booking_extractor
     app.state.event_hub = event_hub
+    mem_client = MemoryBridgeClient(settings=cfg)
+    app.state.memory_bridge_client = mem_client
 
     # strict-origin-when-cross-origin preserves Referer for OpenStreetMap Leaflet tiles.
     install_origin_csrf_middleware(
@@ -259,6 +262,13 @@ def create_travel_app(
         },
         allow_admin_prompt_edit=True,
         root_dir=cfg.root_dir,
+    )
+    register_memory_routes(
+        app,
+        settings=cfg,
+        get_current_user=current_user,
+        app_key="travel",
+        client=mem_client,
     )
 
     for router in (

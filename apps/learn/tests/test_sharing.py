@@ -6,7 +6,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
-from conftest import make_settings
+from conftest import attach_fake_memory, make_settings
 from fastapi.testclient import TestClient
 
 from app.artifact_auth import LearnTokenSigner
@@ -235,6 +235,7 @@ def test_section_targeted_share_and_copy_on_open_study_margin_isolation(tmp_path
         member_emails=frozenset({"member@example.com"}),
     )
     app = create_learn_app(settings)
+    attach_fake_memory(app)
     signer = LearnTokenSigner(settings.app_secret_key)
     db = Database(settings.db_path)
 
@@ -259,15 +260,16 @@ def test_section_targeted_share_and_copy_on_open_study_margin_isolation(tmp_path
     assert owner_exp.status_code == 200
 
     owner_card = owner.post(
-        "/api/cards",
+        "/api/memory/cards",
         json={
+            "deck": "Architecture",
             "front": "Owner's personal buttress card",
             "back": "Owner answer",
-            "lesson_id": lsn["id"],
-            "section_id": owner_sec["id"],
+            "source_id": lsn["id"],
+            "source_ref": {"section_id": owner_sec["id"]},
         },
     ).json()["card"]
-    assert owner_card["section_id"] == owner_sec["id"]
+    assert owner_card["source_ref"]["section_id"] == owner_sec["id"]
 
     # Owner shares anchored to section 2
     share = owner.post(
@@ -302,35 +304,24 @@ def test_section_targeted_share_and_copy_on_open_study_margin_isolation(tmp_path
     assert mem_exp.json()["reused"] is False
 
     mem_card = member.post(
-        "/api/cards",
+        "/api/memory/cards",
         json={
+            "deck": "Architecture",
             "front": "Son's own card for section 2",
             "back": "Son's own answer",
-            "lesson_id": cloned["id"],
-            "section_id": cloned_sec["id"],
+            "source_id": cloned["id"],
+            "source_ref": {"section_id": cloned_sec["id"]},
         },
     ).json()["card"]
-    assert mem_card["lesson_id"] == cloned["id"]
-    assert mem_card["section_id"] == cloned_sec["id"]
+    assert mem_card["source_id"] == cloned["id"]
+    assert mem_card["source_ref"]["section_id"] == cloned_sec["id"]
 
-    # Crafted cross-user card creation referencing owner's lesson/section cannot attach to owner's lesson
-    crafted = member.post(
-        "/api/cards",
-        json={
-            "front": "Cross-user attempt",
-            "back": "Should not link to owner",
-            "lesson_id": lsn["id"],
-            "section_id": owner_sec["id"],
-        },
-    ).json()["card"]
-    assert crafted["lesson_id"] is None
-    assert crafted["section_id"] == ""
-
-    # Owner's lesson, expansions, and flashcards are completely unmutated
+    # Owner's lesson, expansions, and Memory cards are completely unmutated
     owner_refreshed = owner.get(f"/api/lessons/{lsn['id']}").json()["lesson"]
     assert len(owner_refreshed["sections"][1]["expansions"]) == 1
     assert owner_refreshed["sections"][1]["expansions"][0]["prompt_focus"] == "Why add stone pinnacles?"
     assert [c["id"] for c in owner_refreshed["cards"]] == [owner_card["id"]]
+    assert owner_refreshed["cards"][0]["section_id"] == owner_sec["id"]
 
     # Owner adding a new expansion & card does not mutate member's cloned copy
     assert owner.post(

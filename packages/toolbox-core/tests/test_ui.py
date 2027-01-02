@@ -46,6 +46,7 @@ EXPECTED_STATIC_FILES = {
     "tz.js",
     "push.js",
     "share.js",
+    "memory.js",
     "settings.js",
     "dialog.js",
     "toast.js",
@@ -93,6 +94,11 @@ EXPECTED_ICONS = {
     "bell",
     "share",
     "flask",
+    "memory",
+    "pause",
+    "play",
+    "archive",
+    "ban",
 }
 
 
@@ -2798,6 +2804,205 @@ assert.deepEqual(fbCurrent.map((o) => o.textContent), ["✓ Student focus (14d)"
 """
     res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
     assert res.returncode == 0, f"sample_banner.js runtime test failed:\n{res.stderr}\n{res.stdout}"
+
+
+def test_card_actions_and_action_menu_contract_and_runtime() -> None:
+    components_css = (UI_STATIC_DIR / "components.css").read_text(encoding="utf-8")
+    base_css = (UI_STATIC_DIR / "base.css").read_text(encoding="utf-8")
+    manifest = json.loads((UI_STATIC_DIR / "manifest.json").read_text(encoding="utf-8"))
+
+    for selector in (
+        ".tb-card-actions",
+        ".tb-card-drawer",
+        ".tb-card-act",
+        ".tb-card-act-more",
+        ".tb-action-menu",
+        ".tb-action-menu-list",
+        ".tb-action-menu-item",
+    ):
+        assert selector in components_css
+    assert "@supports (position-area: block-end)" in components_css
+    assert "@supports not (position-area: block-end)" in components_css
+    assert ".tb-action-menu," in base_css
+    assert "action_menu.js" in manifest["js_modules"]
+    from toolbox_core.ui import _CORE_SW_UI_ASSETS
+
+    assert "action_menu.js" in _CORE_SW_UI_ASSETS
+
+    action_menu_uri = (UI_STATIC_DIR / "action_menu.js").as_uri()
+    script = f"""
+import assert from "node:assert/strict";
+
+class MockEl {{
+  constructor(tag) {{
+    this.tagName = String(tag).toUpperCase();
+    this.id = "";
+    this.className = "";
+    this.dataset = {{}};
+    this.attrs = new Map();
+    this.children = [];
+    this.parent = null;
+    this.textContent = "";
+    this.hidden = false;
+    this.disabled = false;
+    this.href = "";
+    this.isConnected = false;
+    this.classes = new Set();
+    this.classList = {{
+      add: (...c) => {{ for (const x of c) this.classes.add(x); this.className = [...this.classes].join(" "); }},
+      remove: (...c) => {{ for (const x of c) this.classes.delete(x); this.className = [...this.classes].join(" "); }},
+      contains: (c) => this.classes.has(c),
+    }};
+    this.styleProps = new Map();
+    this.style = {{
+      anchorName: "",
+      positionAnchor: "",
+      setProperty: (k, v) => this.styleProps.set(k, String(v)),
+      removeProperty: (k) => this.styleProps.delete(k),
+    }};
+    this.listeners = new Map();
+  }}
+  setAttribute(k, v) {{ this.attrs.set(k, String(v)); }}
+  setAttributeNS(_ns, k, v) {{ this.attrs.set(k, String(v)); }}
+  getAttribute(k) {{ return this.attrs.get(k) ?? null; }}
+  removeAttribute(k) {{ this.attrs.delete(k); }}
+  append(...nodes) {{
+    for (const n of nodes) {{
+      if (n && typeof n === "object") {{
+        n.parent = this;
+        n.isConnected = this.isConnected || this.tagName === "BODY";
+        this.children.push(n);
+      }}
+    }}
+  }}
+  replaceChildren(...nodes) {{
+    this.children = [];
+    this.append(...nodes);
+  }}
+  addEventListener(t, fn) {{
+    const arr = this.listeners.get(t) || [];
+    arr.push(fn);
+    this.listeners.set(t, arr);
+  }}
+  dispatch(t, ev = {{}}) {{
+    ev.stopPropagation ||= () => {{}};
+    ev.preventDefault ||= () => {{}};
+    ev.stopImmediatePropagation ||= () => {{}};
+    for (const fn of this.listeners.get(t) || []) fn(ev);
+  }}
+  contains(n) {{
+    if (n === this) return true;
+    return this.children.some((c) => c.contains?.(n));
+  }}
+  focus() {{ globalThis.document.activeElement = this; }}
+  getBoundingClientRect() {{ return {{ left: 260, right: 304, top: 100, bottom: 144, width: 44, height: 44 }}; }}
+  querySelectorAll(sel) {{
+    const out = [];
+    const wantTags = sel.includes("a[href]") ? new Set(["BUTTON", "A"]) : new Set(["BUTTON"]);
+    const walk = (node) => {{
+      for (const c of node.children) {{
+        if (wantTags.has(c.tagName)) out.push(c);
+        walk(c);
+      }}
+    }};
+    walk(this);
+    return out;
+  }}
+}}
+
+const body = new MockEl("body");
+body.isConnected = true;
+globalThis.HTMLElement = MockEl;
+globalThis.Element = MockEl;
+globalThis.Node = MockEl;
+globalThis.CSS = {{ supports: () => false }};
+globalThis.window = {{
+  innerWidth: 390,
+  innerHeight: 844,
+  matchMedia: () => ({{ matches: false }}),
+  addEventListener() {{}},
+  setTimeout,
+  clearTimeout,
+}};
+globalThis.document = {{
+  body,
+  activeElement: null,
+  querySelector: () => null,
+  createElement: (tag) => new MockEl(tag),
+  createElementNS: (_ns, tag) => new MockEl(tag),
+  addEventListener() {{}},
+}};
+
+const {{ createCardActions, createOverflowButton, openActionMenu, closeActionMenu }} = await import({json.dumps(action_menu_uri)});
+
+let editClicks = 0;
+let deleteClicks = 0;
+const bar = createCardActions({{
+  ariaLabel: "Card actions",
+  moreLabel: "More card actions",
+  primary: [
+    {{ label: "Edit", icon: "edit", variant: "primary", onClick: () => {{ editClicks += 1; }} }},
+    {{ label: "", icon: "trash", variant: "danger", ariaLabel: "Delete card", onClick: () => {{ deleteClicks += 1; }} }},
+  ],
+  overflow: [
+    {{ divider: true }},
+    {{ label: "Hidden", hidden: true }},
+    {{ label: "Open Docs", href: "https://example.com/docs", target: "_blank" }},
+    {{ label: "Unsafe JS", href: "javascript:alert(1)" }},
+    {{ divider: true }},
+    {{ divider: true }},
+    {{ label: "Delete", icon: "trash", tone: "danger", onSelect: () => {{ deleteClicks += 1; }} }},
+    {{ divider: true }},
+  ],
+}});
+assert.equal(bar.children.length, 3);
+bar.children[0].dispatch("click");
+assert.equal(editClicks, 1);
+assert.equal(bar.children[1].classList.contains("is-icon-only"), true);
+assert.equal(bar.children[1].getAttribute("aria-label"), "Delete card");
+assert.equal(bar.children[1].children.length, 1);
+
+// Click overflow trigger -> opens singleton popover with collapsed dividers and safe href only
+const moreBtn = bar.children[2];
+moreBtn.dispatch("click", {{ detail: 1 }});
+assert.equal(moreBtn.getAttribute("aria-expanded"), "true");
+assert.equal(body.children.length, 1);
+const pop = body.children[0];
+assert.equal(pop.id, "tb-action-menu");
+assert.equal(pop.getAttribute("popover"), "auto");
+const list = pop.children[0];
+assert.equal(list.getAttribute("focusgroup"), "menu nomemory");
+assert.equal(list.getAttribute("role"), "menu");
+// Items: Open Docs (a), Unsafe JS (button fallback), hr, Delete (button)
+assert.equal(list.children.length, 4);
+assert.equal(list.children[0].tagName, "A");
+assert.equal(list.children[0].href, "https://example.com/docs");
+assert.equal(list.children[1].tagName, "BUTTON");
+assert.equal(list.children[2].tagName, "HR");
+assert.equal(list.children[3].tagName, "BUTTON");
+assert.equal(list.children[3].getAttribute("role"), "menuitem");
+
+// Selecting Delete triggers callback and closes menu
+list.children[3].dispatch("click");
+assert.equal(deleteClicks, 1);
+assert.equal(moreBtn.getAttribute("aria-expanded"), "false");
+
+// Compact row overflow trigger
+let rowCalled = 0;
+const rowBtn = createOverflowButton({{
+  ariaLabel: "Row actions",
+  items: [{{ label: "Archive", onSelect: () => {{ rowCalled += 1; }} }}],
+}});
+assert.equal(rowBtn.getAttribute("aria-haspopup"), "menu");
+openActionMenu(rowBtn, [{{ label: "Archive", onSelect: () => {{ rowCalled += 1; }} }}], {{ keyboard: true }});
+assert.equal(rowBtn.getAttribute("aria-expanded"), "true");
+closeActionMenu({{ restoreFocus: true }});
+assert.equal(rowBtn.getAttribute("aria-expanded"), "false");
+assert.equal(globalThis.document.activeElement, rowBtn);
+assert.equal(rowCalled, 0);
+"""
+    res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+    assert res.returncode == 0, f"action_menu.js runtime test failed:\n{res.stderr}\n{res.stdout}"
 
 
 def test_pyproject_packages_toolbox_core_ui() -> None:

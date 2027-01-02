@@ -2,6 +2,7 @@
 
 import {
   closeDialog,
+  createCardActions,
   createQueryEpoch,
   focusIfFinePointer,
   openDialog,
@@ -15,8 +16,6 @@ import {
   $,
   confirmAction,
   el,
-  makeRobotIcon,
-  makeUiIcon,
   promptAction,
   setCountBadge,
   showToast,
@@ -35,20 +34,28 @@ function formatOrderCopyText(act) {
   return `${verb} ${act.ticker} ${fmtUsd(act.amount_usd)}${sh}${acct}`;
 }
 
-function makeOrderCopyChip(act) {
+function makeOrderCopyChip(act, { detailed = false } = {}) {
   const copyStr = formatOrderCopyText(act);
   const shortVerb = act.action === "buy" ? "BUY" : act.action === "donate_daf" ? "DAF" : "SELL";
+  const shortCode = `${shortVerb} ${act.ticker}`;
   return el(
     "button",
     {
       type: "button",
-      className: "tb-copy-chip",
-      dataset: { copy: copyStr, copyLabel: `${shortVerb} ${act.ticker}` },
+      className: detailed ? "tb-copy-chip draft-order-copy-btn" : "tb-copy-chip",
+      dataset: { copy: copyStr, copyLabel: shortCode },
       title: `Copy order ticket: ${copyStr}`,
-      "aria-label": `Copy order ticket ${shortVerb} ${act.ticker} ${fmtUsd(act.amount_usd)}`,
+      "aria-label": `Copy order ticket ${shortCode} ${fmtUsd(act.amount_usd)}`,
     },
     tbIcon("copy", "sm"),
-    el("span", { textContent: `${shortVerb} ${act.ticker}` }),
+    detailed
+      ? el(
+          "span",
+          { className: "draft-order-copy-label" },
+          el("span", { className: "draft-order-copy-prefix", textContent: "Copy ticket · " }),
+          el("span", { className: "draft-order-copy-code", textContent: shortCode }),
+        )
+      : el("span", { textContent: shortCode }),
   );
 }
 
@@ -411,36 +418,47 @@ export function renderRebalanceWorksheet() {
         box.append(
           el(
             "div",
-            { className: "worksheet-order-row" },
+            { className: "worksheet-order-row draft-order-row" },
             el(
               "div",
-              { className: "row-between" },
+              { className: "draft-order-body" },
               el(
                 "div",
-                { className: "row-inline" },
-                el("span", { className: `pill ${meta.cls}`, textContent: meta.label }),
-                el("strong", { className: "num", textContent: `${act.ticker} — ${fmtUsd(act.amount_usd)}` }),
-                act.est_shares != null
-                  ? el("span", { className: "muted num", style: { fontSize: "0.8rem" }, textContent: `(~${Number(act.est_shares).toFixed(2)} sh)` })
+                { className: "draft-order-head" },
+                el(
+                  "div",
+                  { className: "row-inline draft-order-primary" },
+                  el("span", { className: `pill ${meta.cls}`, textContent: meta.label }),
+                  el("strong", { className: "num", textContent: `${act.ticker} — ${fmtUsd(act.amount_usd)}` }),
+                  act.est_shares != null
+                    ? el("span", { className: "muted num draft-order-shares", textContent: `(~${Number(act.est_shares).toFixed(2)} sh)` })
+                    : null,
+                  Number(act.est_tax_usd || 0) > 0
+                    ? el("span", { className: "pill pill-warm num", textContent: `Est. Tax ${fmtUsd(act.est_tax_usd)}` })
+                    : null,
+                  act.wash_sale_warning ? el("span", { className: "pill pill-danger", textContent: "Wash-Sale Guard" }) : null,
+                ),
+                act.bucket_name
+                  ? el("span", { className: "muted draft-order-sleeve", textContent: act.bucket_name })
                   : null,
-                Number(act.est_tax_usd || 0) > 0
-                  ? el("span", { className: "pill pill-warm num", textContent: `Est. Tax ${fmtUsd(act.est_tax_usd)}` })
-                  : null,
-                act.wash_sale_warning ? el("span", { className: "pill pill-danger", textContent: "Wash-Sale Guard" }) : null,
               ),
-              el(
-                "div",
-                { className: "row-inline" },
-                act.bucket_name ? el("span", { className: "muted", style: { fontSize: "0.78rem" }, textContent: act.bucket_name }) : null,
-                makeOrderCopyChip(act),
-              ),
+              act.rationale ? el("div", { className: "draft-order-rationale", textContent: act.rationale }) : null,
+              act.tax_note
+                ? el("div", {
+                    className: `draft-order-tax${act.wash_sale_warning ? " text-danger" : " muted"}`,
+                    textContent: act.tax_note,
+                  })
+                : null,
             ),
-            el("div", { style: { fontSize: "0.82rem" }, textContent: act.rationale }),
-            el("div", {
-              className: act.wash_sale_warning ? "text-danger" : "muted",
-              style: { fontSize: "0.78rem" },
-              textContent: act.tax_note,
-            }),
+            el(
+              "div",
+              {
+                className: "tb-card-actions draft-order-actions",
+                role: "group",
+                "aria-label": `Order actions for ${meta.label} ${act.ticker}`,
+              },
+              makeOrderCopyChip(act, { detailed: true }),
+            ),
           ),
         );
       }
@@ -812,16 +830,19 @@ export function renderActiveRebalancePlan() {
   const container = $("active-plan-checklist");
   container.replaceChildren();
   const plan = state.rebalancePlans.find((p) => p.id === state.selectedPlanId);
-  if ($("add-trade-btn")) $("add-trade-btn").hidden = !plan;
-  $("apply-interim-btn").hidden = !plan;
-  $("delete-plan-btn").hidden = !plan;
+  const hasPlan = Boolean(plan);
+  if ($("saved-plan-toolbar")) $("saved-plan-toolbar").hidden = !hasPlan;
+  if ($("saved-plan-select")) $("saved-plan-select").hidden = !hasPlan;
+  if ($("print-rebalance-btn")) $("print-rebalance-btn").hidden = !hasPlan;
+  if ($("add-trade-btn")) $("add-trade-btn").hidden = !hasPlan;
+  if ($("apply-interim-btn")) $("apply-interim-btn").hidden = !hasPlan;
+  if ($("delete-plan-btn")) $("delete-plan-btn").hidden = !hasPlan;
 
   if (!plan) {
     container.append(
       el("p", {
-        className: "muted",
-        textContent:
-          "No checklists yet. Plan trades with AI Advisor, add a trade, or promote a What-If scenario.",
+        className: "muted checklists-empty-hint",
+        textContent: "No checklists yet. Stage a draft above or start a new checklist.",
       }),
     );
     return;
@@ -934,107 +955,124 @@ export function renderActiveRebalancePlan() {
         });
       });
 
+      const actLabel = actionPillMeta(act.action).label;
+      const chkLabel = el(
+        "label",
+        { className: "checklist-check-wrap" },
+        chk,
+        el("span", { className: "visually-hidden", textContent: `Mark ${actLabel} ${act.ticker} completed` }),
+      );
+
+      /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+      const checklistPrimary = [
+        {
+          label: "Ask",
+          icon: "robot",
+          variant: "ai",
+          className: "ask-advisor-link",
+          title: `Ask AI Advisor about this ${act.ticker} trade`,
+          ariaLabel: `Ask AI Advisor about ${actLabel} ${act.ticker}`,
+          onClick: () => {
+            actions.openAdvisorWithPrompt(
+              `Review this planned rebalance trade: ${actLabel} ${act.ticker} (${fmtUsd(act.amount_usd)}) in ${act.account_name || "Brokerage Account"} (${taxBucketLabel(act.tax_bucket)})${act.bucket_name ? ` for ${act.bucket_name}` : ""}. Check tax impact, wash-sale risks, and whether a better lot or account exists.`,
+            );
+          },
+        },
+      ];
+      /** @type {import("toolbox-ui").ActionMenuItem[]} */
+      const checklistOverflow = [
+        {
+          label: applied ? "Edit Trade (Applied)" : "Edit Trade",
+          icon: "edit",
+          disabled: applied,
+          onSelect: () => openTradeDialog(act),
+        },
+        { divider: true },
+        {
+          label: "Remove",
+          icon: "trash",
+          tone: "danger",
+          onSelect: async () => {
+            const backup = {
+              account_id: act.account_id || null,
+              account_name: act.account_name || "",
+              institution: act.institution || "",
+              tax_bucket: act.tax_bucket || "taxable",
+              action: act.action || "buy",
+              ticker: act.ticker,
+              target_ticker: act.target_ticker || "",
+              bucket_id: act.bucket_id || "",
+              bucket_name: act.bucket_name || "",
+              amount_usd: Number(act.amount_usd || 0),
+              est_shares: act.est_shares,
+              est_price_usd: act.est_price_usd,
+              rationale: act.rationale || "",
+              tax_note: act.tax_note || "",
+              est_tax_usd: Number(act.est_tax_usd || 0),
+              notes: act.notes || "",
+            };
+            try {
+              await api(`/api/rebalance/actions/${act.id}`, { method: "DELETE" });
+              await refreshRebalancePlans();
+              showToast(`Removed ${act.ticker} from checklist`, {
+                tone: "warm",
+                durationMs: 5000,
+                onUndo: async () => {
+                  await api(`/api/rebalance/plans/${plan.id}/actions`, { method: "POST", body: backup });
+                  await refreshRebalancePlans();
+                  showToast(`Restored ${act.ticker} trade.`, { tone: "ok" });
+                },
+              });
+            } catch (err) {
+              showToast(err.message, true);
+            }
+          },
+        },
+      ];
+
       grpEl.append(
         el(
           "div",
           { className: `checklist-item${act.is_completed ? " completed" : ""}` },
-          chk,
           el(
             "div",
-            { className: "checklist-meta" },
+            { className: "checklist-item-body" },
+            chkLabel,
             el(
               "div",
-              { className: "row-between" },
+              { className: "checklist-meta" },
               el(
                 "div",
-                { className: "row-inline" },
-                el("span", { className: `pill ${actionPillMeta(act.action).cls}`, textContent: actionPillMeta(act.action).label }),
-                el("strong", { textContent: `${act.ticker} — ${fmtUsd(act.amount_usd)}` }),
-                act.est_shares != null ? el("span", { className: "muted num", textContent: `(~${Number(act.est_shares).toFixed(2)} shares)` }) : null,
-                Number(act.est_tax_usd || 0) > 0
-                  ? el("span", { className: "pill pill-warm num", textContent: `Est. Tax ${fmtUsd(act.est_tax_usd)}` })
+                { className: "row-between" },
+                el(
+                  "div",
+                  { className: "row-inline" },
+                  el("span", { className: `pill ${actionPillMeta(act.action).cls}`, textContent: actLabel }),
+                  el("strong", { textContent: `${act.ticker} — ${fmtUsd(act.amount_usd)}` }),
+                  act.est_shares != null ? el("span", { className: "muted num", textContent: `(~${Number(act.est_shares).toFixed(2)} shares)` }) : null,
+                  applied ? el("span", { className: "pill pill-ok", textContent: "Applied" }) : null,
+                  Number(act.est_tax_usd || 0) > 0
+                    ? el("span", { className: "pill pill-warm num", textContent: `Est. Tax ${fmtUsd(act.est_tax_usd)}` })
+                    : null,
+                  act.wash_sale_warning ? el("span", { className: "pill pill-danger", textContent: "Wash-Sale Risk" }) : null,
+                ),
+                act.bucket_name
+                  ? el("span", { className: "muted", style: { fontSize: "0.8rem" }, textContent: act.bucket_name })
                   : null,
-                act.wash_sale_warning ? el("span", { className: "pill pill-danger", textContent: "Wash-Sale Risk" }) : null,
               ),
-              el(
-                "div",
-                { className: "row-inline", style: { flexWrap: "wrap" } },
-                act.bucket_name ? el("span", { className: "muted", style: { fontSize: "0.8rem" }, textContent: act.bucket_name }) : null,
-                makeOrderCopyChip(act),
-                el(
-                  "button",
-                  {
-                    type: "button",
-                    className: "btn btn-ai btn-sm ask-advisor-link",
-                    title: `Ask AI Advisor about this ${act.ticker} trade`,
-                    "aria-label": `Ask AI Advisor about ${actionPillMeta(act.action).label} ${act.ticker}`,
-                    onClick: () => {
-                      actions.openAdvisorWithPrompt(
-                        `Review this planned rebalance trade: ${actionPillMeta(act.action).label} ${act.ticker} (${fmtUsd(act.amount_usd)}) in ${act.account_name || "Brokerage Account"} (${taxBucketLabel(act.tax_bucket)})${act.bucket_name ? ` for ${act.bucket_name}` : ""}. Check tax impact, wash-sale risks, and whether a better lot or account exists.`,
-                      );
-                    },
-                  },
-                  makeRobotIcon(14),
-                  el("span", { textContent: "Ask" }),
-                ),
-                el("button", {
-                  type: "button",
-                  className: "btn btn-ghost btn-sm",
-                  textContent: applied ? "Applied" : "Edit",
-                  disabled: applied,
-                  onClick: () => openTradeDialog(act),
-                }),
-                el(
-                  "button",
-                  {
-                    type: "button",
-                    className: "btn-icon btn-icon-danger",
-                    title: "Remove this item from the checklist",
-                    "aria-label": `Remove ${act.action} ${act.ticker}`,
-                    onClick: async () => {
-                      const backup = {
-                        account_id: act.account_id || null,
-                        account_name: act.account_name || "",
-                        institution: act.institution || "",
-                        tax_bucket: act.tax_bucket || "taxable",
-                        action: act.action || "buy",
-                        ticker: act.ticker,
-                        target_ticker: act.target_ticker || "",
-                        bucket_id: act.bucket_id || "",
-                        bucket_name: act.bucket_name || "",
-                        amount_usd: Number(act.amount_usd || 0),
-                        est_shares: act.est_shares,
-                        est_price_usd: act.est_price_usd,
-                        rationale: act.rationale || "",
-                        tax_note: act.tax_note || "",
-                        est_tax_usd: Number(act.est_tax_usd || 0),
-                        notes: act.notes || "",
-                      };
-                      try {
-                        await api(`/api/rebalance/actions/${act.id}`, { method: "DELETE" });
-                        await refreshRebalancePlans();
-                        showToast(`Removed ${act.ticker} from checklist`, {
-                          tone: "warm",
-                          durationMs: 5000,
-                          onUndo: async () => {
-                            await api(`/api/rebalance/plans/${plan.id}/actions`, { method: "POST", body: backup });
-                            await refreshRebalancePlans();
-                            showToast(`Restored ${act.ticker} trade.`, { tone: "ok" });
-                          },
-                        });
-                      } catch (err) {
-                        showToast(err.message, true);
-                      }
-                    },
-                  },
-                  makeUiIcon("close"),
-                ),
-              ),
+              el("div", { style: { fontSize: "0.86rem" }, textContent: act.rationale }),
+              el("div", { className: act.wash_sale_warning ? "text-danger" : "muted", style: { fontSize: "0.82rem" }, textContent: act.tax_note }),
+              el("div", { className: "row-inline", style: { marginTop: "0.25rem" } }, execIn, noteIn),
             ),
-            el("div", { style: { fontSize: "0.86rem" }, textContent: act.rationale }),
-            el("div", { className: act.wash_sale_warning ? "text-danger" : "muted", style: { fontSize: "0.82rem" }, textContent: act.tax_note }),
-            el("div", { className: "row-inline", style: { marginTop: "0.25rem" } }, execIn, noteIn),
           ),
+          createCardActions({
+            primary: checklistPrimary,
+            overflow: checklistOverflow,
+            meta: makeOrderCopyChip(act),
+            ariaLabel: `Actions for ${actLabel} ${act.ticker}`,
+            moreLabel: `More actions for ${act.ticker}`,
+            className: "checklist-card-actions",
+          }),
         ),
       );
     }
