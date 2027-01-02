@@ -558,13 +558,16 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
         el(
           "td",
           { className: "holding-col-sleeve", "data-label": "Look-Through" },
-          el("button", {
-            type: "button",
-            className: "btn btn-sm lookthrough-btn",
-            title: "Edit look-through asset-class splits",
-            textContent: splitsSummary || "Classify...",
-            onClick: () => openClassifyDialog(r.primaryHolding),
-          }),
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-sm lookthrough-btn",
+              title: splitsSummary ? `${splitsSummary} — Edit look-through asset-class splits` : "Edit look-through asset-class splits",
+              onClick: () => openClassifyDialog(r.primaryHolding),
+            },
+            el("span", { className: "truncate", textContent: splitsSummary || "Classify..." }),
+          ),
         ),
         el("td", {
           className: "num holding-col-shares",
@@ -810,7 +813,7 @@ function _renderAccountsListBody() {
     const accountMenuItems = [
       {
         label: "Snapshot History",
-        icon: "archive",
+        icon: "history",
         onSelect: () => openSnapshotsDialog(acc),
       },
       {
@@ -853,7 +856,6 @@ function _renderAccountsListBody() {
           try {
             await api(`/api/accounts/${acc.id}`, { method: "DELETE" });
             await actions.refreshOverview();
-            showToast(`Deleted account "${acc.name}".`);
           } catch (err) {
             showToast(err.message, true);
           }
@@ -1000,7 +1002,6 @@ function _renderAccountsListBody() {
                     ? async () => {
                         await api(`/api/snapshots/${snapId}/holdings`, { method: "POST", body: backup });
                         await actions.refreshOverview();
-                        showToast(`Restored ${holdingLabel}.`, { tone: "ok" });
                       }
                     : null,
                 });
@@ -1057,13 +1058,16 @@ function _renderAccountsListBody() {
             el(
               "td",
               { className: "holding-col-sleeve", "data-label": "Look-Through" },
-              el("button", {
-                type: "button",
-                className: "btn btn-sm lookthrough-btn",
-                title: "Edit look-through asset-class splits",
-                textContent: splitsSummary || "Classify...",
-                onClick: () => openClassifyDialog(h),
-              }),
+              el(
+                "button",
+                {
+                  type: "button",
+                  className: "btn btn-sm lookthrough-btn",
+                  title: splitsSummary ? `${splitsSummary} — Edit look-through asset-class splits` : "Edit look-through asset-class splits",
+                  onClick: () => openClassifyDialog(h),
+                },
+                el("span", { className: "truncate", textContent: splitsSummary || "Classify..." }),
+              ),
             ),
             el("td", { className: "holding-col-tags", "data-label": "Tags" }, statusTagsCell),
             el("td", { className: "num holding-col-shares", "data-label": "Shares", textContent: h.shares != null ? Number(h.shares).toLocaleString("en-US", { maximumFractionDigits: 3 }) : "—" }),

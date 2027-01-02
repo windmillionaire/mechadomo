@@ -132,6 +132,31 @@ export function renderOverviewTab() {
     ov.pricing_mode === "live"
       ? `${fmtUsd(ov.live_delta_usd, true)} vs statements (${ov.live_priced_count}/${ov.total_quoted_eligible} live)`
       : "";
+  const totalValueUsd = Number(ov.total_value_usd || 0);
+  const allocationBaseUsd = Number(ov.allocation_base_usd ?? totalValueUsd);
+  const hasPortfolioValue = totalValueUsd > 0;
+  const hasAllocationBase = allocationBaseUsd > 0;
+  const driftKpi = !hasPortfolioValue
+    ? {
+        label: "Drift Status",
+        val: "No Holdings",
+        valClass: "muted",
+        sub: "Add holdings to measure drift against targets",
+      }
+    : !hasAllocationBase
+      ? {
+          label: "Core Drift Status",
+          val: "—",
+          valClass: "muted",
+          sub: "All holdings are carved-out Legacy",
+        }
+      : {
+          label: hasLegacy && ov.legacy_handling_mode === "carve_out" ? "Core Drift Status" : "Drift Status",
+          val: ov.drift_count > 0 ? `${ov.drift_count} Out of Band` : "On Target",
+          valClass: ov.drift_count > 0 ? "text-warm" : "text-ok",
+          sub: `Band: ±${ov.policy.drift_abs_threshold_pct}% abs / ±${ov.policy.drift_rel_threshold_pct}% rel`,
+        };
+
   const kpiCards = [
     {
       label: hasLegacy
@@ -148,12 +173,7 @@ export function renderOverviewTab() {
             (liveDeltaSub ? ` · ${liveDeltaSub}` : "")
           : liveDeltaSub || `${ov.accounts.length} account(s) · ${ov.holdings.length} holding(s)`) + outsideNote,
     },
-    {
-      label: hasLegacy && ov.legacy_handling_mode === "carve_out" ? "Core Drift Status" : "Drift Status",
-      val: ov.drift_count > 0 ? `${ov.drift_count} Out of Band` : "On Target",
-      valClass: ov.drift_count > 0 ? "text-warm" : "text-ok",
-      sub: `Band: ±${ov.policy.drift_abs_threshold_pct}% abs / ±${ov.policy.drift_rel_threshold_pct}% rel`,
-    },
+    driftKpi,
     hasTaxableBasis
       ? {
           label: "Taxable Unrealized G/L",
@@ -306,6 +326,7 @@ export function renderOverviewTab() {
       : "Statement-verified balances") + baseNote;
 
   renderAllocationBars($("overview-alloc-bars"), ov.allocations, {
+    isEmpty: !hasAllocationBase,
     onAskAdvisor: (bucket) => {
       actions.openAdvisorWithPrompt(
         `Analyze my ${bucket.name} allocation (currently ${fmtPct(bucket.actual_pct)} / ${fmtUsd(bucket.actual_usd)} vs target ${fmtPct(bucket.target_pct)}, drift ${fmtPct(bucket.drift_pct, true)} / ${fmtUsd(bucket.drift_usd, true)}). What is the most tax-efficient way to bring this bucket closer to target?`,

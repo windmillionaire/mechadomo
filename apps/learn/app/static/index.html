@@ -79,7 +79,7 @@
             <div id="advisor-context-subtitle" class="muted tiny truncate">Ask follow-ups or build interactive visuals</div>
           </div>
           <div class="advisor-header-actions">
-            <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh chat thread"><span>New</span></button>
+            <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh chat thread"><span>+ New</span></button>
             <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Guide" aria-label="Close AI Guide">
               <tb-icon name="close"></tb-icon>
             </button>
@@ -94,7 +94,7 @@
 
         <div id="advisor-messages" class="chat-messages" aria-live="polite"></div>
 
-        <div id="advisor-prompts" class="advisor-prompts tb-chip-bar"></div>
+        <div id="advisor-prompts" class="advisor-prompts"></div>
 
         <form id="advisor-form" class="chat-composer" autocomplete="off" aria-label="Message AI Guide">
           <label for="advisor-input" class="visually-hidden">Message AI Guide</label>
@@ -278,7 +278,7 @@
                   hidden
                   title="Share this topic with family"
                 >
-                  <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="3.5" r="2"/><circle cx="4" cy="8" r="2"/><circle cx="12" cy="12.5" r="2"/><path d="M5.8 7l4.4-2.5M5.8 9l4.4 2.5"/></svg>
+                  <tb-icon name="share"></tb-icon>
                   <span>Share</span>
                 </button>
               </div>
@@ -322,7 +322,7 @@
               <button type="button" id="finish-lesson-btn" class="btn btn-primary btn-block"><span>Finish Lesson</span></button>
               <div class="lesson-actions-grid">
                 <button type="button" id="start-quiz-btn" class="action-tile">
-                  <svg class="action-tile-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M6.3 6.2a1.8 1.8 0 0 1 3.4.6c0 1.2-1.7 1.5-1.7 2.4"/><circle cx="8" cy="11.5" r="0.6" fill="currentColor" stroke="none"/></svg>
+                  <tb-icon name="check"></tb-icon>
                   <span>Quick Quiz</span>
                 </button>
                 <button type="button" id="gen-cards-btn" class="action-tile btn-ai">
@@ -334,7 +334,7 @@
                   <span>Go Deeper</span>
                 </button>
                 <button type="button" id="lesson-recs-btn" class="action-tile">
-                  <svg class="action-tile-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.5h4.2a1.8 1.8 0 0 1 1.8 1.8v7.7a1.3 1.3 0 0 0-1.3-1.3H3zM13 3.5H8.8A1.8 1.8 0 0 0 7 5.3v7.7a1.3 1.3 0 0 1 1.3-1.3H13z"/></svg>
+                  <tb-icon name="bookmark"></tb-icon>
                   <span>Books &amp; Videos</span>
                 </button>
                 <button type="button" id="gen-illustration-btn" class="action-tile btn-ai">
@@ -343,7 +343,7 @@
                 </button>
                 <button type="button" id="build-artifact-btn" class="action-tile btn-ai">
                   <tb-icon name="robot"></tb-icon>
-                  <span>Interactive Visual</span>
+                  <span>Generate Visual</span>
                 </button>
               </div>
             </footer>
@@ -422,12 +422,18 @@
               </div>
             </div>
             <div id="atlas-filter-drawer" class="atlas-filter-drawer no-print">
-              <div id="atlas-domain-filters" class="domain-pills-scroll" role="group" aria-label="Filter by domain" hidden></div>
-              <div id="atlas-status-filters" class="domain-pills-scroll" role="group" aria-label="Filter by status">
-                <button type="button" class="tb-chip" data-atlas-status="" aria-pressed="true"><span>All</span></button>
-                <button type="button" class="tb-chip" data-atlas-status="reading" aria-pressed="false"><span>In progress</span></button>
-                <button type="button" class="tb-chip" data-atlas-status="shared" aria-pressed="false"><span>Shared</span></button>
-                <button type="button" class="tb-chip" data-atlas-status="deep" aria-pressed="false"><span>Deep</span></button>
+              <div id="atlas-domain-filter-row" class="atlas-filter-row" hidden>
+                <span class="atlas-filter-label" id="atlas-domain-filter-label">Domain</span>
+                <div id="atlas-domain-filters" class="domain-pills-scroll" role="group" aria-labelledby="atlas-domain-filter-label" hidden></div>
+              </div>
+              <div class="atlas-filter-row">
+                <span class="atlas-filter-label" id="atlas-status-filter-label">Status</span>
+                <div id="atlas-status-filters" class="domain-pills-scroll" role="group" aria-labelledby="atlas-status-filter-label">
+                  <button type="button" class="tb-chip" data-atlas-status="" aria-pressed="true"><span>All</span></button>
+                  <button type="button" class="tb-chip" data-atlas-status="reading" aria-pressed="false"><span>In progress</span></button>
+                  <button type="button" class="tb-chip" data-atlas-status="shared" aria-pressed="false"><span>Shared</span></button>
+                  <button type="button" class="tb-chip" data-atlas-status="deep" aria-pressed="false"><span>Deep</span></button>
+                </div>
               </div>
             </div>
             <div id="atlas-domain-rec-bar" class="atlas-domain-rec-bar no-print" hidden>
@@ -597,9 +603,7 @@
             title="Scroll to top"
             aria-disabled="true"
           >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M3.5 10L8 5.5 12.5 10"/>
-            </svg>
+            <tb-icon name="chevron-down" size="md" class="scroll-jump-up-icon"></tb-icon>
           </button>
           <button
             type="button"
@@ -609,23 +613,19 @@
             title="Scroll to bottom"
             aria-disabled="true"
           >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M3.5 6L8 10.5 12.5 6"/>
-            </svg>
+            <tb-icon name="chevron-down" size="md"></tb-icon>
           </button>
         </div>
       </main>
     </div>
 
-    <!-- Mobile Thumb-Zone Bottom Navigation (<= 960px) -->
-    <nav id="mobile-bottom-nav" class="tb-mobile-bottom-nav mobile-bottom-nav no-print" aria-label="Mobile navigation">
+    <!-- Mobile Thumb-Zone Bottom Navigation (<= 960px, compact single-row text-only) -->
+    <nav id="mobile-bottom-nav" class="tb-mobile-bottom-nav no-print" aria-label="Mobile navigation">
       <button type="button" class="bottom-nav-btn active" data-tab="explore" aria-current="page">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
-        <span>Explore</span>
+        <span class="tb-bnav-label"><span>Explore</span></span>
       </button>
       <button type="button" class="bottom-nav-btn" data-tab="atlas">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="7" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.3 6.6l7.2.4M7.3 8.1l3.6 7.7M16.7 9.1l-3.5 6.8"/></svg>
-        <span>Atlas</span>
+        <span class="tb-bnav-label"><span>Atlas</span></span>
       </button>
     </nav>
   </div>
@@ -779,12 +779,13 @@
       </div>
       <div class="tb-dialog-body form-stack">
         <p id="share-target-summary" class="share-target-summary"></p>
+        <p id="share-sample-note" class="share-sample-note muted tiny" hidden>Disabled in Sample Workspace.</p>
 
-        <div id="share-recipients-wrap" class="share-field-group">
+        <div id="share-recipients-wrap" class="share-field-group" hidden>
           <span class="field-label">Send to (optional)</span>
           <div id="share-recipients-list" class="tb-chip-bar"></div>
-          <p id="share-recipients-empty" class="muted tiny" hidden>Anyone signed into Learn can open the link below.</p>
         </div>
+        <p id="share-recipients-empty" class="share-recipients-empty muted tiny" hidden>Anyone signed into Learn can open the link below.</p>
 
         <label class="field-label" for="share-note-input">Note (optional)</label>
         <input

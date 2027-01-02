@@ -91,6 +91,7 @@ class ExperimentCheckinRequest(BaseModel):
     logged_time: str = ""
     variable_num: float | None = None
     note: str = ""
+    preserve_health: bool = False
 
 
 class ExperimentSessionCreateRequest(BaseModel):
@@ -441,6 +442,35 @@ def put_experiment_checkin(
     rt = get_runtime(request)
     tz = user_tz(rt, request, user["id"])
     day = validate_date(req.local_date, fallback=today_iso_in_tz(tz))
+    norm_status = str(req.status or "").strip().lower()
+    if req.preserve_health or norm_status == "health_note":
+        exp = rt.db.get_experiment(user["id"], experiment_id)
+        if not exp:
+            raise HTTPException(status_code=404, detail="Experiment not found.")
+        clean_note = str(req.note or "").strip()
+        if not clean_note:
+            existing = next(
+                (
+                    c
+                    for c in rt.db.list_experiment_checkins(user["id"], experiment_id=experiment_id)
+                    if str(c.get("local_date") or "")[:10] == day
+                ),
+                None,
+            )
+            if existing and str(existing.get("status") or "") == "health_note":
+                rt.db.delete_experiment_checkin(user["id"], experiment_id, day)
+            return {"checkin": None}
+        saved = rt.db.upsert_experiment_checkin(
+            user["id"],
+            experiment_id,
+            day,
+            "health_note",
+            clean_note,
+            helpful="",
+            logged_time="",
+            variable_num=None,
+        )
+        return {"checkin": saved}
     saved = rt.db.upsert_experiment_checkin(
         user["id"],
         experiment_id,
@@ -453,7 +483,7 @@ def put_experiment_checkin(
     )
     if not saved:
         raise HTTPException(status_code=404, detail="Experiment not found.")
-    if str(req.status or "").strip().lower() in {"done", "partial", "skipped"}:
+    if norm_status in {"done", "partial", "skipped"}:
         fire_focus_push_mark_done(rt, user["email"], day, slot=experiment_id.strip().lower())
     return {"checkin": saved}
 

@@ -32,6 +32,34 @@ export function makeRobotIcon(size = 14) {
   return tbIcon("robot", { size });
 }
 
+/**
+ * Keep horizontal overflow edge fades accurate on `.board-tabs` / `.h-scroll-fade`
+ * across scroll, resize, and split-pane layout changes.
+ * @param {HTMLElement | null} scroller
+ */
+export function wireHorizontalScrollFade(scroller) {
+  if (!scroller || scroller.dataset.scrollFadeWired === "1") return;
+  scroller.dataset.scrollFadeWired = "1";
+  const sync = () => {
+    const maxScroll = Math.max(0, (scroller.scrollWidth || 0) - (scroller.clientWidth || 0));
+    const sl = Math.abs(scroller.scrollLeft || 0);
+    if (maxScroll > 2 && sl > 4) scroller.setAttribute("data-tb-fade-s", "true");
+    else scroller.removeAttribute("data-tb-fade-s");
+    if (maxScroll > 2 && maxScroll - sl > 4) scroller.setAttribute("data-tb-fade-e", "true");
+    else scroller.removeAttribute("data-tb-fade-e");
+  };
+  scroller.addEventListener("scroll", sync, { passive: true });
+  if (typeof ResizeObserver === "function") {
+    const ro = new ResizeObserver(sync);
+    ro.observe(scroller);
+  }
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(sync);
+  } else {
+    sync();
+  }
+}
+
 // ── Editorial Badge Label Formatters (Consistent Title Case) ────────────
 
 const BOOKING_STATUS_LABELS = Object.freeze({

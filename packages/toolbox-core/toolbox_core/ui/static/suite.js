@@ -96,6 +96,7 @@ function supportsPositionArea() {
 function showPopoverSafe(el, source = null) {
   if (!el) return;
   el.removeAttribute("data-closing");
+  el.removeAttribute("data-instant-close");
   if (HAS_NATIVE_POPOVER && typeof el.showPopover === "function") {
     try {
       if (!el.matches(":popover-open")) {
@@ -119,11 +120,15 @@ function showPopoverSafe(el, source = null) {
 
 /**
  * @param {PopoverCapableElement | null | undefined} el
+ * @param {{ immediate?: boolean }} [opts]
  * @returns {void}
  */
-function hidePopoverSafe(el) {
+function hidePopoverSafe(el, { immediate = false } = {}) {
   if (!el) return;
   const finishHide = () => {
+    if (immediate) {
+      el.setAttribute("data-instant-close", "true");
+    }
     if (HAS_NATIVE_POPOVER && typeof el.hidePopover === "function") {
       try {
         if (el.matches(":popover-open")) el.hidePopover();
@@ -135,7 +140,7 @@ function hidePopoverSafe(el) {
     el.classList.remove(":popover-open");
   };
 
-  if (canTransitionTopLayerExit() && HAS_NATIVE_POPOVER) {
+  if (immediate || (canTransitionTopLayerExit() && HAS_NATIVE_POPOVER)) {
     finishHide();
     return;
   }
@@ -214,7 +219,10 @@ export function initSuiteSwitcher({
     const toggleEv = /** @type {ToggleEvent} */ (e);
     if (toggleEv.newState === "open") {
       popover.removeAttribute("data-closing");
+      popover.removeAttribute("data-instant-close");
       positionFallback();
+    } else {
+      popover.removeAttribute("data-instant-close");
     }
   };
   const onResize = rafThrottle(() => {
@@ -332,7 +340,7 @@ export function initSuiteSwitcher({
       stKbd.textContent = ",";
       settingsBtn.append(stMain, stKbd);
       settingsBtn.addEventListener("click", () => {
-        hidePopoverSafe(popover);
+        hidePopoverSafe(popover, { immediate: true });
         if (typeof onSettings === "function") {
           onSettings();
         } else {
@@ -361,7 +369,7 @@ export function initSuiteSwitcher({
         btn.append(kbd);
       }
       btn.addEventListener("click", () => {
-        hidePopoverSafe(popover);
+        hidePopoverSafe(popover, { immediate: true });
         if (typeof util.onClick === "function") util.onClick();
       });
       utilsSec.append(btn);
@@ -379,7 +387,7 @@ export function initSuiteSwitcher({
       smMain.append(tbIcon("flask", "md"), smLabel);
       sampleBtn.append(smMain);
       sampleBtn.addEventListener("click", () => {
-        hidePopoverSafe(popover);
+        hidePopoverSafe(popover, { immediate: true });
         void enterSampleWorkspace({
           role: "member",
           scenario: String(sampleState.default_scenario || ""),
@@ -401,7 +409,7 @@ export function initSuiteSwitcher({
     kbd.textContent = "?";
     shortcutsBtn.append(scMain, kbd);
     shortcutsBtn.addEventListener("click", () => {
-      hidePopoverSafe(popover);
+      hidePopoverSafe(popover, { immediate: true });
       if (typeof onShortcuts === "function") onShortcuts();
     });
     utilsSec.append(shortcutsBtn);
@@ -433,7 +441,7 @@ export function initSuiteSwitcher({
     loMain.append(tbIcon("logout", "md"), loLabel);
     logoutBtn.append(loMain);
     logoutBtn.addEventListener("click", () => {
-      hidePopoverSafe(popover);
+      hidePopoverSafe(popover, { immediate: true });
       if (typeof onLogout === "function") onLogout();
     });
     acctSec.append(logoutBtn);

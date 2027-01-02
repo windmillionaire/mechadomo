@@ -259,6 +259,25 @@
     grid-column: 1 / -1;
   }
 
+  .grid-2:has(> .card-span-full) {
+    grid-template-columns: 1fr;
+  }
+
+  @supports not selector(:has(*)) {
+    .grid-2.grid-2-stacked {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  @container main-pane (inline-size >= 740px) {
+    .grid-2:has(> .card-span-full) .donut-legend,
+    .grid-2.grid-2-stacked .donut-legend {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.25rem 1.25rem;
+    }
+  }
+
   .grid-3 {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
@@ -397,7 +416,9 @@
   .alloc-bar-name {
     display: inline-flex;
     align-items: center;
-    gap: 0.45rem;
+    flex-wrap: wrap;
+    min-inline-size: 0;
+    gap: 0.25rem 0.45rem;
   }
 
   .alloc-bar-nums {
@@ -835,9 +856,9 @@
   }
 
   .account-pill-tag {
-    max-inline-size: 145px;
-    font-size: 0.72rem;
-    padding: 0.16rem 0.42rem;
+    max-inline-size: 240px;
+    font-size: 0.74rem;
+    padding: 0.18rem 0.48rem;
   }
 
   .account-pill-btn:hover {
@@ -895,8 +916,20 @@
   }
 
   .guardrail-card .row-between > strong {
-    min-width: 0;
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    overflow-wrap: break-word;
     line-height: 1.3;
+  }
+
+  .guardrail-card .pill,
+  .alloc-bar-head .pill,
+  .review-step-head .pill,
+  .checklist-meta .pill,
+  .holding-status-tags .pill {
+    flex-shrink: 0;
+    overflow: visible;
+    text-overflow: clip;
   }
 
   /* Compact Table Extensions over Shared .table-wrapper.stackable */
@@ -950,6 +983,8 @@
 
   .holding-mobile-head-val,
   .holding-mobile-meta,
+  .holdings-mobile-actions,
+  .holdings-mobile-add-account-btn,
   .holdings-mobile-import-btn,
   .holdings-mobile-filters-btn {
     display: none;
@@ -971,18 +1006,31 @@
   }
 
   .holdings-consolidated-table tbody th {
-    min-width: 76px;
-    max-width: 118px;
+    min-width: 84px;
+    max-width: 165px;
   }
 
   .holdings-consolidated-table .account-pill-tag {
-    max-inline-size: 98px;
+    max-inline-size: 260px;
+    white-space: normal;
+    line-height: 1.28;
+    text-align: start;
   }
 
   .holdings-consolidated-table .lookthrough-btn {
-    max-width: 88px;
-    font-size: 0.7rem;
-    padding: 0.16rem 0.32rem;
+    max-inline-size: 210px;
+    font-size: 0.72rem;
+    padding: 0.18rem 0.42rem;
+  }
+
+  @container (width >= 820px) {
+    .holdings-consolidated-table tbody th {
+      max-width: 190px;
+    }
+
+    .holdings-consolidated-table .lookthrough-btn {
+      max-inline-size: 240px;
+    }
   }
 
   /* Compact inline table-row actions on desktop; morphs to flush .tb-card-actions on stacked cards (<560px) */
@@ -1084,11 +1132,20 @@
 
   .lookthrough-btn {
     font-size: 0.74rem;
-    padding: 0.22rem 0.45rem;
-    white-space: normal;
+    padding: 0.22rem 0.5rem;
+    white-space: nowrap;
     text-align: left;
     line-height: 1.25;
-    max-width: 120px;
+    max-inline-size: 240px;
+    overflow: hidden;
+  }
+
+  .lookthrough-btn > span {
+    display: block;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   @media (pointer: fine) {
@@ -1476,6 +1533,7 @@
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
     gap: 0.75rem;
+    align-items: end;
   }
 
   .form-grid > .field {
@@ -1489,6 +1547,12 @@
   .whatif-form-grid {
     grid-template-columns: repeat(auto-fit, minmax(min(195px, 100%), 1fr));
     align-items: end;
+  }
+
+  .whatif-form-grid select {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .form-grid-2 {
@@ -1546,7 +1610,7 @@
     background: color-mix(in oklab, var(--surface-2) 45%, var(--surface));
     padding: 0.72rem 0.8rem;
     display: grid;
-    grid-template-columns: auto minmax(140px, 1.3fr) minmax(140px, 1.2fr) 110px auto;
+    grid-template-columns: auto minmax(0, 0.9fr) minmax(0, 0.95fr) minmax(0, 1.35fr) 96px auto;
     gap: 0.6rem;
     align-items: end;
   }
@@ -1597,17 +1661,17 @@
   }
 
   .bucket-field-name {
-    grid-column: 2 / 4;
+    grid-column: 2 / 5;
     grid-row: 1;
   }
 
   .bucket-field-pct {
-    grid-column: 4;
+    grid-column: 5;
     grid-row: 1;
   }
 
   .bucket-row-actions {
-    grid-column: 5;
+    grid-column: 6;
     grid-row: 1;
     display: inline-flex;
     align-items: center;
@@ -1640,18 +1704,59 @@
   }
 
   .bucket-field-proxies {
-    grid-column: 4;
+    grid-column: 4 / 6;
     grid-row: 2;
   }
 
   .bucket-flyer-toggle {
-    grid-column: 5;
+    grid-column: 6;
     grid-row: 2;
     cursor: pointer;
     font-size: 0.82rem;
     min-block-size: max(38px, var(--target-size));
     justify-content: space-between;
     white-space: nowrap;
+  }
+
+  @container main-pane (680px <= inline-size < 880px) {
+    .bucket-editor-row {
+      grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) 96px auto;
+    }
+
+    .bucket-field-name {
+      grid-column: 2 / 4;
+      grid-row: 1;
+    }
+
+    .bucket-field-pct {
+      grid-column: 4;
+      grid-row: 1;
+    }
+
+    .bucket-row-actions {
+      grid-column: 5;
+      grid-row: 1;
+    }
+
+    .bucket-field-parent {
+      grid-column: 1 / 3;
+      grid-row: 2;
+    }
+
+    .bucket-field-tax {
+      grid-column: 3;
+      grid-row: 2;
+    }
+
+    .bucket-flyer-toggle {
+      grid-column: 4 / 6;
+      grid-row: 2;
+    }
+
+    .bucket-field-proxies {
+      grid-column: 1 / 6;
+      grid-row: 3;
+    }
   }
 
   .bucket-color-input {
@@ -1910,21 +2015,6 @@
     align-items: center;
     gap: 0.35rem;
     flex-shrink: 0;
-  }
-
-  .advisor-prompts {
-    flex-shrink: 0;
-    padding: 0.42rem 0.75rem;
-    border-top: 1px solid var(--border);
-    display: flex;
-    gap: 0.35rem;
-    overflow-x: auto;
-    scrollbar-width: thin;
-  }
-
-  .advisor-prompts .btn-sm {
-    padding: 0.24rem 0.52rem;
-    font-size: 0.77rem;
   }
 
   .advisor-composer {
@@ -3198,12 +3288,15 @@
 
     .alloc-bar-head {
       flex-wrap: nowrap;
-      align-items: baseline;
+      align-items: flex-start;
       gap: 0.4rem;
     }
 
     .alloc-bar-name {
+      flex: 1 1 auto;
+      flex-wrap: wrap;
       min-inline-size: 0;
+      gap: 0.25rem 0.4rem;
     }
 
     .alloc-bar-name .swatch {
@@ -3265,10 +3358,10 @@
 
     .holdings-view-row {
       inline-size: 100%;
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
       gap: 0.5rem;
-      align-items: center;
     }
 
     .holdings-view-segmented {
@@ -3277,9 +3370,18 @@
       inline-size: 100%;
     }
 
+    .holdings-mobile-actions {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.5rem;
+      inline-size: 100%;
+    }
+
+    .holdings-mobile-add-account-btn,
     .holdings-mobile-import-btn,
     .holdings-mobile-filters-btn {
       display: inline-flex;
+      justify-content: center;
       min-block-size: 44px;
       padding-inline: 0.75rem;
     }

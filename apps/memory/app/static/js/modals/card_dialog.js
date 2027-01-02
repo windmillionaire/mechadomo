@@ -128,10 +128,6 @@ function renderExtractedBatch(extracted) {
         body: { deck: extracted.deck || "General", cards },
       });
       closeDialog($("card-dialog"));
-      showToast(`Saved ${cards.length} cards to “${extracted.deck || "General"}”.`, {
-        tone: "ok",
-        durationMs: 2600,
-      });
       await actions.refreshAll?.();
     } catch (err) {
       showToast(err?.message || "Could not save extracted cards.", { tone: "danger" });
@@ -332,16 +328,13 @@ export function initCardDialogEvents() {
             body: fd,
           });
         }
-        showToast("Card updated.", { tone: "ok", durationMs: 2200 });
       } else if (_pendingFile) {
         const fd = new FormData();
         fd.append("payload_json", JSON.stringify(payload));
         fd.append("file", _pendingFile);
         await apiJson("/api/cards", { method: "POST", body: fd });
-        showToast(`Saved card to “${deck}”.`, { tone: "ok", durationMs: 2200 });
       } else {
         await apiJson("/api/cards", { method: "POST", body: payload });
-        showToast(`Saved card to “${deck}”.`, { tone: "ok", durationMs: 2200 });
       }
       closeDialog($("card-dialog"));
       await actions.refreshAll?.();

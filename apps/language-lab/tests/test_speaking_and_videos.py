@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import threading
@@ -1185,3 +1186,186 @@ console.log("SPEAK_LOOP_OK");
     )
     assert proc.returncode == 0, f"Speak loop Node test failed:\n{proc.stderr}\n{proc.stdout}"
     assert "SPEAK_LOOP_OK" in proc.stdout
+
+
+def test_round2_language_watch_cards_and_speak_empty_state() -> None:
+    """Round 2 #25 & #27: compact Watch fallback strip, full-width 2-button Watch footer, single <main>, Speak empty CTA, no raw YOUTUBE_API_KEY, deduped Shortcuts."""
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    watch_js = (static_dir / "js" / "views" / "watch.js").read_text(encoding="utf-8")
+
+    # Finding #27: Single <main>, no raw YOUTUBE_API_KEY in user-facing UI, deduped Toggle AI Tutor shortcut
+    assert '<section id="auth-view" class="auth-gate auth-view" hidden>' in html
+    assert html.count("<main") == 1
+    assert "YOUTUBE_API_KEY" not in html
+    assert "YOUTUBE_API_KEY" not in watch_js
+    assert app_js.count("Toggle AI Tutor") == 1
+    assert 'id="speak-empty-profile-card"' in html
+    assert "Create Language Profile" in html
+
+    # Finding #25: Compact fallback strip & full-width 2-button desktop Watch card footer
+    assert ".video-thumb-btn.is-fallback" in css
+    assert ".video-card > .tb-card-actions > .tb-card-act" in css
+    assert ".video-card > .tb-card-actions > .tb-card-act:last-child" in css
+    assert "video-thumb-title" not in watch_js
+
+    watch_url = (static_dir / "js" / "views" / "watch.js").as_uri()
+    speak_url = (static_dir / "js" / "views" / "speak.js").as_uri()
+    state_url = (static_dir / "js" / "state.js").as_uri()
+
+    script = f"""
+import assert from "node:assert/strict";
+import module from "node:module";
+
+const mockToolboxUi = `
+export function createQueryEpoch() {{
+  let seq = 0;
+  return {{ next() {{ const id = ++seq; return {{ isCurrent: () => id === seq, signal: undefined }}; }} }};
+}}
+export function createCardActions({{ primary = [], ariaLabel = "Card actions" }} = {{}}) {{
+  const bar = globalThis.document.createElement("div");
+  bar.className = "tb-card-actions";
+  bar.setAttribute("role", "group");
+  bar.setAttribute("aria-label", ariaLabel);
+  for (const act of primary) {{
+    if (!act || act.hidden) continue;
+    const btn = globalThis.document.createElement("button");
+    btn.className = "tb-card-act" + (act.variant ? " is-" + act.variant : "");
+    btn.textContent = act.label;
+    bar.append(btn);
+  }}
+  return bar;
+}}
+export function preserveViewportState(_s, fn) {{ fn?.(); }}
+export function scrollIntoViewSafe() {{}}
+export function openRememberDialog() {{}}
+export function showToast() {{}}
+export function showUndoToast() {{}}
+export function swapPanel(_r, fn) {{ fn?.(); }}
+export function tbIcon(name) {{ const s = globalThis.document.createElement("span"); s.dataset.icon = name; return s; }}
+export function formatModelLabel(m) {{ return String(m || ""); }}
+export function getTimezoneHeaders() {{ return {{}}; }}
+export function getEffectiveTimezone() {{ return "UTC"; }}
+export function syncTimezoneCookie() {{}}
+`;
+
+module.registerHooks({{
+  resolve(specifier, context, nextResolve) {{
+    if (specifier === "toolbox-ui") {{
+      return {{ url: "data:text/javascript," + encodeURIComponent(mockToolboxUi), shortCircuit: true }};
+    }}
+    return nextResolve(specifier, context);
+  }},
+}});
+
+class FakeEl {{
+  constructor(tag, id = "") {{
+    this.tagName = tag.toUpperCase();
+    this.id = id;
+    this.className = "";
+    this.hidden = false;
+    this.textContent = "";
+    this.children = [];
+    this.dataset = {{}};
+    this.style = {{}};
+    this.attrs = new Map();
+    this.classList = {{
+      _set: new Set(),
+      add(c) {{ this._set.add(c); }},
+      remove(c) {{ this._set.delete(c); }},
+      contains(c) {{ return this._set.has(c); }},
+      toggle(c, f) {{ if (f) this._set.add(c); else this._set.delete(c); }},
+    }};
+  }}
+  setAttribute(k, v) {{ this.attrs.set(k, String(v)); }}
+  getAttribute(k) {{ return this.attrs.get(k) ?? null; }}
+  append(...nodes) {{ for (const n of nodes) this.children.push(n); }}
+  replaceChildren(...nodes) {{ this.children = [...nodes]; }}
+  addEventListener() {{}}
+  querySelector() {{ return null; }}
+  querySelectorAll() {{ return []; }}
+  get childElementCount() {{ return this.children.length; }}
+  allText() {{
+    return [this.textContent, ...this.children.map((c) => (typeof c.allText === "function" ? c.allText() : ""))].filter(Boolean).join(" ");
+  }}
+}}
+
+const byId = new Map();
+for (const id of [
+  "video-curate-row", "watch-mobile-triggers", "watch-curate-hint", "video-curate-chips",
+  "watch-mobile-curate-chips", "video-count-meta", "video-grid",
+  "panel-speak", "speak-empty-profile-card", "speak-stage-card", "speak-columns-grid",
+  "speak-prompt-box", "speak-free-inputs", "speak-model-normal-btn", "speak-model-slow-btn",
+  "speak-stage-title", "speak-trajectory-wrap", "speak-trajectory-badge", "speak-hear-first-btn",
+  "speak-first-expired-note", "speak-drill-filter-btn", "speak-drill-filter-label",
+  "drills-list", "trouble-spots-list", "speak-trouble-hint", "recent-attempts-list",
+]) {{
+  byId.set(id, new FakeEl("div", id));
+}}
+
+globalThis.document = {{
+  getElementById: (id) => byId.get(id) ?? null,
+  createElement: (tag) => new FakeEl(tag),
+  querySelector: () => null,
+  querySelectorAll: () => [],
+}};
+globalThis.window = {{ setTimeout: () => 1, clearTimeout: () => {{}} }};
+
+const {{ renderWatchTab }} = await import({json.dumps(watch_url)});
+const {{ renderSpeakTab }} = await import({json.dumps(speak_url)});
+const {{ state }} = await import({json.dumps(state_url)});
+
+// Watch card with synthetic youtube_id renders compact strip without repeating title or channel
+state.videos = [
+  {{
+    id: "vid_1",
+    youtube_id: "sample_vid_01",
+    title: "Street Tacos in Oaxaca",
+    channel: "Cocina Viva",
+    dialect_tag: "es-MX",
+    topic_tag: "Food",
+    duration_sec: 195,
+    breakdown: {{ key_phrases: [{{ phrase: "Hola" }}] }},
+  }},
+];
+renderWatchTab();
+const card = byId.get("video-grid").children[0];
+const thumbBtn = card.children[0];
+assert.equal(thumbBtn.classList.contains("is-fallback"), true);
+const fallbackText = thumbBtn.allText();
+assert.ok(fallbackText.includes("es-MX · Food"));
+assert.ok(fallbackText.includes("3:15"));
+assert.equal(fallbackText.includes("Street Tacos in Oaxaca"), false, "Fallback strip must not repeat full video title");
+assert.equal(fallbackText.includes("Cocina Viva"), false, "Fallback strip must not repeat channel name");
+
+// Speak tab with 0 profiles shows empty-state CTA card and hides bare sections
+state.profile = null;
+state.profiles = [];
+renderSpeakTab();
+assert.equal(byId.get("speak-empty-profile-card").hidden, false);
+assert.equal(byId.get("speak-stage-card").hidden, true);
+assert.equal(byId.get("speak-columns-grid").hidden, true);
+
+// Once a profile exists, Speak tab shows stage + columns and hides empty-state card
+state.profile = {{ id: "p1", name: "Spanish", spoken_dialect: "es-MX" }};
+state.profiles = [state.profile];
+state.drills = [];
+state.troubleSpots = [];
+state.attempts = [];
+renderSpeakTab();
+assert.equal(byId.get("speak-empty-profile-card").hidden, true);
+assert.equal(byId.get("speak-stage-card").hidden, false);
+assert.equal(byId.get("speak-columns-grid").hidden, false);
+console.log("ROUND2_LANGUAGE_OK");
+"""
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Round 2 language Node test failed:\n{proc.stderr}\n{proc.stdout}"
+    assert "ROUND2_LANGUAGE_OK" in proc.stdout
+

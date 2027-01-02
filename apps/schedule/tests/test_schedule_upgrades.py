@@ -378,6 +378,52 @@ def test_schedule_upgrades_markup_css_and_core4_primitives(tmp_path: Path) -> No
     assert "border-left:" not in task_card_block.group(0)
     assert "border-inline-start: 3px" not in task_card_block.group(0)
 
+    # Playtest Wave fixes: X6 Advisor boot-closed / + New / thread bar / stacked starter cards / sticky height
+    advisor_js = (STATIC_DIR / "js" / "advisor.js").read_text(encoding="utf-8")
+    assert 'id="workspace-layout" class="workspace-layout advisor-collapsed"' in html
+    assert 'id="chat-reset-btn"' in html and "><span>+ New</span></button>" in html
+    assert "<span>New Chat</span>" not in html
+    assert 'id="advisor-prompts" class="advisor-prompts">' in html
+    assert "hideThreadBarWhenSingle: false" in advisor_js
+    assert "grid-template-rows: minmax(0, 1fr);" in css
+
+    # 8.45: Mobile .lbl-full uses visually-hidden clip-path instead of display: none
+    mobile_lbl_block = re.search(r"@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*?\.lbl-full\s*\{[^}]*\}", css)
+    assert mobile_lbl_block is not None
+    assert "clip-path: inset(50%)" in mobile_lbl_block.group(0)
+    assert "display: none" not in mobile_lbl_block.group(0)
+
+    # R2 Findings #16, #18, #19: single <main>, sticky/clip desktop advisor height lock,
+    # single-row 7-col weekday pills in New Routine, and explicit aria-label on responsive buttons
+    assert len(re.findall(r"<main\b", html)) == 1
+    assert '<section id="auth-view" class="auth-gate" hidden>' in html
+    assert "calc(var(--tb-vv-height, 100dvh) - var(--topbar-min-h, 54px) - var(--tb-sample-banner-h, 0px))" in css
+    assert re.search(r"\.wd-pills\s*\{[^}]*repeat\(7,\s*minmax\(0,\s*1fr\)\)", css, re.DOTALL)
+    for btn_id in (
+        "today-adjust-btn",
+        "today-print-btn",
+        "today-wrapup-btn",
+        "today-rebalance-btn",
+        "plan-reset-btn",
+        "plan-to-step2-btn",
+        "rhythm-apply-btn",
+        "preset-new-btn",
+    ):
+        btn_tag = re.search(rf'<button[^>]*id="{btn_id}"[^>]*>', html)
+        assert btn_tag is not None and 'aria-label="' in btn_tag.group(0), btn_id
+    today_js = (STATIC_DIR / "js" / "views" / "today.js").read_text(encoding="utf-8")
+    assert 'wrapupBtn.setAttribute("aria-label", wrapupFullText)' in today_js
+
+    # 8.48 & 8.50: Desktop & mobile grouped preset summaries, full buffer copy, Overplanned legend,
+    # right-aligned split modal footer, 7-col Adjust Day chips, and Wrap-Up textarea
+    assert ".preset-week-strip" not in css
+    assert re.search(r"%\s*buf\b", routine_js) is None
+    assert "rhythm-key-strain" in html and ".rhythm-key-strain" in css
+    assert re.search(r"\.modal-foot-right\s*\{[^}]*margin-inline-start:\s*auto;", css, re.DOTALL)
+    assert re.search(r"#dd-mins-chips\s*\{[^}]*repeat\(7,\s*minmax\(0,\s*1fr\)\)", css, re.DOTALL)
+    assert re.search(r'<textarea[^>]*id="wrapup-tmrw-note"', html) is not None
+    assert 'id="pd-anchor-preview" class="anchor-preview" hidden' in html
+
 
 def test_schedule_frontend_helpers_via_node() -> None:
     dom_path = STATIC_DIR / "js" / "dom.js"
@@ -752,6 +798,10 @@ routineMod.renderRoutineView();
 const presetCards = presetsGrid.findAll((n) => String(n.className || "").split(/\\s+/).includes("preset-card"));
 assert.equal(presetCards.length, 2);
 assert.equal(presetCards[0].tagName, "ARTICLE");
+assert.equal(presetCards[0].findAll((n) => n.className.includes("preset-week-groups")).length, 1);
+assert.equal(presetCards[0].findAll((n) => n.className.includes("preset-week-strip")).length, 0);
+const badgeText0 = presetCards[0].findAll((n) => n.className.includes("badge"))[0].textContent;
+assert.equal(badgeText0, "Active · 20% buffer");
 const activeBar = presetCards[0].findAll((n) => n.className.includes("tb-card-actions"))[0];
 assert.ok(activeBar);
 assert.equal(activeBar.findAll((n) => n.className.includes("tb-card-actions-meta")).length, 1);
@@ -795,16 +845,55 @@ const todayMoreA = todayBarA.findAll((n) => n.className.includes("tb-card-act-mo
 assert.ok(todayMoreA);
 const menuA = todayMoreA._overflowItems().filter((i) => !i.divider);
 assert.deepEqual(
-  menuA.map((i) => [i.label, i.icon, Boolean(i.disabled), i.tone || "default"]),
+  menuA.map((i) => [i.label, i.icon || "", Boolean(i.disabled), i.tone || "default"]),
   [
     ["Move…", "chevron-right", false, "default"],
-    ["Move up", "arrow-left", true, "default"],
-    ["Move down", "arrow-right", false, "default"],
+    ["Move up", "arrow-up", true, "default"],
+    ["Move down", "arrow-down", false, "default"],
     ["Edit", "edit", false, "default"],
     ["Delete", "trash", false, "danger"],
   ],
 );
 state.expandedSlotTaskId = "";
+
+// 6. 8.46: Preset dialog hides empty anchor preview when adding a block and blocks saving untitled rows
+const pdRows = new MiniDomNode("div");
+const pdPreview = new MiniDomNode("div");
+const pdDialog = new MiniDomNode("dialog");
+const pdTitle = new MiniDomNode("h2");
+const pdId = new MiniDomNode("input");
+const pdName = new MiniDomNode("input");
+const pdBuf = new MiniDomNode("input");
+const pdDel = new MiniDomNode("button");
+domById.set("preset-dialog", pdDialog);
+domById.set("preset-dialog-title", pdTitle);
+domById.set("pd-id", pdId);
+domById.set("pd-name", pdName);
+domById.set("pd-buffer", pdBuf);
+domById.set("pd-delete-btn", pdDel);
+domById.set("pd-anchor-rows", pdRows);
+domById.set("pd-anchor-preview", pdPreview);
+for (let i = 0; i < 7; i += 1) {{
+  domById.set(`pd-wd-${{i}}`, new MiniDomNode("input"));
+  domById.set(`pd-wd-net-${{i}}`, new MiniDomNode("span"));
+}}
+routineMod.openPresetDialog(null);
+assert.equal(pdPreview.hidden, true);
+assert.equal(pdRows.findAll((n) => n.className.includes("anchor-empty-hint")).length, 1);
+
+routineMod.addPresetAnchorRow();
+assert.equal(pdRows.findAll((n) => n.className.includes("anchor-empty-hint")).length, 0);
+assert.equal(pdPreview.hidden, true);
+const addedTimes = pdRows.findAll((n) => n.className.includes("anchor-time-input"));
+assert.equal(addedTimes.length, 2);
+assert.equal(addedTimes[0].value, "09:00");
+assert.equal(addedTimes[1].value, "12:00");
+
+let fetchCalled = false;
+globalThis.fetch = async () => {{ fetchCalled = true; return {{ ok: true, status: 200, headers: {{ get: () => "application/json" }}, json: async () => ({{}}) }}; }};
+pdName.value = "Exam Week";
+await routineMod.savePresetDialog({{ preventDefault() {{}} }});
+assert.equal(fetchCalled, false, "Untitled recurring block must not be silently dropped on save");
 
 // Carryover card: flush .tb-card-actions (Today primary + Tomorrow + overflow Backlog/Drop)
 const stripEl = new MiniDomNode("section");

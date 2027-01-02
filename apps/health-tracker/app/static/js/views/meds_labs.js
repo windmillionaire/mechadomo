@@ -282,44 +282,28 @@ export function renderLabsTable() {
     ];
     /** @type {import("toolbox-ui").ActionMenuItem[]} */
     const overflowItems = [];
-
     if (lb.attachment_name) {
-      primaryActions.push({
+      overflowItems.push({
         label: "PDF",
         icon: "external",
         href: `/api/labs/files/${encodeURIComponent(lb.attachment_name)}`,
         target: "_blank",
-        title: "View saved lab report",
       });
-      overflowItems.push(
-        {
-          label: "Edit",
-          icon: "edit",
-          onSelect: () => openEditLabDialog(lb),
-        },
-        { divider: true },
-        {
-          label: "Delete",
-          icon: "trash",
-          tone: "danger",
-          onSelect: handleDeleteLab,
-        },
-      );
-    } else {
-      primaryActions.push(
-        {
-          label: "Edit",
-          icon: "edit",
-          onClick: () => openEditLabDialog(lb),
-        },
-        {
-          label: "Delete",
-          icon: "trash",
-          variant: "danger",
-          onClick: handleDeleteLab,
-        },
-      );
     }
+    overflowItems.push(
+      {
+        label: "Edit",
+        icon: "edit",
+        onSelect: () => openEditLabDialog(lb),
+      },
+      { divider: true },
+      {
+        label: "Delete",
+        icon: "trash",
+        tone: "danger",
+        onSelect: handleDeleteLab,
+      },
+    );
 
     return createCardActions({
       ariaLabel: `Actions for ${lb.biomarker}`,
@@ -451,7 +435,7 @@ export function renderLabsTable() {
 
   // Compact narrow-viewport sort chip bar (shown only when @container < 560px hides thead)
   const mobileSortBar = document.createElement("div");
-  mobileSortBar.className = "tb-chip-bar h-scroll-fade labs-mobile-sort";
+  mobileSortBar.className = "tb-chip-bar labs-mobile-sort";
   mobileSortBar.setAttribute("role", "group");
   mobileSortBar.setAttribute("aria-label", "Sort lab results");
   const mobileSortLbl = document.createElement("span");
@@ -1483,7 +1467,6 @@ function buildTrialLifecycleSection(linkedTrial, med) {
           method: "PATCH",
           body: JSON.stringify({ planned_end_date: nextEnd }),
         });
-        showToast(`Extended trial by +${extDays} days (ends ${fmtShortMonthDay(nextEnd)})`, { tone: "ok" });
         await loadAllData();
       } catch (err) {
         extBtn.disabled = false;
@@ -1624,7 +1607,6 @@ function buildTrialLifecycleSection(linkedTrial, med) {
               outcome_notes: linkedTrial.outcome_notes || "",
             }),
           });
-          showToast(`Graduated "${linkedTrial.title}" to Proven`, { tone: "ok" });
         } else {
           await apiJson(`/api/interventions/${linkedTrial.id}`, {
             method: "PATCH",
@@ -1638,9 +1620,6 @@ function buildTrialLifecycleSection(linkedTrial, med) {
               method: "PATCH",
               body: JSON.stringify({ active: false, ended_on: localIsoDate() }),
             });
-            showToast(`Archived trial & stopped ${med.name}`, { tone: "info" });
-          } else {
-            showToast(`Archived trial "${linkedTrial.title}"`, { tone: "info" });
           }
         }
         state.medInlineForm = { id: null, kind: null, trialId: null };
@@ -2004,6 +1983,14 @@ export function openMedDoseResponse(medId, preferredStepDate = "") {
   });
 }
 
+export function syncMedsTabBadge(activeCount) {
+  const medsBadge = $("badge-meds-count");
+  if (!medsBadge) return;
+  const count = Math.max(0, Number(activeCount) || 0);
+  (medsBadge.querySelector("span") || medsBadge).textContent = String(count);
+  medsBadge.hidden = count === 0;
+}
+
 export function renderMedsLabsProfile(prof) {
   const medsEl = $("meds-list");
   medsEl.replaceChildren();
@@ -2021,8 +2008,9 @@ export function renderMedsLabsProfile(prof) {
     }
   }
 
-  // Update 3-tile Regimen Summary strip & filter chip counts
+  // Update 3-tile Regimen Summary strip, tab badge & filter chip counts
   const activeMedsAll = visibleMeds.filter((m) => m.active);
+  syncMedsTabBadge(activeMedsAll.length);
   renderRegimenSummaryStrip(activeMedsAll, trialsByRegimen);
 
   const anyLogDates = new Set();
@@ -2162,7 +2150,6 @@ export function renderMedsLabsProfile(prof) {
           method: "PATCH",
           body: JSON.stringify({ active: !m.active, ended_on: m.active ? localIsoDate() : "" }),
         });
-        showToast(m.active ? `Stopped ${m.name}` : `Reactivated ${m.name}`, { tone: "info" });
         await loadAllData();
       } catch (err) {
         showToast(`Could not update medication: ${err.message}`, { tone: "danger" });
@@ -2276,7 +2263,6 @@ export function renderMedsLabsProfile(prof) {
                 `/api/meds/${encodeURIComponent(m.id)}/dose-history/${encodeURIComponent(step.id)}`,
                 { method: "DELETE" },
               );
-              showToast(`Removed dose step (${stepLabel})`, { tone: "info" });
               await loadAllData();
             } catch (err) {
               rmBtn.disabled = false;
@@ -2484,10 +2470,10 @@ export function renderMedsLabsProfile(prof) {
     ];
     if (m.active) {
       primaryActions.push({
-        label: isFormDose ? "Close" : "Log Dose",
+        label: isFormDose ? "Close" : "Change Dose",
         active: isFormDose,
         pressed: isFormDose,
-        title: isFormDose ? "Close dose change form" : "Log dose change",
+        title: isFormDose ? "Close dose change form" : "Record dose change or titration",
         onClick: () => {
           state.medInlineForm = isFormDose
             ? { id: null, kind: null, trialId: null }
@@ -2614,7 +2600,6 @@ export function renderMedsLabsProfile(prof) {
               }),
             });
             state.medInlineForm = { id: null, kind: null, trialId: null };
-            showToast(`Logged dose change for ${m.name} (${nextDose})`, { tone: "ok" });
             await loadAllData();
           } catch (err) {
             saveBtn.disabled = false;
@@ -2750,7 +2735,6 @@ export function renderMedsLabsProfile(prof) {
               }),
             });
             state.medInlineForm = { id: null, kind: null, trialId: null };
-            showToast(`Linked "${m.name}" to trial`, { tone: "ok" });
             await loadAllData();
           } catch (err) {
             startBtn.disabled = false;
@@ -3167,11 +3151,13 @@ export function renderDoctorSummary(doc) {
         tdName.append(st);
       }
       const tdDose = document.createElement("td");
+      tdDose.className = "num doctor-dose-cell";
       tdDose.textContent = m.dose || "—";
       const tdSched = document.createElement("td");
+      tdSched.className = "doctor-sched-cell";
       tdSched.textContent = formatMedScheduleLabel(m.schedule_slot, m.schedule_day);
       const tdAdh = document.createElement("td");
-      tdAdh.className = "num";
+      tdAdh.className = "num doctor-adh-cell";
       tdAdh.textContent =
         m.schedule_slot === "prn"
           ? "As needed"
@@ -3230,7 +3216,7 @@ export function renderDoctorSummary(doc) {
       for (const lb of labs) {
         const tr = document.createElement("tr");
         const tdDate = document.createElement("td");
-        tdDate.className = "num";
+        tdDate.className = "num doctor-nowrap";
         tdDate.textContent = lb.test_date || "";
         const tdBio = document.createElement("td");
         const bioStrong = document.createElement("strong");

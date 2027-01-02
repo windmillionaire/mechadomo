@@ -865,3 +865,95 @@ def test_option_refine_create_and_existing_pass(tmp_path: Path) -> None:
     assert not (STATIC_DIR / "js" / "views" / "quick_compare.js").exists()
     assert "refineAndAddOption" in opt_js and "refineExistingOption" in opt_js
     assert "refineAndAddPriority" in opt_js
+
+
+def test_decisions_playtest_fixes_x5_x6_x8_and_7_42_to_7_44() -> None:
+    """Verify X5/X6/X8 and 7.42-7.44 playtest fixes stay locked against regressions."""
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    css = (STATIC_DIR / "styles.css").read_text(encoding="utf-8")
+    advisor_js = (STATIC_DIR / "js" / "advisor.js").read_text(encoding="utf-8")
+    events_js = (STATIC_DIR / "js" / "events.js").read_text(encoding="utf-8")
+    scoring_js = (STATIC_DIR / "js" / "views" / "scoring.js").read_text(encoding="utf-8")
+    list_js = (STATIC_DIR / "js" / "views" / "list_calibration.js").read_text(encoding="utf-8")
+    commit_js = (STATIC_DIR / "js" / "views" / "commit.js").read_text(encoding="utf-8")
+    dialogs_js = (STATIC_DIR / "js" / "modals" / "dialogs.js").read_text(encoding="utf-8")
+    worries_js = (STATIC_DIR / "js" / "views" / "worries_jar.js").read_text(encoding="utf-8")
+
+    # R2-X4: Compact single-row text-only mobile bottom nav (.tb-bnav-label + .is-warn, zero decorative icons) & outlined topbar +
+    mobile_nav = re.search(r'<nav id="mobile-bottom-nav"[^>]*>(.*?)</nav>', html, re.S)
+    assert mobile_nav is not None
+    assert "tb-bnav-label" in mobile_nav.group(1)
+    assert "<tb-icon" not in mobile_nav.group(1)
+    assert 'id="mobile-badge-due" class="tb-count is-warn"' in mobile_nav.group(1)
+    assert 'id="nav-badge-due" class="tb-count is-warn"' in html
+    assert "#topbar-new-btn" not in css
+    assert ".mobile-nav-btn" not in css
+    assert ".mobile-bottom-nav.tb-mobile-bottom-nav" not in css
+
+    # R2 Findings #13, #14, #15: Settings -> Suite visibility guard, mobile step-rail instant auto-scroll,
+    # opaque mobile advisor drawer close, Esc closes desktop AI Advisor, and strictly 1 <main> landmark
+    assert len(re.findall(r"<main\b", html)) == 1
+    assert '<section id="auth-view" class="auth-gate" hidden>' in html
+    settings_panel_guard = re.search(
+        r"#tb-settings-dialog\s+\.tb-settings-panel:not\(\[hidden\]\)\s*\{([^}]*)\}",
+        css,
+        re.S,
+    )
+    assert settings_panel_guard is not None
+    assert "display: flex;" in settings_panel_guard.group(1)
+    assert "opacity: 1;" in settings_panel_guard.group(1)
+    assert "visibility: visible;" in settings_panel_guard.group(1)
+    assert "animation: none;" in settings_panel_guard.group(1)
+    assert re.search(r"\[role=\"tabpanel\"\]\s*\{[^}]*(?:display:\s*none|opacity:\s*0)", css, re.S) is None
+    assert "scrollIntoViewSafe" in (STATIC_DIR / "js" / "views" / "workbench.js").read_text(encoding="utf-8")
+    assert 'inline: "center"' in (STATIC_DIR / "js" / "views" / "workbench.js").read_text(encoding="utf-8")
+    assert 'e.key === "Escape"' in events_js and "runtime.advisorDrawer?.isOpen()" in events_js
+    assert ".workspace-layout.advisor-collapsed > #advisor-pane" in css
+
+    # X6: AI Advisor boot-closed, spelling "AI Advisor", "+ New", thread bar visible, stacked starter cards
+    assert 'id="workspace-layout" class="workspace-layout advisor-collapsed"' in html
+    assert 'aria-expanded="false"' in html
+    assert "AI Adviser" not in html
+    assert "AI Adviser" not in advisor_js
+    assert "AI Adviser" not in events_js
+    assert "<span>AI Advisor</span>" in html
+    assert 'id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh chat thread"><span>+ New</span></button>' in html
+    assert "hideThreadBarWhenSingle: true" not in advisor_js
+    assert '<div id="advisor-prompts" class="advisor-prompts"></div>' in html
+    assert ".advisor-prompts" not in css
+
+    # 7.42: Dynamic Overview Grid heading & mobile wrapping without clipping
+    assert '"Compare All Priorities"' in scoring_js
+    assert '"Score One Priority at a Time"' in scoring_js
+    mobile_scorer_head = re.search(
+        r"@media\s*\(max-width:\s*680px\)\s*\{.*?\.scorer-card-head\s*\{([^}]*)\}",
+        css,
+        re.S,
+    )
+    assert mobile_scorer_head is not None
+    assert "flex-wrap: wrap;" in mobile_scorer_head.group(1)
+
+    # 7.43: Mobile filter bar wraps cleanly (no clipped Archived pill) & direct active segmented tones
+    mobile_filter = re.search(
+        r"@media\s*\(max-width:\s*680px\)\s*\{.*?\.list-toolbar\s+\.list-filter-bar\s*\{([^}]*)\}",
+        css,
+        re.S,
+    )
+    assert mobile_filter is not None
+    assert "flex-wrap: wrap;" in mobile_filter.group(1)
+    assert "overflow-x: auto" not in mobile_filter.group(1)
+    assert "@supports not (position-anchor: --tb-seg)" not in css
+
+    # 7.44: Singular/plural option count, Esc dismissal on overflow menus, no mixed Commit date formats
+    assert 'd.option_count === 1 ? "option" : "options"' in list_js
+    assert "closeActionMenu" in events_js
+    assert "Revisit date: ${" not in commit_js
+
+    # X8: Redundant success/narration toasts removed; Undo + danger error toasts kept
+    assert 'showToast("Already in a fresh chat.")' not in advisor_js
+    assert "showToast(`Started" not in dialogs_js
+    assert 'showToast("Decision recorded.")' not in commit_js
+    assert 'showToast("Check-in saved to Calibration Journal.")' not in events_js
+    assert 'showToast("Priority weights updated.")' not in scoring_js
+    assert 'showToast("Parked in Worries Jar.")' not in worries_js
+    assert "showUndoToast(" in list_js

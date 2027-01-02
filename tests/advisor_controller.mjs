@@ -285,7 +285,8 @@ test("createAdvisorController streams turns, sanitizes fences, and applies propo
 
     assert.ok(calls.some((c) => c.url === "/api/advisor/proposals/apply"));
     assert.deepEqual(refreshed, [["items"]]);
-    assert.ok(toasts.some((t) => t.msg === "Added milk"));
+    assert.equal(proposalsEl.children[0].dataset.state, "applied");
+    assert.equal(toasts.length, 0);
 
     await ctrl.stop();
     assert.ok(calls.some((c) => c.url === "/api/advisor/cancel"));

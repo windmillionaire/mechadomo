@@ -157,7 +157,7 @@ class OutcomeCreateRequest(BaseModel):
 
 
 class AdvisorThreadCreateRequest(BaseModel):
-    title: str = "AI Adviser"
+    title: str = "AI Advisor"
     decision_id: str = ""
 
 

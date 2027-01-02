@@ -17,6 +17,9 @@ import {
   formatShortTime,
   googleSearchUrl,
   isSyntheticTrailerSearchUrl,
+  parseLengthRefinerLimit,
+  parseLengthValue,
+  resetMainScroll,
   setLabelWithRobotIcon,
   youtubeTrailerSearchUrl,
 } from "../dom.js";
@@ -98,7 +101,11 @@ export function renderExploreHome() {
   }
 }
 
-export async function openTrail(trailId, stepId = "", { updateHash = true } = {}) {
+export async function openTrail(
+  trailId,
+  stepId = "",
+  { updateHash = true, silentNotFound = false } = {},
+) {
   try {
     const isSwitchingTrail = !state.activeTrail || state.activeTrail.id !== trailId;
     const data = await apiJson(`/api/trails/${encodeURIComponent(trailId)}`);
@@ -119,8 +126,19 @@ export async function openTrail(trailId, stepId = "", { updateHash = true } = {}
       if (scroller) scroller.scrollTop = 0;
     }
     renderExploreView();
-    if (updateHash) appHooks.syncHash?.({ push: true });
+    appHooks.syncHash?.({ push: Boolean(updateHash) });
   } catch (err) {
+    const isNotFound =
+      err?.status === 404 || /trail not found|not found/i.test(String(err?.message || ""));
+    if (isNotFound) {
+      state.activeTrail = null;
+      state.activeStepId = "";
+      renderExploreView();
+      appHooks.syncHash?.({ push: false });
+      if (silentNotFound || !Array.isArray(state.trails) || state.trails.length === 0) {
+        return;
+      }
+    }
     showToast(err.message || "Could not load trail.", { tone: "danger" });
   }
 }
@@ -195,6 +213,7 @@ export async function startExploration({
       state.trails = listData.trails || state.trails;
     }
     renderExploreView();
+    resetMainScroll();
     appHooks.syncHash?.();
   } catch (err) {
     if (mediumChanged) {
@@ -462,9 +481,15 @@ export function renderTrailView() {
       const grid = $("picks-grid");
       if (!grid) return;
       grid.replaceChildren();
+      const maxLen = parseLengthRefinerLimit(trail.refiners?.length, trail.medium);
       const visiblePicks = (step.picks || []).filter((p) => {
         const st = p._loggedStatus || p.library_status || "";
-        return st !== "consumed" && st !== "passed";
+        if (st === "consumed" || st === "passed") return false;
+        if (maxLen !== null) {
+          const parsedLen = parseLengthValue(p.runtime_or_pages, p.medium || trail.medium);
+          if (parsedLen !== null && parsedLen > maxLen) return false;
+        }
+        return true;
       });
       if (!visiblePicks.length) {
         const empty = document.createElement("div");
@@ -500,10 +525,25 @@ function deepLookCacheKey(pick) {
   return `${trailId}|${stepId}|${pick?.medium || ""}|${title}|${creator}`;
 }
 
+function normalizeCopyText(raw) {
+  return String(raw || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
 export function renderProgramNotesContent(bodyEl, info, pick, onForkAngle = null) {
   bodyEl.replaceChildren();
 
-  if (info?.pitch) {
+  const descNorm = normalizeCopyText(pick?.description);
+  const whyNorm = normalizeCopyText(pick?.why_it_fits);
+  const isDuplicateSynopsis = (text) => {
+    const norm = normalizeCopyText(text);
+    if (!norm) return true;
+    return Boolean((descNorm && norm === descNorm) || (whyNorm && norm === whyNorm));
+  };
+
+  if (info?.pitch && !isDuplicateSynopsis(info.pitch)) {
     const row = document.createElement("div");
     row.className = "pn-row";
     const lbl = document.createElement("span");
@@ -516,7 +556,7 @@ export function renderProgramNotesContent(bodyEl, info, pick, onForkAngle = null
     bodyEl.append(row);
   }
 
-  if (info?.pacing_and_mood) {
+  if (info?.pacing_and_mood && !isDuplicateSynopsis(info.pacing_and_mood)) {
     const row = document.createElement("div");
     row.className = "pn-row";
     const lbl = document.createElement("span");
@@ -529,7 +569,7 @@ export function renderProgramNotesContent(bodyEl, info, pick, onForkAngle = null
     bodyEl.append(row);
   }
 
-  if (info?.taste_alignment) {
+  if (info?.taste_alignment && !isDuplicateSynopsis(info.taste_alignment)) {
     const caveat = document.createElement("div");
     caveat.className = "pn-caveat";
     const strong = document.createElement("strong");
@@ -571,6 +611,8 @@ export function renderProgramNotesContent(bodyEl, info, pick, onForkAngle = null
     row.append(lbl, wrap);
     bodyEl.append(row);
   }
+
+  return bodyEl.childElementCount > 0;
 }
 
 function buildProgramNotesDisclosure(pick) {
@@ -592,10 +634,21 @@ function buildProgramNotesDisclosure(pick) {
   const cacheKey = deepLookCacheKey(pick);
   let loading = false;
 
+  const applyNotes = (info) => {
+    const hasDistinct = renderProgramNotesContent(body, info, pick);
+    if (!hasDistinct) {
+      details.open = false;
+      details.hidden = true;
+      state.openProgramNotes?.delete(cacheKey);
+    } else {
+      details.hidden = false;
+    }
+  };
+
   const fetchNotes = async () => {
     if (loading) return;
     if (state.deepLookCache?.has(cacheKey)) {
-      renderProgramNotesContent(body, state.deepLookCache.get(cacheKey), pick);
+      applyNotes(state.deepLookCache.get(cacheKey));
       return;
     }
     loading = true;
@@ -624,7 +677,7 @@ function buildProgramNotesDisclosure(pick) {
       const info = data?.deep_look;
       if (!info) throw new Error("Program notes unavailable.");
       state.deepLookCache?.set(cacheKey, info);
-      renderProgramNotesContent(body, info, pick);
+      applyNotes(info);
     } catch (err) {
       body.replaceChildren();
       const errWrap = document.createElement("div");
@@ -649,9 +702,9 @@ function buildProgramNotesDisclosure(pick) {
   };
 
   if (state.deepLookCache?.has(cacheKey)) {
-    renderProgramNotesContent(body, state.deepLookCache.get(cacheKey), pick);
+    applyNotes(state.deepLookCache.get(cacheKey));
   }
-  if (state.openProgramNotes?.has(cacheKey)) {
+  if (!details.hidden && state.openProgramNotes?.has(cacheKey)) {
     details.open = true;
     if (!state.deepLookCache?.has(cacheKey)) {
       void fetchNotes();
@@ -956,19 +1009,12 @@ async function savePickAction(pick, status, rating = "", passReason = "") {
       }),
     });
     pick.library_id = res.item.id;
-    if (status === "want") {
-      showToast(`Added "${pick.title}" to Library.`, { tone: "ok" });
-    } else if (status === "consumed") {
+    if (status === "consumed" && res.sync_queued) {
       const verb = pick.medium === "book" ? "Read" : "Watched";
       const syncTarget = state.sync?.name || "connector";
-      showToast(
-        res.sync_queued
-          ? `Logged "${pick.title}" (${rating || verb}) — syncing to ${syncTarget}.`
-          : `Logged "${pick.title}" (${rating || verb}).`,
-        { tone: "ok" },
-      );
-    } else {
-      showToast(`Passed on "${pick.title}".`, { tone: "accent" });
+      showToast(`Logged "${pick.title}" (${rating || verb}) — syncing to ${syncTarget}.`, {
+        tone: "ok",
+      });
     }
     const tasteData = await apiJson(`/api/taste?medium=${encodeURIComponent(state.medium)}`);
     state.taste = tasteData.taste;
@@ -1022,6 +1068,7 @@ export function wireExploreEvents() {
     state.activeTrail = null;
     state.activeStepId = "";
     renderExploreView();
+    resetMainScroll();
     appHooks.syncHash?.();
   });
   $("reroll-btn").addEventListener("click", () => {
@@ -1042,8 +1089,8 @@ export function wireExploreEvents() {
     state.activeTrail = null;
     state.activeStepId = "";
     await refreshAllData();
+    resetMainScroll();
     appHooks.syncHash?.({ push: false });
-    showToast("Deleted trail.", { tone: "accent" });
   };
 
   const moreBtn = $("trail-more-btn");

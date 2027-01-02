@@ -10,6 +10,7 @@ import {
   localIsoDate,
   localIsoDatetime,
   setChipBusy,
+  syncScrollFadeElement,
 } from "../dom.js";
 import {
   formatQuickRepeatMeta,
@@ -47,7 +48,6 @@ export async function quickLogEntryAgain(template, triggerBtn = null) {
         onUndo: async () => {
           try {
             await apiJson(`/api/med-events/${ev.id}`, { method: "DELETE" });
-            showToast(`Removed ${displayTitle}`, { tone: "info" });
             await loadAllData();
           } catch (err) {
             showToast(`Could not undo: ${err.message}`, { tone: "danger" });
@@ -79,7 +79,6 @@ export async function quickLogEntryAgain(template, triggerBtn = null) {
       onUndo: async () => {
         try {
           await apiJson(`/api/entries/${created.id}`, { method: "DELETE" });
-          showToast(`Removed "${created.title}"`, { tone: "info" });
           await loadAllData();
         } catch (err) {
           showToast(`Could not undo: ${err.message}`, { tone: "danger" });
@@ -225,17 +224,17 @@ export function renderOmniNudges(nudges) {
           });
           const created = res.events || [];
           await loadAllData();
-          showToast(`Logged ${nudge.label.replace(/\s+due(?:\s+\([^)]*\))?$/i, "")}`, {
-            tone: "ok",
-            durationMs: 5000,
-            undoLabel: created.length ? "Undo" : "",
-            onUndo: created.length
-              ? async () => {
-                  await Promise.all(created.map((ev) => apiJson(`/api/med-events/${ev.id}`, { method: "DELETE" })));
-                  await loadAllData();
-                }
-              : null,
-          });
+          if (created.length) {
+            showToast(`Logged ${nudge.label.replace(/\s+due(?:\s+\([^)]*\))?$/i, "")}`, {
+              tone: "ok",
+              durationMs: 5000,
+              undoLabel: "Undo",
+              onUndo: async () => {
+                await Promise.all(created.map((ev) => apiJson(`/api/med-events/${ev.id}`, { method: "DELETE" })));
+                await loadAllData();
+              },
+            });
+          }
         } catch (err) {
           showToast(`Could not log meds: ${err.message}`, { tone: "danger" });
         } finally {
@@ -267,6 +266,7 @@ export function renderOmniNudges(nudges) {
     chip.append(actBtn, disBtn);
     container.append(chip);
   }
+  syncScrollFadeElement(container);
 }
 
 export function renderFrequentChips(frequent) {
@@ -307,6 +307,7 @@ export function renderFrequentChips(frequent) {
     btn.addEventListener("click", () => quickLogEntryAgain(item, btn));
     container.append(btn);
   }
+  syncScrollFadeElement(container);
 }
 
 export function renderKpis(kpis, prof) {

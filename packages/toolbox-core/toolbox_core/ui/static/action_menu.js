@@ -114,6 +114,55 @@ let _enterFirstOnOpen = false;
 let _pointerActivating = false;
 /** @type {boolean} */
 let _globalListenersInstalled = false;
+/** @type {MutationObserver | null} */
+let _anchorObserver = null;
+
+/**
+ * Check whether the currently anchored trigger is still connected and visibly laid out.
+ * @param {HTMLElement | null} trigger
+ * @returns {boolean}
+ */
+function isTriggerVisible(trigger) {
+  if (!trigger || !trigger.isConnected) return false;
+  if (typeof trigger.getClientRects === "function") {
+    const rects = trigger.getClientRects();
+    if (!rects || rects.length === 0) return false;
+    const r = rects[0];
+    if (r.width === 0 && r.height === 0) return false;
+  }
+  return true;
+}
+
+/** @returns {void} */
+function stopAnchorObserver() {
+  if (_anchorObserver) {
+    _anchorObserver.disconnect();
+    _anchorObserver = null;
+  }
+}
+
+/** @returns {void} */
+function startAnchorObserver() {
+  stopAnchorObserver();
+  if (typeof MutationObserver === "undefined" || typeof document === "undefined" || !document.body) {
+    return;
+  }
+  _anchorObserver = new MutationObserver(() => {
+    if (!_menuPopover || !isPopoverOpen(_menuPopover)) {
+      stopAnchorObserver();
+      return;
+    }
+    if (!isTriggerVisible(_activeTrigger)) {
+      closeActionMenu({ restoreFocus: false, immediate: true });
+    }
+  });
+  _anchorObserver.observe(document.body, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["hidden", "style", "class"],
+  });
+}
 
 /** @returns {boolean} */
 function supportsPositionArea() {
@@ -201,6 +250,10 @@ function positionMenuFallback() {
 
 const _repositionOnViewportChange = rafThrottle(() => {
   if (_menuPopover && isPopoverOpen(_menuPopover)) {
+    if (!isTriggerVisible(_activeTrigger)) {
+      closeActionMenu({ restoreFocus: false, immediate: true });
+      return;
+    }
     positionMenuFallback();
   }
 });
@@ -231,7 +284,8 @@ function releaseAnchoredTriggerNow() {
  * @param {boolean} [restoreFocus=false]
  * @returns {void}
  */
-function cleanupClosedState(restoreFocus = false) {
+function cleanupClosedState(restoreFocus = false, immediate = false) {
+  stopAnchorObserver();
   const trigger = _activeTrigger;
   const onClose = _activeOnClose;
   _activeTrigger = null;
@@ -244,7 +298,7 @@ function cleanupClosedState(restoreFocus = false) {
     }
   }
   if (_anchoredTrigger) {
-    if (typeof window !== "undefined") {
+    if (!immediate && typeof window !== "undefined") {
       if (_anchorReleaseTimer !== null) window.clearTimeout(_anchorReleaseTimer);
       const closingTrigger = _anchoredTrigger;
       _anchorReleaseTimer = window.setTimeout(() => {
@@ -258,6 +312,7 @@ function cleanupClosedState(restoreFocus = false) {
     }
   }
   if (_menuPopover) {
+    _menuPopover.removeAttribute("data-instant-close");
     delete _menuPopover.dataset.inDialog;
     if (
       typeof document !== "undefined" &&
@@ -276,21 +331,25 @@ function cleanupClosedState(restoreFocus = false) {
 
 /**
  * Close the active shared action menu if open.
- * @param {{ restoreFocus?: boolean }} [opts]
+ * @param {{ restoreFocus?: boolean, immediate?: boolean }} [opts]
  * @returns {void}
  */
-export function closeActionMenu({ restoreFocus = false } = {}) {
+export function closeActionMenu({ restoreFocus = false, immediate = false } = {}) {
   if (!_menuPopover || !isPopoverOpen(_menuPopover)) {
-    cleanupClosedState(restoreFocus);
+    cleanupClosedState(restoreFocus, immediate);
     return;
   }
 
   const finishHide = () => {
     if (!_menuPopover) return;
+    if (immediate) {
+      _menuPopover.setAttribute("data-instant-close", "true");
+    }
     if (HAS_NATIVE_POPOVER && typeof _menuPopover.hidePopover === "function") {
       try {
         if (_menuPopover.matches(":popover-open")) {
           _menuPopover.hidePopover();
+          if (immediate) cleanupClosedState(restoreFocus, true);
           return;
         }
       } catch {
@@ -298,7 +357,7 @@ export function closeActionMenu({ restoreFocus = false } = {}) {
       }
     }
     _menuPopover.classList.remove(":popover-open");
-    cleanupClosedState(restoreFocus);
+    cleanupClosedState(restoreFocus, immediate);
   };
 
   if (restoreFocus && _activeTrigger) {
@@ -306,7 +365,7 @@ export function closeActionMenu({ restoreFocus = false } = {}) {
     focusSafe(t);
   }
 
-  if (canTransitionTopLayerExit() && HAS_NATIVE_POPOVER) {
+  if (immediate || (canTransitionTopLayerExit() && HAS_NATIVE_POPOVER)) {
     finishHide();
     return;
   }
@@ -342,8 +401,10 @@ function ensureMenuSingleton() {
     const toggleEv = /** @type {ToggleEvent} */ (ev);
     if (toggleEv.newState === "open") {
       pop.removeAttribute("data-closing");
+      pop.removeAttribute("data-instant-close");
       if (_activeTrigger) _activeTrigger.setAttribute("aria-expanded", "true");
       positionMenuFallback();
+      startAnchorObserver();
       if (_enterFirstOnOpen) {
         _enterFirstOnOpen = false;
         const first = getEnabledMenuItems()[0];
@@ -401,6 +462,13 @@ function ensureMenuSingleton() {
 
   if (!_globalListenersInstalled && typeof window !== "undefined") {
     _globalListenersInstalled = true;
+    const onNavChange = () => {
+      if (_menuPopover && isPopoverOpen(_menuPopover)) {
+        closeActionMenu({ restoreFocus: false, immediate: true });
+      }
+    };
+    window.addEventListener("hashchange", onNavChange);
+    window.addEventListener("popstate", onNavChange);
     window.addEventListener("resize", _repositionOnViewportChange);
     window.addEventListener("scroll", _repositionOnViewportChange, true);
 
@@ -606,7 +674,7 @@ export function openActionMenu(triggerEl, rawItems, opts = {}) {
         return;
       }
       if (!item.keepOpen) {
-        closeActionMenu({ restoreFocus: !viaPointer && !isLink });
+        closeActionMenu({ restoreFocus: !viaPointer && !isLink, immediate: true });
       }
       if (typeof item.onSelect === "function") {
         void item.onSelect(ev);
@@ -648,6 +716,7 @@ export function openActionMenu(triggerEl, rawItems, opts = {}) {
   triggerEl.setAttribute("aria-expanded", "true");
 
   popover.removeAttribute("data-closing");
+  popover.removeAttribute("data-instant-close");
   if (HAS_NATIVE_POPOVER && typeof popover.showPopover === "function") {
     try {
       try {
@@ -658,6 +727,7 @@ export function openActionMenu(triggerEl, rawItems, opts = {}) {
     } catch {
       popover.classList.add(":popover-open");
       positionMenuFallback();
+      startAnchorObserver();
       if (_enterFirstOnOpen) {
         _enterFirstOnOpen = false;
         const first = getEnabledMenuItems()[0];
@@ -667,6 +737,7 @@ export function openActionMenu(triggerEl, rawItems, opts = {}) {
   } else {
     popover.classList.add(":popover-open");
     positionMenuFallback();
+    startAnchorObserver();
     if (_enterFirstOnOpen) {
       _enterFirstOnOpen = false;
       const first = getEnabledMenuItems()[0];

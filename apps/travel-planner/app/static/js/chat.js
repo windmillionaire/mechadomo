@@ -20,7 +20,7 @@ import {
   promptInput,
   renderTravelMarkdown,
   sendBtn,
-  setMobileChatCount,
+  setChatBadgeCount,
   showToast,
   starterCards,
   stopBtn,
@@ -32,7 +32,6 @@ import {
   modelLabelFor,
   normalizeScreenshotFile,
   state,
-  syncUrlHash,
 } from "./state.js";
 
 const GUARDED_FENCE_TAGS = ["plan_updates", "travel-proposal", "artifact", "json"];
@@ -40,14 +39,16 @@ const TRAVEL_JSON_KEY_RE = /"(?:template_type|schedule_items|booking_status|plan
 
 /** @type {Record<string, (...args: any[]) => any>} */
 const chatHandlers = {
-  renderTripList: () => {},
-  renderTripHeaderAndSidebar: () => {},
-  renderStageBar: () => {},
+  renderTripsHub: () => {},
+  renderTripHeaderAndDetails: () => {},
+  renderTripTabs: () => {},
   renderSidebarArtifacts: () => {},
   renderUploads: () => {},
   renderPendingUpdates: () => {},
   renderBoardPane: () => {},
   applyScheduleBundle: () => {},
+  setActiveTripTab: () => {},
+  ensureTripSelected: async () => false,
 };
 
 let composerCtrl = null;
@@ -301,7 +302,7 @@ export function renderTurns() {
   clearStreamingControllers();
   const turns = state.tripDetail?.turns || [];
   starterCards.hidden = turns.length > 0;
-  setMobileChatCount(turns.length);
+  setChatBadgeCount(turns.length);
 
   turns.forEach((t, idx) => {
     const elNode = createTurnElement(t, { isLatest: idx === turns.length - 1 });
@@ -438,7 +439,6 @@ function renderTripProposalsHost(host, list = []) {
           }),
         });
         if (res?.proposal) Object.assign(prop, res.proposal);
-        showToast(res?.summary || "Saved to Memory.");
       },
       onDismiss: async (p) => {
         if (!p?.id) return;
@@ -455,7 +455,6 @@ function renderTripProposalsHost(host, list = []) {
           body: JSON.stringify({ proposal_id: p.id }),
         });
         if (res?.proposal) Object.assign(prop, res.proposal);
-        showToast(res?.summary || "Removed from Memory.");
       },
     });
     host.append(card);
@@ -472,7 +471,7 @@ export async function retryTurn(turn) {
       viewing_context: getViewingContext(),
     });
   } catch (err) {
-    showToast(err.message);
+    showToast(err.message, { tone: "danger" });
   }
 }
 
@@ -563,7 +562,7 @@ export function handleTurnStarted(payload, { isMine }) {
     status: "RUNNING",
   };
   state.tripDetail.turns.push(turnStub);
-  setMobileChatCount(state.tripDetail.turns.length);
+  setChatBadgeCount(state.tripDetail.turns.length);
 
   const elNode = createTurnElement(turnStub);
   turnListEl.append(elNode);
@@ -687,7 +686,7 @@ export function handleTurnDone(payload) {
 
   if (state.tripDetail) {
     if (!rec) renderTurns();
-    setMobileChatCount(state.tripDetail.turns.length);
+    setChatBadgeCount(state.tripDetail.turns.length);
     if (Array.isArray(payload.artifacts)) {
       state.tripDetail.artifacts = payload.artifacts;
       chatHandlers.renderSidebarArtifacts();
@@ -696,8 +695,8 @@ export function handleTurnDone(payload) {
       state.tripDetail.trip = payload.trip;
       const idx = state.trips.findIndex((x) => x.id === payload.trip.id);
       if (idx >= 0) state.trips[idx] = payload.trip;
-      chatHandlers.renderTripList();
-      chatHandlers.renderTripHeaderAndSidebar();
+      chatHandlers.renderTripsHub();
+      chatHandlers.renderTripHeaderAndDetails();
     }
     if (payload.schedule_bundle) {
       chatHandlers.applyScheduleBundle(payload.schedule_bundle);
@@ -705,10 +704,9 @@ export function handleTurnDone(payload) {
     if (payload.plan_applied) {
       if (payload.plan_applied.current_stage) {
         state.activeStage = payload.plan_applied.current_stage;
+        state.activeTab = payload.plan_applied.current_stage;
         if (state.activeStage === "schedule") state.scheduleSubTab = "timeline";
-        chatHandlers.renderStageBar();
-        chatHandlers.renderBoardPane();
-        syncUrlHash({ replace: true });
+        chatHandlers.setActiveTripTab(state.activeStage, { pushHash: false, resetScroll: false });
       }
       showToast(`Trip plan updated: ${payload.plan_applied.summary}`);
     }
@@ -723,12 +721,10 @@ export function handleTurnDone(payload) {
       const opened = state.tripDetail.artifacts.find((a) => a.id === payload.open_artifact_id);
       if (opened) {
         state.activeStage = opened.stage;
+        state.activeTab = opened.stage;
         state.activeArtifactId = opened.id;
         if (opened.stage === "schedule") state.scheduleSubTab = `art:${opened.id}`;
-        chatHandlers.renderStageBar();
-        chatHandlers.renderSidebarArtifacts();
-        chatHandlers.renderBoardPane();
-        syncUrlHash({ replace: true });
+        chatHandlers.setActiveTripTab(opened.stage, { pushHash: false, resetScroll: false, preserveArtifactId: true });
       }
     }
   }
@@ -752,7 +748,7 @@ export async function consumeSsePost(url, bodyObj) {
         const errTurnId = payload.turn_id || state.liveTurnId;
         const activeRec = errTurnId ? state.streamingTurns.get(errTurnId) : null;
         activeRec?.controller?.cancelRender?.();
-        showToast(payload.error || "Agent error");
+        showToast(payload.error || "Agent error", { tone: "danger" });
       }
     });
   } catch (err) {
@@ -850,12 +846,11 @@ export async function handleFileUpload(fileList, { attachToComposer = true } = {
       renderPendingAttachments();
     }
     const count = (res.uploads || []).length;
-    uploadStatus.textContent = `Uploaded ${count} file(s)`;
-    if (!attachToComposer) showToast(`Uploaded ${count} file(s) to trip.`);
+    uploadStatus.textContent = `Uploaded ${count} ${count === 1 ? "file" : "files"}`;
     setTimeout(() => { uploadStatus.textContent = ""; }, 2500);
   } catch (err) {
     uploadStatus.textContent = "";
-    showToast(err.message);
+    showToast(err.message, { tone: "danger" });
   }
 }
 
@@ -894,7 +889,10 @@ export function initComposer() {
     textarea: promptInput,
     form: composerForm,
     onSubmit: async () => {
-      if (!state.activeTripId) return;
+      if (!state.activeTripId) {
+        const ok = await chatHandlers.ensureTripSelected();
+        if (!ok || !state.activeTripId) return;
+      }
       const prompt = promptInput.value.trim();
       if (!prompt) return;
       const attachments = [...state.pendingAttachments];
@@ -910,7 +908,7 @@ export function initComposer() {
           viewing_context: getViewingContext(),
         });
       } catch (err) {
-        showToast(err.message);
+        showToast(err.message, { tone: "danger" });
       }
     },
     onTablePaste: (mdTable) => {
@@ -923,7 +921,6 @@ export function initComposer() {
       const pos = start + insert.length;
       promptInput.selectionStart = promptInput.selectionEnd = pos;
       composerCtrl.resize();
-      showToast("Formatted pasted table as Markdown.");
     },
     onPasteFiles: async (files) => {
       if (!state.activeTripId || document.querySelector("dialog[open]")) return;

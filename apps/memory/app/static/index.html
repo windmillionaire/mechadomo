@@ -30,7 +30,7 @@
     <tb-settings-modal id="settings-modal"></tb-settings-modal>
 
     <!-- Sign-In Gate -->
-    <main id="auth-view" class="auth-gate" hidden>
+    <div id="auth-view" class="auth-gate" hidden>
       <div class="auth-card card">
         <div class="auth-brand">
           <img src="/static/icon.svg" alt="" width="44" height="44" class="auth-logo" />
@@ -45,7 +45,7 @@
         </button>
         <p id="auth-error" class="error-banner" hidden></p>
       </div>
-    </main>
+    </div>
 
     <!-- Main App Shell -->
     <div id="app-view" class="app-shell" hidden>
@@ -91,9 +91,8 @@
               <div class="muted tiny truncate">Build decks, audit cards, fix leeches</div>
             </div>
             <div class="advisor-header-actions">
-              <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="New thread">
-                <tb-icon name="plus" size="sm"></tb-icon>
-                <span>New</span>
+              <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh thread">
+                <span>+ New</span>
               </button>
               <button type="button" id="chat-close-btn" class="btn-icon" aria-label="Close Memory Coach" title="Close">
                 <tb-icon name="close"></tb-icon>
@@ -111,17 +110,7 @@
 
           <div id="advisor-messages" class="chat-messages" aria-live="polite"></div>
 
-          <div id="advisor-prompts" class="advisor-prompts tb-chip-bar">
-            <button type="button" class="tb-chip" data-quick-prompt="Look at my leech cards in memory_state.json and propose clearer rewrites so they stick.">
-              <span>Fix leech cards</span>
-            </button>
-            <button type="button" class="tb-chip" data-quick-prompt="Audit my recent cards for vague prompts or overloaded facts and propose tighter edits.">
-              <span>Audit card quality</span>
-            </button>
-            <button type="button" class="tb-chip" data-quick-prompt="Help me turn notes into a concise 8-card cloze and basic deck. Ask what topic I want to study.">
-              <span>Build a deck</span>
-            </button>
-          </div>
+          <div id="advisor-prompts" class="advisor-prompts" hidden></div>
 
           <form id="advisor-form" class="chat-composer" autocomplete="off" aria-label="Message Memory Coach">
             <label for="advisor-input" class="visually-hidden">Ask Memory Coach</label>
@@ -168,7 +157,7 @@
             <div class="tabs-bar" role="tablist" aria-label="Memory views">
               <button type="button" role="tab" id="tab-review" class="tab-btn active" data-tab="review" aria-selected="true">
                 <span>Review</span>
-                <span id="tab-due-badge" class="tb-count tb-count-accent" hidden><span>0</span></span>
+                <span id="tab-due-badge" class="tb-count" hidden><span>0</span></span>
               </button>
               <button type="button" role="tab" id="tab-decks" class="tab-btn" data-tab="decks" aria-selected="false">
                 <span>Decks</span>
@@ -288,15 +277,18 @@
         </main>
       </div>
 
-      <nav class="tb-mobile-bottom-nav no-print" aria-label="Primary navigation">
+      <nav id="mobile-bottom-nav" class="tb-mobile-bottom-nav no-print" aria-label="Primary">
         <button type="button" class="bottom-nav-btn active" data-tab="review" aria-current="page">
-          <tb-icon name="memory" size="md"></tb-icon>
-          <span>Review</span>
-          <span id="mobile-due-badge" class="tb-count tb-count-accent" hidden><span>0</span></span>
+          <span class="tb-bnav-label">
+            <span>Review</span>
+            <span id="mobile-due-badge" class="tb-count" hidden><span>0</span></span>
+          </span>
         </button>
         <button type="button" class="bottom-nav-btn" data-tab="decks">
-          <tb-icon name="grid" size="md"></tb-icon>
-          <span>Decks</span>
+          <span class="tb-bnav-label">
+            <span>Decks</span>
+            <span id="mobile-decks-badge" class="tb-count" hidden><span>0</span></span>
+          </span>
         </button>
       </nav>
     </div>

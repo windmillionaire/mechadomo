@@ -85,7 +85,7 @@ export function renderGuidedFrameStep(container, dec) {
         try {
           await trackStep1Save(patchDecisionQuiet(state.currentDecision || dec, { reversibility: val }, { rerender: true }));
         } catch (err) {
-          showToast(err.message || "Could not save.");
+          showToast(err.message || "Could not save.", { tone: "danger" });
         }
       }),
     );
@@ -204,7 +204,7 @@ export function renderGuidedFrameStep(container, dec) {
           try {
             await trackStep1Save(patchDecisionQuiet(cur, { title: restated.slice(0, 160) }));
           } catch (err) {
-            showToast(err.message || "Could not update the question.");
+            showToast(err.message || "Could not update the question.", { tone: "danger" });
           }
         });
         row.append(txt, use);
@@ -412,7 +412,7 @@ function appendPrioritySlidersSection(slot, cur, { hasQuestions = false } = {}) 
           setCurrentBundle({ ...resp.decision, current_step: keepStep }, resp.analysis);
         }
       } catch (err) {
-        showToast(err.message || "Could not update weight.");
+        showToast(err.message || "Could not update weight.", { tone: "danger" });
       }
     });
 
@@ -683,7 +683,7 @@ export function renderGuidedCheckStep(container, dec, analysis) {
               if (prev === undefined) local.delete(key);
               else local.set(key, prev);
               changed = true;
-              showToast(err.message || "Could not save that call.");
+              showToast(err.message || "Could not save that call.", { tone: "danger" });
             } finally {
               state.checkInFlight.delete(key);
               if (changed && state.currentDecision?.id === cur.id) appHooks.renderWorkbench();

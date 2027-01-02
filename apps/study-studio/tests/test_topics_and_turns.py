@@ -415,9 +415,20 @@ def test_auto_topic_title_inference_and_stage3_smoke(tmp_path: Path) -> None:
     assert "btn-ai" in idx.text
     assert 'id="composer" class="composer no-print" autocomplete="off">' in idx.text
     assert 'id="attachment-quick-actions"' in idx.text
-    assert 'id="sidebar-review-section"' in idx.text
-    assert 'id="sidebar-test-mastery"' in idx.text
+    assert 'id="overview-review-section"' in idx.text
+    assert 'id="overview-test-mastery"' in idx.text
     assert 'id="new-artifact-popover"' in idx.text
+
+    # GET /api/topics exposes Topics Hub card metadata (pinned, tests, mastery, open mistakes)
+    listed = client.get("/api/topics", cookies=cookies).json()["topics"]
+    assert len(listed) == 2
+    for item in listed:
+        assert "pinned_count" in item
+        assert "open_mistakes_count" in item
+        assert "practice_test_count" in item
+        assert "graded_test_count" in item
+        assert "practice_test_avg" in item
+        assert "artifact_count" in item
     assert 'data-create-tool="formula-sheet"' in idx.text
     assert 'data-create-tool="flashcards"' not in idx.text
     assert "Spaced-repetition" not in idx.text

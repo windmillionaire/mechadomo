@@ -100,10 +100,20 @@ def get_dashboard(
     profile = rt.db.get_profile(uid)
     tz = user_tz(rt, request, uid, profile)
     today_str = validate_date(today, fallback=today_iso_in_tz(tz))
-    since = (date.fromisoformat(today_str) - timedelta(days=max(60, window_days + 14))).isoformat()
+    today_dt = date.fromisoformat(today_str)
+    since = (today_dt - timedelta(days=max(60, window_days + 14))).isoformat()
 
     gm = rt.db.get_goal_and_metrics(uid)
     experiments = rt.db.list_experiments(uid)
+    earliest_allowed = (today_dt - timedelta(days=365)).isoformat()
+    for exp in experiments:
+        if exp.get("status") == "playbook" and exp.get("target_metric") and exp.get("start_date"):
+            try:
+                trial_pre = (date.fromisoformat(str(exp["start_date"])[:10]) - timedelta(days=14)).isoformat()
+                if trial_pre < since:
+                    since = max(earliest_allowed, trial_pre)
+            except ValueError:
+                pass
     health_bridge_cfg = bool(
         rt.bridge_hub is not None and "health" in rt.bridge_hub.configured_apps()
     )

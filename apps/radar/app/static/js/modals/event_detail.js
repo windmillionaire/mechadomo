@@ -342,16 +342,20 @@ function renderEventDetail(ev, { fetchWalkable = false } = {}) {
   const notesForm = $("event-notes-form");
   const notesInput = $("event-notes-input");
   const notesToggleLabel = $("event-notes-toggle-label");
+  const notesToggleIcon =
+    $("event-notes-toggle-icon") || $("event-notes-toggle-btn")?.querySelector?.("tb-icon");
   notesForm.hidden = true;
   notesInput.value = ev.notes || "";
   if (ev.notes) {
     notesDisplay.textContent = ev.notes;
     notesDisplay.hidden = false;
     notesToggleLabel.textContent = "Edit Notes";
+    notesToggleIcon?.setAttribute("name", "edit");
   } else {
     notesDisplay.textContent = "";
     notesDisplay.hidden = true;
     notesToggleLabel.textContent = "Add Notes";
+    notesToggleIcon?.setAttribute("name", "plus");
   }
 
   const shareBtn = $("event-detail-share-btn");
@@ -372,7 +376,6 @@ function renderEventDetail(ev, { fetchWalkable = false } = {}) {
   }
 
   $("event-detail-edit-btn").onclick = () => {
-    closeDialog($("event-detail-dialog"));
     appHooks.openEditDialog({ editEvent: ev });
   };
   $("event-detail-delete-btn").onclick = async () => {
@@ -385,7 +388,6 @@ function renderEventDetail(ev, { fetchWalkable = false } = {}) {
     if (!ok) return;
     await apiJson(`/api/events/${encodeURIComponent(ev.id)}`, { method: "DELETE" });
     closeDialog($("event-detail-dialog"));
-    showToast(`Deleted "${ev.title}".`, { tone: "accent" });
     await appHooks.refreshAllData();
   };
 

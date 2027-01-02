@@ -7,6 +7,7 @@ import {
   prefersReducedMotion,
   preserveViewportState,
   scrollIntoViewSafe,
+  tbIcon,
 } from "toolbox-ui";
 import { apiJson } from "../api.js";
 import { formatEventDateLabel, formatPlainDate, getEventDeadlineInfo } from "../dates.js";
@@ -374,6 +375,20 @@ export function buildPlaceCard(place) {
   return card;
 }
 
+function _hasActivePlaceFilters() {
+  const f = state.placeFilters || {};
+  return Boolean(
+    f.city ||
+      f.area ||
+      f.neighborhood ||
+      f.category ||
+      f.rating ||
+      f.tag ||
+      f.recommended_by ||
+      String(f.q || "").trim(),
+  );
+}
+
 export function renderPlacesList() {
   const container = $("places-list");
   preserveViewportState(
@@ -383,7 +398,31 @@ export function renderPlacesList() {
       if (!state.places.length) {
         const empty = document.createElement("div");
         empty.className = "empty-state";
-        empty.textContent = "No matching places.";
+        const msg = document.createElement("p");
+        if (_hasActivePlaceFilters()) {
+          msg.textContent = "No matching places.";
+          empty.append(msg);
+        } else {
+          const status = state.placeFilters?.status || "want";
+          if (status === "visited") {
+            msg.textContent = "No visited places logged yet.";
+          } else if (status === "passed") {
+            msg.textContent = "No passed places yet.";
+          } else {
+            msg.textContent = "No places saved yet. Add a spot to start your list.";
+          }
+          empty.append(msg);
+          if (status !== "passed") {
+            const addBtn = document.createElement("button");
+            addBtn.type = "button";
+            addBtn.className = "btn btn-primary btn-sm";
+            const sp = document.createElement("span");
+            sp.textContent = "Add Place";
+            addBtn.append(tbIcon("plus", "sm"), sp);
+            addBtn.addEventListener("click", () => appHooks.openAddDialog({ kindHint: "place" }));
+            empty.append(addBtn);
+          }
+        }
         container.append(empty);
         return;
       }

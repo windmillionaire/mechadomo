@@ -116,7 +116,7 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
               await saveLists(nextPros, nextCons);
             } catch (err) {
               rm.disabled = false;
-              showToast(err.message || "Could not remove note.");
+              showToast(err.message || "Could not remove note.", { tone: "danger" });
             }
           });
           row.append(mark, noteBody, rm);
@@ -141,7 +141,7 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
         appHooks.renderWorkbench();
       } catch (err) {
         if (btn) btn.disabled = false;
-        showToast(err.message || "Could not delete option.");
+        showToast(err.message || "Could not delete option.", { tone: "danger" });
       }
     };
 
@@ -169,7 +169,7 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
               ariaNotify(`Restored ${opt.title}.`);
             } catch (err) {
               restoreBtn.disabled = false;
-              showToast(err.message || "Could not restore option.");
+              showToast(err.message || "Could not restore option.", { tone: "danger" });
             }
           },
         },
@@ -244,7 +244,7 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
               appHooks.renderWorkbench();
               ariaNotify(`Ruled out ${opt.title}.`);
             } catch (err) {
-              showToast(err.message || "Could not rule out option.");
+              showToast(err.message || "Could not rule out option.", { tone: "danger" });
             }
           },
         },
@@ -270,6 +270,14 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
     if (!isEliminated && activeKind) {
       const drawer = document.createElement("div");
       drawer.className = "tb-card-drawer";
+      drawer.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          state.addingNoteFor = null;
+          appHooks.renderWorkbench();
+        }
+      });
       const noteForm = makeForm("option-note-form");
       const noteIn = makeInput(
         "text",
@@ -279,13 +287,6 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
         "aria-label",
         `${activeKind === "pros" ? "Upside" : "Downside or worry"} for ${opt.title}`,
       );
-      noteIn.addEventListener("keydown", (e) => {
-        if (e.key === "Escape") {
-          e.preventDefault();
-          state.addingNoteFor = null;
-          appHooks.renderWorkbench();
-        }
-      });
       const addBtn = document.createElement("button");
       addBtn.type = "submit";
       addBtn.className = "btn btn-primary btn-sm";
@@ -308,7 +309,7 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
           await saveLists(nextPros, nextCons);
         } catch (err) {
           addBtn.disabled = false;
-          showToast(err.message || "Could not save note.");
+          showToast(err.message || "Could not save note.", { tone: "danger" });
         }
       });
       drawer.append(noteForm);
@@ -426,7 +427,7 @@ export function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
       appHooks.renderWorkbench();
     } catch (err) {
       setComposerBusy(false, false);
-      showToast(err.message || "Could not add option.");
+      showToast(err.message || "Could not add option.", { tone: "danger" });
     }
   });
 
@@ -511,7 +512,7 @@ export function renderCriterionClarifyPanel(dec, crit) {
         if (rerender) appHooks.renderWorkbench();
       }
     } catch (err) {
-      showToast(err.message || "Could not save clarification.");
+      showToast(err.message || "Could not save clarification.", { tone: "danger" });
     }
   };
 
@@ -680,7 +681,7 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
           appHooks.renderWorkbench();
         } catch (err) {
           if (btn) btn.disabled = false;
-          showToast(err.message || "Could not delete priority.");
+          showToast(err.message || "Could not delete priority.", { tone: "danger" });
         }
       };
 
@@ -701,7 +702,7 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
             appHooks.renderWorkbench();
           } catch (err) {
             btn.disabled = false;
-            showToast(err.message || "Could not update priority.");
+            showToast(err.message || "Could not update priority.", { tone: "danger" });
           }
         },
       };
@@ -778,6 +779,14 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
         if (clarPanel) {
           const drawer = document.createElement("div");
           drawer.className = "tb-card-drawer";
+          drawer.addEventListener("keydown", (e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              state.criterionClarify.delete(c.id);
+              appHooks.renderWorkbench();
+            }
+          });
           drawer.append(clarPanel);
           item.append(drawer);
         }
@@ -875,7 +884,7 @@ export function renderDeepCriteriaStep(container, dec, { guided = false } = {}) 
       appHooks.renderWorkbench();
     } catch (err) {
       setCritComposerBusy(false, false);
-      showToast(err.message || "Could not add priority.");
+      showToast(err.message || "Could not add priority.", { tone: "danger" });
     }
   });
 

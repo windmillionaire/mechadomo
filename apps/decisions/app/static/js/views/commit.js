@@ -1,6 +1,6 @@
 /* Decisions — Final Step: Commit, Sealed Decision Record & Guided Premortem */
 
-import { showToast } from "toolbox-ui";
+import { ariaNotify, showToast } from "toolbox-ui";
 import { api, draftCommitForDecision, refreshDecisions, setCurrentBundle } from "../api.js";
 import {
   addDaysIso,
@@ -78,7 +78,7 @@ export function renderCommitStep(container, dec, analysis) {
     const metaBits = [];
     if (dec.decided_at) metaBits.push(`Decided ${formatShortDate(dec.decided_at)}`);
     metaBits.push(revMeta.label);
-    if (dec.revisit_date) metaBits.push(`Revisit ${dec.revisit_date}`);
+    if (dec.revisit_date) metaBits.push(`Revisit ${formatShortDate(dec.revisit_date)}`);
     const bp = document.createElement("p");
     bp.className = "tiny";
     bp.textContent = metaBits.join(" · ");
@@ -558,15 +558,15 @@ export function renderCommitStep(container, dec, analysis) {
   rvSeg.setAttribute("aria-label", "Revisit cadence");
   const rvCustomRow = document.createElement("div");
   rvCustomRow.className = "revisit-custom-row";
-  const rvStatus = document.createElement("span");
+  const rvDateId = `commit-revisit-date-${dec.id}`;
+  const rvStatus = document.createElement("label");
+  rvStatus.htmlFor = rvDateId;
   rvStatus.className = "muted tiny";
-  rvStatus.textContent = state.commitDraft.revisit_date
-    ? `Revisit date: ${state.commitDraft.revisit_date}`
-    : "No revisit date set";
+  rvStatus.textContent = state.commitDraft.revisit_date ? "Revisit date" : "No revisit date";
 
   const rvDate = makeInput("date");
+  rvDate.id = rvDateId;
   rvDate.className = "revisit-date-input";
-  rvDate.setAttribute("aria-label", "Custom revisit date");
   rvDate.value = state.commitDraft.revisit_date || "";
 
   /** @type {Array<[string, number]>} */
@@ -595,14 +595,14 @@ export function renderCommitStep(container, dec, analysis) {
     qb.addEventListener("click", () => {
       state.commitDraft.revisit_date = targetIso;
       rvDate.value = targetIso;
-      rvStatus.textContent = targetIso ? `Revisit date: ${targetIso}` : "No revisit date set";
+      rvStatus.textContent = targetIso ? "Revisit date" : "No revisit date";
       syncRevisitSeg(targetIso);
     });
     rvSeg.append(qb);
   }
   rvDate.addEventListener("input", () => {
     state.commitDraft.revisit_date = rvDate.value;
-    rvStatus.textContent = rvDate.value ? `Revisit date: ${rvDate.value}` : "No revisit date set";
+    rvStatus.textContent = rvDate.value ? "Revisit date" : "No revisit date";
     syncRevisitSeg(rvDate.value);
   });
   rvCustomRow.append(rvStatus, rvDate);
@@ -638,9 +638,9 @@ export function renderCommitStep(container, dec, analysis) {
       setCurrentBundle(data.decision, data.analysis);
       await refreshDecisions();
       appHooks.renderWorkbench();
-      showToast("Decision recorded.");
+      ariaNotify("Decision recorded.");
     } catch (err) {
-      showToast(err.message || "Could not commit decision.");
+      showToast(err.message || "Could not commit decision.", { tone: "danger" });
     }
   });
 

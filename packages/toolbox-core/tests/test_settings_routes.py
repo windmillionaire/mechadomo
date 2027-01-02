@@ -595,3 +595,52 @@ def legacy_cfg():
     assert "manifest.json" in joined
     assert "JS UI string" in joined
     assert "unified settings modal wiring" in joined
+
+
+def test_near_cap_sample_scenario_injects_synthetic_monthly_cap(tmp_path: Path) -> None:
+    """X7: near_cap sample workspaces render an 85% monthly cap even when host limits are unset."""
+    from dataclasses import replace
+
+    settings = replace(
+        _make_settings(tmp_path),
+        member_monthly_token_limit=0,
+        member_monthly_usd_limit=0.0,
+    )
+    prefs = SuitePrefsDB(tmp_path / "suite_prefs.db")
+    app = FastAPI()
+
+    current_user_box: dict[str, Any] = {
+        "email": "sample+admin@example.com",
+        "role": "member",
+        "is_sample_workspace": True,
+        "sample_scenario": "near_cap",
+    }
+
+    def fake_user() -> dict[str, Any]:
+        return dict(current_user_box)
+
+    register_settings_routes(
+        app,
+        settings=settings,
+        get_current_user=fake_user,
+        suite_prefs_db=prefs,
+        usage_builder=lambda _u, _m: {
+            "supported": True,
+            "me": {"total_tokens": 1_700_000, "cost_usd": 4.25},
+        },
+    )
+    client = TestClient(app)
+
+    resp = client.get("/api/usage")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["me"]["usd_limit"] == 5.0
+    assert body["me"]["token_limit"] == 2_000_000
+    assert body["limits"]["member_monthly_usd_limit"] == 5.0
+    assert body["limits"]["member_monthly_token_limit"] == 2_000_000
+
+    # Non-near_cap scenario leaves limits unset (0)
+    current_user_box["sample_scenario"] = "rich"
+    rich_body = client.get("/api/usage").json()
+    assert rich_body["me"]["usd_limit"] == 0.0
+    assert rich_body["me"]["token_limit"] == 0

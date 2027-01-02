@@ -223,7 +223,6 @@ export async function downloadExport(format = "csv", opts = {}) {
     a.click();
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showToast(`Downloaded ${filename}.`, { tone: "ok" });
   } catch (err) {
     showToast(err.message || "Export failed.", { tone: "danger" });
   }

@@ -49,6 +49,19 @@ class AdvisorMixin(AdvisorStoreMixin, BaseDatabase):
         out["state"] = "ready" if status == "pending" else status
         return out
 
+    def _hydrate_message_row(
+        self,
+        row: sqlite3.Row,
+        *,
+        proposals: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        out = super()._hydrate_message_row(row, proposals=proposals)
+        if not out.get("model"):
+            ctx = out.get("context")
+            if isinstance(ctx, dict) and ctx.get("model"):
+                out["model"] = str(ctx["model"])
+        return out
+
     def get_or_create_thread(
         self,
         owner: str,

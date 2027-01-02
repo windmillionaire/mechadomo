@@ -1,4 +1,4 @@
-"""AI Adviser thread, SSE streaming, cancel, and proposal routes backed by toolbox_core.app_routes."""
+"""AI Advisor thread, SSE streaming, cancel, and proposal routes backed by toolbox_core.app_routes."""
 
 from __future__ import annotations
 
@@ -137,7 +137,7 @@ class _DecisionsRunnerProxy(ToolboxAgentRunner):
 
 
 def register_decisions_advisor_routes(app: FastAPI) -> APIRouter:
-    """Register Decisions' AI Adviser routes via ``toolbox_core.app_routes.register_advisor_routes``."""
+    """Register Decisions' AI Advisor routes via ``toolbox_core.app_routes.register_advisor_routes``."""
     cfg = app.state.settings
     db = app.state.db
     proposal_registry = app.state.proposal_registry
@@ -254,7 +254,7 @@ def register_decisions_advisor_routes(app: FastAPI) -> APIRouter:
             user_id=user["id"],
             db=db,
         ),
-        default_thread_title="AI Adviser",
+        default_thread_title="AI Advisor",
         record_usage=_record_usage,
         suite_prefs_db=getattr(app.state, "suite_prefs_db", None),
     )

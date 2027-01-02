@@ -376,7 +376,7 @@ export async function saveFrameAnswer(dec, question, answer, { refresh = true } 
           }
         }
       } catch (err) {
-        showToast(err.message || "Could not save that answer.");
+        showToast(err.message || "Could not save that answer.", { tone: "danger" });
       }
     })(),
   );
@@ -412,7 +412,7 @@ export function buildSuggestionRow(dec, why, title, detail, kind) {
       appHooks.renderWorkbench();
     } catch (err) {
       add.disabled = false;
-      showToast(err.message || "Could not add it.");
+      showToast(err.message || "Could not add it.", { tone: "danger" });
     }
   });
   row.append(txt, add);
@@ -481,7 +481,7 @@ export async function applyGuidedRank(dec, questions) {
           : "Priority order updated from your choices.",
       );
     } catch (err) {
-      showToast(err.message || "Could not apply your choices.");
+      showToast(err.message || "Could not apply your choices.", { tone: "danger" });
     } finally {
       if (runtime.pendingRankSave === run) runtime.pendingRankSave = null;
     }

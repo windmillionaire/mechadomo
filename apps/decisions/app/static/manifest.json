@@ -1,7 +1,7 @@
 {
   "name": "Decisions",
   "short_name": "Decisions",
-  "description": "Low-cognitive-load decision workbench with Guided & Manual flows, pairwise priority weighting, and AI Adviser.",
+  "description": "Low-cognitive-load decision workbench with Guided & Manual flows, pairwise priority weighting, and AI Advisor.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

@@ -400,7 +400,6 @@ export function renderTimeline() {
                     method: "PATCH",
                     body: JSON.stringify({ needs_review: false }),
                   });
-                  showToast(`Approved "${e.title}"`, { tone: "ok" });
                   await loadAllData();
                 } catch (err) {
                   btn.disabled = false;

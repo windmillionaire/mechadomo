@@ -15,7 +15,7 @@ function renderInspectDialogRows(rows, tbody, statusEl, emptyText) {
   if (!rows.length) {
     const tr = document.createElement("tr");
     const td = document.createElement("td");
-    td.colSpan = 6;
+    td.colSpan = 5;
     td.className = "muted";
     td.textContent = emptyText;
     tr.append(td);
@@ -41,18 +41,22 @@ function renderInspectDialogRows(rows, tbody, statusEl, emptyText) {
       tdDate.append(postedEl);
     }
 
-    const tdAcct = document.createElement("td");
-    tdAcct.dataset.label = "Account";
-    tdAcct.textContent = tx.account_name;
-
     const tdDesc = document.createElement("td");
     tdDesc.dataset.label = "Description";
+    tdDesc.className = "inspect-desc-td";
     const dBox = document.createElement("div");
     dBox.className = "tx-merchant-cell";
     const rawSpan = document.createElement("span");
     rawSpan.className = "tx-raw";
     rawSpan.textContent = tx.raw_description;
     dBox.append(rawSpan);
+
+    if (tx.account_name) {
+      const acctSub = document.createElement("div");
+      acctSub.className = "inspect-acct-sub muted";
+      acctSub.textContent = tx.account_name;
+      dBox.append(acctSub);
+    }
 
     const checkNo = String(tx.check_number || "").trim();
     const srcCat = String(tx.source_category || "").trim();
@@ -88,7 +92,7 @@ function renderInspectDialogRows(rows, tbody, statusEl, emptyText) {
         inspectDirty = true;
         statusEl.textContent = "Saved note.";
       } catch (err) {
-        showToast(err.message);
+        showToast(err.message, { tone: "danger" });
       }
     });
     dBox.append(memoIn);
@@ -132,6 +136,7 @@ function renderInspectDialogRows(rows, tbody, statusEl, emptyText) {
 
     const tdCat = document.createElement("td");
     tdCat.dataset.label = "Category";
+    tdCat.className = "inspect-cat-td";
     if (isSplit) {
       const editSplitBtn = document.createElement("button");
       editSplitBtn.type = "button";
@@ -157,7 +162,7 @@ function renderInspectDialogRows(rows, tbody, statusEl, emptyText) {
             inspectDirty = true;
             statusEl.textContent = "Saved category.";
           } catch (err) {
-            showToast(err.message);
+            showToast(err.message, { tone: "danger" });
           }
         },
       });
@@ -166,6 +171,7 @@ function renderInspectDialogRows(rows, tbody, statusEl, emptyText) {
 
     const tdFlow = document.createElement("td");
     tdFlow.dataset.label = "Flow";
+    tdFlow.className = "inspect-flow-td";
     const fWrap = document.createElement("div");
     fWrap.className = "tx-flow-row";
     if (!isSplit) {
@@ -189,7 +195,7 @@ function renderInspectDialogRows(rows, tbody, statusEl, emptyText) {
           inspectDirty = true;
           statusEl.textContent = `Updated flow to ${flowSel.value}.`;
         } catch (err) {
-          showToast(err.message);
+          showToast(err.message, { tone: "danger" });
         }
       });
 
@@ -200,13 +206,18 @@ function renderInspectDialogRows(rows, tbody, statusEl, emptyText) {
       oneOffBtn.style.cursor = "pointer";
       oneOffBtn.textContent = tx.is_one_off ? "One-off ✓" : "One-off";
       oneOffBtn.addEventListener("click", async () => {
-        tx.is_one_off = !tx.is_one_off;
-        oneOffBtn.className = `pill ${tx.is_one_off ? "pill-warm" : "pill-toggle"}`;
-        oneOffBtn.setAttribute("aria-pressed", String(Boolean(tx.is_one_off)));
-        oneOffBtn.textContent = tx.is_one_off ? "One-off ✓" : "One-off";
-        await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { is_one_off: tx.is_one_off } });
-        inspectDirty = true;
-        statusEl.textContent = tx.is_one_off ? "Flagged as one-off." : "Cleared one-off flag.";
+        const nextVal = !tx.is_one_off;
+        try {
+          await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { is_one_off: nextVal } });
+          tx.is_one_off = nextVal;
+          oneOffBtn.className = `pill ${tx.is_one_off ? "pill-warm" : "pill-toggle"}`;
+          oneOffBtn.setAttribute("aria-pressed", String(Boolean(tx.is_one_off)));
+          oneOffBtn.textContent = tx.is_one_off ? "One-off ✓" : "One-off";
+          inspectDirty = true;
+          statusEl.textContent = tx.is_one_off ? "Flagged as one-off." : "Cleared one-off flag.";
+        } catch (err) {
+          showToast(err.message, { tone: "danger" });
+        }
       });
 
       fWrap.append(flowSel, oneOffBtn);
@@ -232,10 +243,10 @@ function renderInspectDialogRows(rows, tbody, statusEl, emptyText) {
 
     const tdAmt = document.createElement("td");
     tdAmt.dataset.label = "Amount";
-    tdAmt.className = `num strong ${tx.amount_usd > 0 ? "text-ok" : ""}`;
+    tdAmt.className = `num strong inspect-amt-td ${tx.amount_usd > 0 ? "text-ok" : ""}`;
     tdAmt.textContent = fmtExactUsd(tx.amount_usd, tx.amount_usd > 0);
 
-    tr.append(tdDate, tdAcct, tdDesc, tdCat, tdFlow, tdAmt);
+    tr.append(tdDate, tdDesc, tdCat, tdFlow, tdAmt);
     tbody.append(tr);
   }
 }

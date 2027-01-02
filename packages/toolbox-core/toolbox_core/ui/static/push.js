@@ -632,10 +632,8 @@ export function renderPushSettingsSection(
     const tzTxt = String(cfg?.effective_timezone || detectBrowserTimezone() || "UTC");
 
     iosHint.hidden = sampleDisabled || !iosNeedsInstall;
-    uncfgHint.textContent = sampleDisabled
-      ? "Push reminders are disabled in Sample Workspace."
-      : "Run ./setup.sh push-setup on your host to configure Web Push keys.";
-    uncfgHint.hidden = serverConfigured || !cfg;
+    uncfgHint.textContent = "Run ./setup.sh push-setup on your host to configure Web Push keys.";
+    uncfgHint.hidden = sampleDisabled || serverConfigured || !cfg;
 
     summaryEl.textContent = sampleDisabled
       ? "Disabled while previewing sample data"

@@ -99,6 +99,11 @@ export function renderCategoryBars(container, categories, onSelectCategory, llcL
       tag.className = "pill pill-llc";
       tag.textContent = llcLabel;
       pillsWrap.append(tag);
+    } else if (c.entity_scope === "mixed") {
+      const scopeTxt = document.createElement("span");
+      scopeTxt.className = "cat-bar-scope-text";
+      scopeTxt.textContent = "Mixed";
+      pillsWrap.append(scopeTxt);
     } else {
       const scopeTxt = document.createElement("span");
       scopeTxt.className = "cat-bar-scope-text";
@@ -455,6 +460,9 @@ export function renderCategoryDonut(container, categories, totalUsd, onSelectCat
   };
 
   let offset = 0;
+  const slicesGroup = svgEl("g", {
+    transform: `rotate(-90 ${cx} ${cy})`,
+  });
   for (const c of nonZero) {
     const frac = totalUsd > 0 ? Number(c.total_usd) / totalUsd : 0;
     const dash = Math.max(0, frac * circ);
@@ -467,7 +475,6 @@ export function renderCategoryDonut(container, categories, totalUsd, onSelectCat
       "stroke-width": stroke,
       "stroke-dasharray": `${dash} ${circ - dash}`,
       "stroke-dashoffset": `${-offset}`,
-      transform: `rotate(-90 ${cx} ${cy})`,
       class: "donut-slice",
       role: "button",
       tabindex: "0",
@@ -519,11 +526,11 @@ export function renderCategoryDonut(container, categories, totalUsd, onSelectCat
     });
 
     sliceByCatId.set(c.category_id, seg);
-    svg.append(seg);
+    slicesGroup.append(seg);
     offset += dash;
   }
 
-  svg.append(centerVal, centerSub);
+  svg.append(slicesGroup, centerVal, centerSub);
 
   const legend = document.createElement("ul");
   legend.className = "donut-legend";
@@ -658,11 +665,12 @@ export function renderMonthlyTrendChart(
   const rawMax = Math.max(400, ...monthlySeries.map((m) => Math.max(0, Number(m.total_usd || 0)))) * 1.06;
   const { maxV, ticks } = niceAxisScale(rawMax, 4);
   const showAvg = monthlySeries.length >= 2 && avgVal > 0 && avgVal < maxV * 0.96;
+  const avgText = `Avg ${formatAxisUsd(avgVal)}`;
 
   const w = 740;
   const h = 232;
   const padL = 54;
-  const padR = showAvg ? 74 : 16;
+  const padR = showAvg ? Math.max(100, Math.ceil(avgText.length * 8.5) + 18) : 16;
   const padT = 26;
   const padB = 34;
   const plotW = w - padL - padR;
@@ -727,8 +735,8 @@ export function renderMonthlyTrendChart(
     svg.append(
       svgEl(
         "text",
-        { x: w - padR + 8, y: avgY + 3.5, "text-anchor": "start", class: "trend-avg-label" },
-        `Avg ${formatAxisUsd(avgVal)}`,
+        { x: w - padR + 10, y: avgY + 3.5, "text-anchor": "start", class: "trend-avg-label" },
+        avgText,
       ),
     );
   }

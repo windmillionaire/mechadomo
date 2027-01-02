@@ -87,6 +87,7 @@ export const appHooks = {
   refreshAll: async () => {},
   refreshGrantsOnly: async () => {},
   refreshTaxSheet: async () => {},
+  renderLedgerScopeNote: () => {},
   clearPendingImport: () => {},
   openCsvImportModal: () => {},
   restoreAdvisorState: () => {},

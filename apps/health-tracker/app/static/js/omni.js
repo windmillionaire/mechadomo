@@ -539,10 +539,12 @@ export async function submitOmniPayload({
           text: `Processed ${queued.length} files — ${totalSaved} item${totalSaved === 1 ? "" : "s"} saved${purgeNote}${shareNote}.`,
           tone: "ok",
         };
-        showToast(
-          `Logged ${totalSaved} item${totalSaved === 1 ? "" : "s"} from ${queued.length} ${fromShare ? "shared screenshots" : "files"}${shareNote}`,
-          { tone: "ok" },
-        );
+        if (fromShare) {
+          showToast(
+            `Logged ${totalSaved} item${totalSaved === 1 ? "" : "s"} from ${queued.length} shared screenshots${shareNote}`,
+            { tone: "ok" },
+          );
+        }
       }
       updateOmniBusy({ buttonLabel: "Refreshing…" });
       await loadAllData();
@@ -655,7 +657,6 @@ export async function drainPendingShares({ mode = "online" } = {}) {
       const noun = stagedCount === 1 ? "Shared image" : `${stagedCount} shared images`;
       const actionHint = mode === "offline" ? "add notes and tap Log Entry to queue offline" : "add notes if needed, then tap Log Entry";
       setOmniStatus(`${noun} attached${timeNote} — ${actionHint}.`);
-      showToast(`${noun} ready in Omni-Log${timeNote}.`, { tone: "ok" });
     }
   } finally {
     _drainingShares = false;

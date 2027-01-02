@@ -5,6 +5,7 @@ import {
   createAdvisorController,
   initAdvisorDrawer,
   initPaneResizer,
+  tbIcon,
 } from "toolbox-ui";
 import { tzHeaders } from "./api.js";
 import { $, confirmAction, lsGet } from "./dom.js";
@@ -43,8 +44,11 @@ function renderGivingEmptyState() {
   for (const p of prompts) {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "quick-prompt-btn";
-    btn.textContent = p;
+    btn.className = "tb-starter-card";
+    const sp = document.createElement("span");
+    sp.className = "tb-starter-card-label";
+    sp.textContent = p;
+    btn.append(sp, tbIcon("chevron-right", "sm"));
     btn.addEventListener("click", () => sendAdvisorMessage(p));
     qp.append(btn);
   }
@@ -71,6 +75,7 @@ export function initAdvisorShell() {
     closeBtn: $("chat-close-btn"),
     appShell: $("app-shell"),
     storageKeyOpen: `${LS_PREFIX}advisorOpen`,
+    defaultOpen: false,
     onOpen: () => {
       state.advisorOpen = true;
       ensureAdvisorThreadsLoaded();
@@ -171,8 +176,9 @@ export function setAdvisorOpen(open, { persist = true } = {}) {
 }
 
 export function restoreAdvisorState() {
-  const savedOpen = lsGet("advisorOpen", "0") === "1";
-  setAdvisorOpen(!mobileMedia.matches && savedOpen, { persist: false });
+  const savedOpen = lsGet("advisorOpen", "0");
+  const shouldOpen = !mobileMedia.matches && (savedOpen === "1" || savedOpen === "true");
+  setAdvisorOpen(shouldOpen, { persist: false });
 }
 
 export async function ensureAdvisorThreadsLoaded() {

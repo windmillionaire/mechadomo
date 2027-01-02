@@ -434,11 +434,11 @@ export function renderStandingsCard(container, dec, analysis) {
           setCurrentBundle({ ...lastResp.decision, current_step: keepStep }, lastResp.analysis);
         }
         appHooks.renderWorkbench();
-        showToast("Priority weights updated.");
+        ariaNotify("Priority weights updated.");
       } catch (err) {
         if (applyBtn) applyBtn.disabled = false;
         if (resetBtn) resetBtn.disabled = false;
-        showToast(err.message || "Could not save weights.");
+        showToast(err.message || "Could not save weights.", { tone: "danger" });
       }
     });
 
@@ -489,7 +489,8 @@ export function renderOneCriterionScorer(container, dec) {
   headLeft.className = "scorer-head-left";
   const h3 = document.createElement("h3");
   h3.className = state.scoreViewMode === "focus" ? "scorer-desktop-title" : "";
-  h3.textContent = "Score One Priority at a Time";
+  h3.textContent =
+    state.scoreViewMode === "focus" ? "Score One Priority at a Time" : "Compare All Priorities";
   headLeft.append(h3);
   if (state.scoreViewMode === "focus") {
     const mobileEyebrow = document.createElement("span");
@@ -869,7 +870,7 @@ export function renderGutCheckCard(container, dec) {
         }
       } catch (err) {
         if (state.currentDecision?.id === dec.id && runtime.gutOptEpochs.get(opt.id) === myEpoch) {
-          showToast(err.message || "Could not save gut note.");
+          showToast(err.message || "Could not save gut note.", { tone: "danger" });
         }
       } finally {
         if (inFlightNote === clean) inFlightNote = null;
@@ -950,7 +951,7 @@ export function renderGutCheckCard(container, dec) {
           }
         } catch (err) {
           if (state.currentDecision?.id === dec.id && runtime.gutOptEpochs.get(opt.id) === myEpoch) {
-            showToast(err.message || "Could not update gut check.");
+            showToast(err.message || "Could not update gut check.", { tone: "danger" });
           }
         }
       });

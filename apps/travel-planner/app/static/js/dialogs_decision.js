@@ -1,6 +1,6 @@
 import { flashAutofilled, focusIfFinePointer, openDialog } from "toolbox-ui";
 import { apiJson } from "./api.js";
-import { $, fillAttachmentSelect, showToast } from "./dom.js";
+import { $, clearFormValidation, fillAttachmentSelect, showToast, wireFormValidation } from "./dom.js";
 import { createScreenshotExtractor } from "./extractor.js";
 import { escapeRegExp, getDefaultCurrency, setCurrencySelectValue, state } from "./state.js";
 import { applyScheduleBundle, renderUploads } from "./workspace.js";
@@ -355,6 +355,7 @@ export function openDecisionDialog({ stage = state.activeStage, artifact = null,
     canApplyLegs ? (legs.find((l) => l.start_date)?.start_date || "") : "";
 
   decExtractor?.reset();
+  clearFormValidation(decForm);
   const initialDecMode = (!decision && !option && !isDestinationStage) ? "autofill" : "manual";
   decExtractor?.setMode(initialDecMode);
   openDialog(decisionDialog, {
@@ -487,6 +488,8 @@ export function initDecisionDialog() {
     },
   });
 
+  wireFormValidation(decForm);
+
   decForm?.addEventListener("input", (event) => {
     const id = event.target instanceof Element ? event.target.id : "";
     if (id) decDirtyFields.add(id);
@@ -613,9 +616,8 @@ export function initDecisionDialog() {
         });
       }
       applyScheduleBundle(bundle);
-      showToast("Decision saved.");
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   });
 }

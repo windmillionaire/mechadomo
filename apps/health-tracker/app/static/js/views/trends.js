@@ -477,19 +477,39 @@ export function renderSleepChart(dash) {
     if (titleEl) titleEl.textContent = "Sleep Quality & Recovery";
     if (legendEl) {
       legendEl.replaceChildren();
+      const leftGroup = document.createElement("span");
+      leftGroup.className = "chart-legend-group";
+      const leftPrefix = document.createElement("span");
+      leftPrefix.textContent = "Left:";
+      leftGroup.append(leftPrefix);
       for (const [dotCls, txt] of [
-        ["dot-purple", "Quality (/5)"],
-        ["dot-danger", "RHR"],
-        ["dot-accent", "HRV"],
+        ["dot-danger", "RHR (bpm)"],
+        ["dot-accent", "HRV (ms)"],
       ]) {
+        const item = document.createElement("span");
+        item.className = "chart-legend-item";
         const dot = document.createElement("span");
         dot.className = `dot ${dotCls}`;
-        legendEl.append(dot, document.createTextNode(`${txt} `));
+        item.append(dot, document.createTextNode(txt));
+        leftGroup.append(item);
       }
+      const rightGroup = document.createElement("span");
+      rightGroup.className = "chart-legend-group";
+      const rightPrefix = document.createElement("span");
+      rightPrefix.textContent = "Right:";
+      const rightItem = document.createElement("span");
+      rightItem.className = "chart-legend-item";
+      const qDot = document.createElement("span");
+      qDot.className = "dot dot-purple";
+      rightItem.append(qDot, document.createTextNode("Quality (/5)"));
+      rightGroup.append(rightPrefix, rightItem);
+      legendEl.append(leftGroup, rightGroup);
     }
     renderLineChart($("chart-sleep"), series, {
       ariaLabel: "Sleep quality, resting heart rate, and HRV trend",
       unit: "",
+      leftAxisLabel: "RHR (bpm) · HRV (ms)",
+      rightAxisLabel: "Quality (/5)",
       rightYMin: 1,
       rightYMax: 5,
       markers,
@@ -498,9 +518,32 @@ export function renderSleepChart(dash) {
       onScrub: (ds) => handleChartScrub(dash, ds),
       emptyText: "Log sleep quality, resting HR, or HRV to see recovery trends.",
       lines: [
-        { key: "resting_hr", label: "Resting HR", color: "var(--danger)", width: 2.0, unit: "bpm" },
-        { key: "hrv_ms", label: "HRV", color: "var(--accent)", width: 2.0, unit: "ms" },
-        { key: "sleep_quality", label: "Quality", color: "var(--purple)", width: 2.2, axis: "right", unit: "/5" },
+        {
+          key: "sleep_quality",
+          label: "Quality",
+          color: "var(--purple)",
+          axis: "right",
+          unit: "/5",
+          style: "bar",
+          fillOpacity: 0.22,
+        },
+        {
+          key: "resting_hr",
+          label: "Resting HR",
+          color: "var(--danger)",
+          width: 2.0,
+          dashed: true,
+          pointRadius: 2.7,
+          unit: "bpm",
+        },
+        {
+          key: "hrv_ms",
+          label: "HRV",
+          color: "var(--accent)",
+          width: 2.2,
+          pointRadius: 2.7,
+          unit: "ms",
+        },
       ],
     });
     return;
@@ -739,6 +782,8 @@ function renderCustomTrackerCharts(dash, series, markers, highlightRange) {
       renderLineChart(chartBox, series, {
         ariaLabel: `${trk.label} trend`,
         unit: unitStr,
+        yMin: trk.input_type === "scale" ? Number(trk.scale_min || 1) : null,
+        yMax: trk.input_type === "scale" ? Number(trk.scale_max || 5) : null,
         markers,
         highlightRange,
         scrubDate: state.scrubDate,
@@ -780,14 +825,19 @@ function renderCustomTrackerCharts(dash, series, markers, highlightRange) {
     const dot = document.createElement("span");
     dot.className = "dot";
     dot.style.background = color;
+    const unitStr = trk.unit || (trk.input_type === "scale" ? `/${trk.scale_max || 5}` : "");
     const aggLabel =
       trk.input_type === "boolean"
-        ? "Logged"
-        : trk.aggregation === "sum"
-          ? `Daily total${trk.unit ? ` (${trk.unit})` : ""}`
-          : trk.cadence === "multi_daily"
-            ? `Daily avg${trk.unit ? ` (${trk.unit})` : ""}`
-            : trk.unit || "Daily";
+        ? `${trk.label} (Logged)`
+        : trk.input_type === "scale"
+          ? trk.cadence === "multi_daily"
+            ? `${trk.label} avg (${unitStr})`
+            : `${trk.label} (${unitStr})`
+          : trk.aggregation === "sum"
+            ? `${trk.label} total${unitStr ? ` (${unitStr})` : ""}`
+            : trk.cadence === "multi_daily"
+              ? `${trk.label} avg${unitStr ? ` (${unitStr})` : ""}`
+              : `${trk.label}${unitStr ? ` (${unitStr})` : ""}`;
     legend.append(dot, document.createTextNode(aggLabel));
 
     head.append(headLeft, legend);

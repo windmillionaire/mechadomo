@@ -15,6 +15,55 @@ let rulePreviewEpoch = 0;
 let rulePreviewAbort = null;
 let ruleUnlockedAny = false;
 
+/**
+ * Set or clear an accessible inline field validation message (`aria-invalid` + dynamic `aria-describedby`).
+ * @param {HTMLElement | null} inputEl
+ * @param {string} message
+ * @returns {boolean} True when invalid.
+ */
+function setFieldError(inputEl, message = "") {
+  if (!inputEl) return false;
+  const errId = inputEl.dataset?.error || "";
+  const errEl = errId ? $(errId) : null;
+  const bad = Boolean(message);
+  inputEl.classList.toggle("is-invalid", bad);
+  inputEl.setAttribute("aria-invalid", bad ? "true" : "false");
+  if (errEl) {
+    errEl.textContent = message || "";
+    errEl.hidden = !bad;
+  }
+  if (errId) {
+    const ids = (inputEl.getAttribute("aria-describedby") || "")
+      .split(/\s+/)
+      .filter((id) => id && id !== errId);
+    if (bad) ids.push(errId);
+    if (ids.length) inputEl.setAttribute("aria-describedby", ids.join(" "));
+    else inputEl.removeAttribute("aria-describedby");
+  }
+  return bad;
+}
+
+/** @param {HTMLFormElement | null} formEl */
+function clearFormErrors(formEl) {
+  if (!formEl) return;
+  for (const el of /** @type {NodeListOf<HTMLElement>} */ (formEl.querySelectorAll("[data-error]"))) {
+    setFieldError(el, "");
+  }
+}
+
+/** @param {HTMLFormElement | null} formEl */
+function wireLiveErrorClearing(formEl) {
+  if (!formEl) return;
+  const clearIfInvalid = (e) => {
+    const el = /** @type {HTMLElement | null} */ (e.target);
+    if (el?.dataset?.error && el.classList.contains("is-invalid")) {
+      setFieldError(el, "");
+    }
+  };
+  formEl.addEventListener("input", clearIfInvalid);
+  formEl.addEventListener("change", clearIfInvalid);
+}
+
 const MATCH_TYPE_HINTS = {
   contains: "Case-insensitive substring match against bank description or merchant.",
   exact: "Case-insensitive exact match against the full merchant name or description.",
@@ -215,7 +264,6 @@ function renderRulePreviewResult(res) {
               body: { manual_lock: false },
             });
             ruleUnlockedAny = true;
-            showToast(`Released manual lock on "${row.merchant_name || row.raw_description}".`, { tone: "ok" });
             await runRulePreviewNow();
           } catch (err) {
             unlockBtn.disabled = false;
@@ -338,6 +386,7 @@ export function openAccountDialog(acc = null) {
   const archIn = $("acc-archived-input");
   if (archRow) archRow.hidden = !acc;
   if (archIn) archIn.checked = Boolean(acc?.archived);
+  clearFormErrors($("account-form"));
   openDialog($("account-dialog"));
 }
 
@@ -349,6 +398,7 @@ export function openCategoryDialog(cat = null) {
   $("cat-name-input").value = cat?.name || "";
   $("cat-scope-input").value = cat?.entity_scope || "personal";
   $("cat-color-input").value = cat?.color || "#7d2e5c";
+  clearFormErrors($("category-form"));
   openDialog($("category-dialog"));
 }
 
@@ -393,6 +443,7 @@ export function openRuleDialogFromRule(r) {
 
   const pickerScope = escope || r.account_scope || "personal";
   mountRuleCategoryPicker(pickerScope, r.category_id || "");
+  clearFormErrors($("rule-form"));
   openDialog($("rule-dialog"));
   scheduleRulePreview(0);
 }
@@ -416,6 +467,7 @@ export function openRuleDialogFromTx(tx) {
   syncRuleOverridesSummary();
 
   mountRuleCategoryPicker(tx?.entity_scope || "personal", tx?.category_id || "");
+  clearFormErrors($("rule-form"));
   openDialog($("rule-dialog"));
   if ($("rule-pattern-input").value.trim().length >= 2) {
     scheduleRulePreview(0);
@@ -633,12 +685,18 @@ export function openAddTransactionDialog() {
     ariaLabel: "Manual transaction category",
   });
   slot.replaceChildren(controllers.txAddCategoryPicker);
+  clearFormErrors($("transaction-form"));
   controllers.txAutofillCtrl?.reset();
   controllers.txAutofillCtrl?.open({ mode: "autofill" });
   focusIfFinePointer($("tx-nl-input"));
 }
 
 export function wireDialogEvents() {
+  wireLiveErrorClearing($("transaction-form"));
+  wireLiveErrorClearing($("account-form"));
+  wireLiveErrorClearing($("category-form"));
+  wireLiveErrorClearing($("rule-form"));
+
   // Transaction Entry Modal + Autofill / Manual Toggle (handled by attachAutofillPane)
   $("open-add-tx-btn").addEventListener("click", openAddTransactionDialog);
   $("tx-nl-input")?.addEventListener("keydown", (e) => {
@@ -657,6 +715,7 @@ export function wireDialogEvents() {
   $("transaction-dialog")?.addEventListener("close", () => {
     controllers.txAutofillCtrl?.clearAttachment();
     showTxAutofillBanner("");
+    clearFormErrors($("transaction-form"));
   });
 
   $("tx-add-account").addEventListener("change", (e) => {
@@ -684,21 +743,50 @@ export function wireDialogEvents() {
 
   $("transaction-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const rawAmt = Math.abs(Number($("tx-add-amount").value || 0));
-    if (!Number.isFinite(rawAmt) || rawAmt <= 0) {
-      showToast("Enter a positive amount.", { tone: "warm" });
+    const setInlineErr = (id, msg) => {
+      const el = $(id);
+      const errId = el?.dataset?.error || "";
+      const errEl = errId ? $(errId) : null;
+      const bad = Boolean(msg);
+      el?.classList?.toggle?.("is-invalid", bad);
+      el?.setAttribute?.("aria-invalid", bad ? "true" : "false");
+      if (errEl) {
+        errEl.textContent = msg || "";
+        errEl.hidden = !bad;
+      }
+      if (el?.getAttribute && el?.setAttribute && errId) {
+        const ids = (el.getAttribute("aria-describedby") || "")
+          .split(/\s+/)
+          .filter((x) => x && x !== errId);
+        if (bad) ids.push(errId);
+        if (ids.length) el.setAttribute("aria-describedby", ids.join(" "));
+        else el.removeAttribute?.("aria-describedby");
+      }
+      return bad ? el : null;
+    };
+    const dateVal = String($("tx-add-date")?.value || "").trim();
+    const accountId = String($("tx-add-account")?.value || "").trim();
+    const merchantVal = String($("tx-add-merchant")?.value || "").trim();
+    const rawAmt = Math.abs(Number($("tx-add-amount")?.value || 0));
+    const firstBad = [
+      setInlineErr("tx-add-date", dateVal ? "" : "Select a transaction date."),
+      setInlineErr("tx-add-account", accountId ? "" : "Select an account."),
+      setInlineErr("tx-add-merchant", merchantVal ? "" : "Enter a merchant or payee."),
+      setInlineErr("tx-add-amount", Number.isFinite(rawAmt) && rawAmt > 0 ? "" : "Enter a positive amount."),
+    ].find(Boolean);
+    if (firstBad) {
+      firstBad.focus?.();
       return;
     }
     const fkind = $("tx-add-flow").value;
     const signedAmt = (fkind === "income" || fkind === "refund") ? rawAmt : -rawAmt;
-    const accountId = $("tx-add-account").value;
     const categoryId = controllers.txAddCategoryPicker?.getValue?.() || null;
     const owner = state.user?.id || "";
     const txPayload = {
       client_id: crypto.randomUUID(),
       account_id: accountId,
-      tx_date: $("tx-add-date").value,
-      merchant_name: $("tx-add-merchant").value,
+      tx_date: dateVal,
+      merchant_name: merchantVal,
       amount_usd: signedAmt,
       flow_kind: fkind,
       entity_scope: $("tx-add-scope").value,
@@ -742,7 +830,6 @@ export function wireDialogEvents() {
       return;
     }
     closeDialog($("transaction-dialog"));
-    showToast("Manual transaction added.", { tone: "ok" });
     await actions.refreshAll({ preserveTxScroll: true }).catch(() => {
       showToast("Transaction saved. Refresh the ledger to see the latest totals.", { tone: "warm" });
     });
@@ -752,12 +839,19 @@ export function wireDialogEvents() {
   $("open-add-account-btn").addEventListener("click", () => openAccountDialog(null));
   $("account-dialog").addEventListener("close", () => {
     $("acc-id-input").value = "";
+    clearFormErrors($("account-form"));
   });
   $("account-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const accNameEl = $("acc-name-input");
+    const accName = String(accNameEl?.value || "").trim();
+    if (setFieldError(accNameEl, accName ? "" : "Enter an account name.")) {
+      accNameEl?.focus();
+      return;
+    }
     const accId = $("acc-id-input").value.trim();
     const payload = {
-      name: $("acc-name-input").value,
+      name: accName,
       institution: $("acc-inst-input").value,
       account_mask: $("acc-mask-input").value,
       account_type: $("acc-type-input").value,
@@ -776,7 +870,6 @@ export function wireDialogEvents() {
       $("acc-id-input").value = "";
       closeDialog($("account-dialog"));
       $("account-form").reset();
-      showToast(accId ? "Account updated." : "Account created.", { tone: "ok" });
       await actions.refreshAll();
     } catch (err) {
       showToast(err.message, { tone: "danger" });
@@ -786,12 +879,19 @@ export function wireDialogEvents() {
   $("open-add-category-btn").addEventListener("click", () => openCategoryDialog(null));
   $("category-dialog").addEventListener("close", () => {
     $("cat-id-input").value = "";
+    clearFormErrors($("category-form"));
   });
   $("category-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const catNameEl = $("cat-name-input");
+    const catName = String(catNameEl?.value || "").trim();
+    if (setFieldError(catNameEl, catName ? "" : "Enter a category name.")) {
+      catNameEl?.focus();
+      return;
+    }
     const catId = $("cat-id-input").value.trim();
     const payload = {
-      name: $("cat-name-input").value,
+      name: catName,
       entity_scope: $("cat-scope-input").value,
       color: $("cat-color-input").value,
     };
@@ -804,7 +904,6 @@ export function wireDialogEvents() {
       $("cat-id-input").value = "";
       closeDialog($("category-dialog"));
       $("category-form").reset();
-      showToast(catId ? "Category updated." : "Category created.", { tone: "ok" });
       await actions.refreshAll();
     } catch (err) {
       showToast(err.message, { tone: "danger" });
@@ -820,7 +919,6 @@ export function wireDialogEvents() {
       const q = reassignId ? `?reassign_to_id=${encodeURIComponent(reassignId)}` : "";
       await api(`/api/categories/${encodeURIComponent(catId)}${q}`, { method: "DELETE" });
       closeDialog($("delete-category-dialog"));
-      showToast(reassignId ? "Category deleted and transactions reassigned." : "Category deleted.", { tone: "warm" });
       await actions.refreshAll();
     } catch (err) {
       showToast(err.message, { tone: "danger" });
@@ -835,6 +933,7 @@ export function wireDialogEvents() {
       rulePreviewAbort = null;
     }
     closeActivePicker({ restoreLabel: true });
+    clearFormErrors($("rule-form"));
     $("rule-id-input").value = "";
     if (ruleUnlockedAny) {
       ruleUnlockedAny = false;
@@ -860,16 +959,37 @@ export function wireDialogEvents() {
 
   $("rule-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const patternEl = $("rule-pattern-input");
+    const prioEl = $("rule-priority-input");
+    const patternVal = String(patternEl?.value || "").trim();
+    const rawPrio = Number(prioEl?.value);
+    const badPattern = setFieldError(
+      patternEl,
+      patternVal.length >= 2 ? "" : "Enter a match pattern (at least 2 characters).",
+    );
+    const badPrio = setFieldError(
+      prioEl,
+      Number.isFinite(rawPrio) && rawPrio >= 1 && rawPrio <= 999 ? "" : "Enter a priority between 1 and 999.",
+    );
+    if (badPattern || badPrio) {
+      if (badPrio && !badPattern) {
+        const disc = $("rule-overrides-disclosure");
+        if (disc) disc.open = true;
+      }
+      (badPattern ? patternEl : prioEl)?.focus();
+      return;
+    }
     const ruleId = $("rule-id-input").value.trim();
     const payload = readRuleFormPayload();
     try {
-      const res = ruleId
-        ? await api(`/api/rules/${encodeURIComponent(ruleId)}`, { method: "PATCH", body: payload })
-        : await api("/api/rules", { method: "POST", body: payload });
+      if (ruleId) {
+        await api(`/api/rules/${encodeURIComponent(ruleId)}`, { method: "PATCH", body: payload });
+      } else {
+        await api("/api/rules", { method: "POST", body: payload });
+      }
       ruleUnlockedAny = false;
       $("rule-id-input").value = "";
       closeDialog($("rule-dialog"));
-      showToast(`${ruleId ? "Rule updated" : "Rule saved"} (updated ${res.reapplied_count || 0} rows).`, { tone: "ok" });
       await actions.refreshAll();
     } catch (err) {
       showToast(err.message, { tone: "danger" });

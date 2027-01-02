@@ -82,6 +82,7 @@ function normalizeMemoryProposalPreview(payload) {
  * @property {HTMLElement | null} [closeBtn]
  * @property {HTMLElement | null} [appShell]
  * @property {string} [storageKeyOpen]
+ * @property {boolean} [defaultOpen]
  * @property {number} [breakpointPx]
  * @property {(() => void) | null} [onOpen]
  * @property {(() => void) | null} [onClose]
@@ -673,6 +674,7 @@ export function initAdvisorDrawer({
   closeBtn = null,
   appShell = null,
   storageKeyOpen = "",
+  defaultOpen = false,
   breakpointPx = 960,
   onOpen = null,
   onClose = null,
@@ -687,7 +689,7 @@ export function initAdvisorDrawer({
   const mainPane = /** @type {HTMLElement | null} */ (
     layoutEl.querySelector?.(".workspace-main, .main-pane") || null
   );
-  let open = !isMobile();
+  let open = !isMobile() && Boolean(defaultOpen);
 
   if (storageKeyOpen && !isMobile()) {
     try {
@@ -2107,7 +2109,7 @@ export function createAdvisorController({
   fenceTag = "",
   useThreads = false,
   defaultThreadTitle = "AI Advisor",
-  hideThreadBarWhenSingle = true,
+  hideThreadBarWhenSingle = false,
   reloadThreadOnDone = false,
   cancelGraceMs = 1500,
   undoWindowMs = 10000,
@@ -2504,16 +2506,13 @@ export function createAdvisorController({
               if (res === true) suppressed = true;
             }
             if (!suppressed) {
-              const reportedCount =
-                typeof data.applied === "number"
-                  ? data.applied
-                  : Number(data.applied_count ?? data.count ?? appliedCount);
-              notify?.(
-                failedIds.size > 0
-                  ? `Applied ${reportedCount}, ${failedIds.size} failed`
-                  : `Applied ${reportedCount} changes`,
-                { tone: failedIds.size > 0 ? "warm" : "ok" },
-              );
+              if (failedIds.size > 0) {
+                const reportedCount =
+                  typeof data.applied === "number"
+                    ? data.applied
+                    : Number(data.applied_count ?? data.count ?? appliedCount);
+                notify?.(`Applied ${reportedCount}, ${failedIds.size} failed`, { tone: "warm" });
+              }
               if (typeof onDataChanged === "function") {
                 await onDataChanged(data.refresh_hints || [], data);
               }
@@ -2606,7 +2605,6 @@ export function createAdvisorController({
               if (res === true) suppressed = true;
             }
             if (!suppressed) {
-              notify?.(data.summary || data.note || "Applied", { tone: "ok" });
               if (typeof onDataChanged === "function") {
                 await onDataChanged(data.refresh_hints || [], data);
               }
@@ -2659,7 +2657,6 @@ export function createAdvisorController({
               if (res === true) suppressed = true;
             }
             if (!suppressed) {
-              notify?.(data.summary || "Reverted", { tone: "ok" });
               if (typeof onDataChanged === "function") {
                 await onDataChanged(data.refresh_hints || [], data);
               }
@@ -2847,10 +2844,11 @@ export function createAdvisorController({
       if (!item) continue;
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "tb-chip";
+      btn.className = "tb-starter-card";
       const sp = document.createElement("span");
+      sp.className = "tb-starter-card-label";
       sp.textContent = item.label;
-      btn.append(sp);
+      btn.append(sp, tbIcon("chevron-right", "sm"));
       btn.addEventListener("click", () => send(item.prompt, item.extraCtx));
       starterPromptsEl.append(btn);
     }

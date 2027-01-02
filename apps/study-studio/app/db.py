@@ -270,6 +270,7 @@ class Database(SQLiteDatabase):
                 """
                 SELECT t.*,
                        (SELECT COUNT(*) FROM turns tr WHERE tr.topic_id = t.id) AS turn_count,
+                       (SELECT COUNT(*) FROM turns tr WHERE tr.topic_id = t.id AND tr.is_pinned = 1) AS pinned_count,
                        (SELECT COUNT(*) FROM uploads u WHERE u.topic_id = t.id) AS upload_count
                 FROM topics t
                 WHERE t.user_id = ?

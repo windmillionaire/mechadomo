@@ -470,6 +470,8 @@ const ctx = {
   tbShowToast: (m) => toasts.push(m),
   showUndoToast: () => {},
   flushPendingUndoCommits: () => {},
+  createOverflowButton: () => { const b = new FakeEl("button"); b.className = "tb-row-more-btn"; return b; },
+  createCardActions: () => { const d = new FakeEl("div"); d.className = "tb-card-actions"; return d; },
   tbIcon: (name) => { const el = new FakeEl("tb-icon"); el.setAttribute("name", name); return el; },
   getEffectiveTimezone: () => "UTC",
   preserveViewportState: (_c, fn) => fn(),

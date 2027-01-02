@@ -10,6 +10,33 @@ import {
 } from "../format.js";
 import { actions, enabledMetrics, experimentById, metricByKey, state, tagLabelFor } from "../state.js";
 
+/**
+ * Close any lingering modal & finish discrete exit animations before opening a
+ * new dialog so Chromium top-layer transitions never paint an empty modal.
+ */
+export function openAppDialog(dialog, opts = {}) {
+  if (!dialog) return;
+  for (const dlg of /** @type {NodeListOf<HTMLDialogElement>} */ (
+    document.querySelectorAll("dialog.tb-dialog")
+  )) {
+    if (dlg !== dialog && dlg.open) {
+      closeDialog(dlg, "");
+    }
+    if (typeof dlg.getAnimations === "function") {
+      for (const anim of dlg.getAnimations()) {
+        try {
+          anim.finish();
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+  const body = dialog.querySelector(".tb-dialog-body");
+  if (body) body.scrollTop = 0;
+  openDialog(dialog, opts);
+}
+
 // ── New Experiment Modal (Goal Textarea + Expandable Manual Form + Guided AI Handoff) ──
 
 const PRESET_STARTER_PROMPTS = {
@@ -394,7 +421,7 @@ export function openDesignWizardDialog({ presetHint = "", manual = false } = {})
   if (goalEl) goalEl.value = state.designModal.goalText;
   syncDesignPresetChips();
   setDesignManualExpanded(Boolean(manual));
-  openDialog($("design-exp-dialog"), {
+  openAppDialog($("design-exp-dialog"), {
     initialFocus: manual ? $("design-manual-title") : goalEl,
   });
   focusIfFinePointer(manual ? $("design-manual-title") : goalEl);
@@ -465,7 +492,7 @@ export function openEditExperimentDialog(exp) {
   }
 
   setBtnLabel($("design-manual-submit-btn"), "Save changes");
-  openDialog($("design-exp-dialog"), { initialFocus: $("design-manual-title") });
+  openAppDialog($("design-exp-dialog"), { initialFocus: $("design-manual-title") });
   focusIfFinePointer($("design-manual-title"));
 }
 
@@ -590,7 +617,6 @@ async function submitManualNewExperiment(e) {
       });
       state.editExpId = "";
       closeDialog($("design-exp-dialog"), "ok");
-      showToast(`Updated "${title}"`, { tone: "ok" });
       await actions.loadDashboard();
     } else {
       const res = await apiJson("/api/experiments", {
@@ -603,7 +629,6 @@ async function submitManualNewExperiment(e) {
       });
       const newId = res?.experiment?.id || "";
       closeDialog($("design-exp-dialog"), "ok");
-      showToast(`Started "${title}"`, { tone: "ok" });
       state.experimentsFilter = "active";
       await actions.loadDashboard();
       if (newId) {
@@ -738,7 +763,7 @@ export function openAddHabitDialog() {
   syncAddHabitDaysUi();
   syncAddHabitReminderVisibility();
   const nameEl = $("add-habit-name");
-  openDialog($("add-habit-dialog"), { initialFocus: nameEl });
+  openAppDialog($("add-habit-dialog"), { initialFocus: nameEl });
   focusIfFinePointer(nameEl);
 }
 
@@ -802,7 +827,7 @@ export function openEditHabitDialog(habit) {
   }
 
   const nameEl = $("add-habit-name");
-  openDialog($("add-habit-dialog"), { initialFocus: nameEl });
+  openAppDialog($("add-habit-dialog"), { initialFocus: nameEl });
   focusIfFinePointer(nameEl);
 }
 
@@ -918,7 +943,6 @@ async function submitAddHabitForm(e) {
       state.habitDraft.editId = "";
       state.habitDraft.linkedRemId = "";
       closeDialog($("add-habit-dialog"), "ok");
-      showToast(`Updated "${title}"`, { tone: "ok" });
       await actions.loadDashboard();
     } else {
       await apiJson("/api/experiments", {
@@ -937,10 +961,6 @@ async function submitAddHabitForm(e) {
         }),
       });
       closeDialog($("add-habit-dialog"), "ok");
-      showToast(
-        reminderTime ? `Added "${title}" with reminder` : `Added "${title}" to Habits`,
-        { tone: "ok" },
-      );
       await actions.loadDashboard();
       actions.switchView("habits");
     }
@@ -1258,7 +1278,7 @@ export function openDayInspector(expId, dateIso = "", { forceOverride = false } 
   };
   renderDayInspectorContent();
   if (!$("day-inspector-dialog").open) {
-    openDialog($("day-inspector-dialog"));
+    openAppDialog($("day-inspector-dialog"));
   }
 }
 
@@ -1280,7 +1300,7 @@ export function openSessionInspector(expId, session = null, dateIso = "") {
   };
   renderDayInspectorContent();
   if (!$("day-inspector-dialog").open) {
-    openDialog($("day-inspector-dialog"));
+    openAppDialog($("day-inspector-dialog"));
   }
 }
 
@@ -1336,7 +1356,6 @@ async function submitDayInspectorForm(e) {
             }),
           },
         );
-        showToast("Updated session", { tone: "ok" });
       } else {
         await actions.logExperimentSession(exp.id, {
           exposure,
@@ -1367,7 +1386,20 @@ async function submitDayInspectorForm(e) {
         `/api/experiments/${encodeURIComponent(exp.id)}/checkin/${encodeURIComponent(targetDate)}`,
         { method: "DELETE" },
       );
-    } else if (!isHealthActive || note !== (row?.note || "")) {
+    } else if (isHealthActive) {
+      // HABITS-3.17: Preserve live Health Variable when user only edits the Field note
+      if (note !== (row?.note || "")) {
+        await apiJson(`/api/experiments/${encodeURIComponent(exp.id)}/checkin`, {
+          method: "PUT",
+          body: JSON.stringify({
+            local_date: targetDate,
+            status: "health_note",
+            preserve_health: true,
+            note,
+          }),
+        });
+      }
+    } else {
       const nextStatus =
         state.inspector.varStatus ||
         (row?.status === "on_track" ? "done" : row?.status) ||
@@ -1377,12 +1409,11 @@ async function submitDayInspectorForm(e) {
         const checkinPayload = {
           local_date: targetDate,
           status: nextStatus,
-          logged_time: nextStatus === "skipped" ? "" : timeVal || (isHealthActive ? row?.logged_time || "" : ""),
+          logged_time: nextStatus === "skipped" ? "" : timeVal,
           note,
         };
-        if (nextStatus !== "skipped") {
-          if (numVal != null) checkinPayload.variable_num = numVal;
-          else if (isHealthActive && row?.variable_num != null) checkinPayload.variable_num = Number(row.variable_num);
+        if (nextStatus !== "skipped" && numVal != null) {
+          checkinPayload.variable_num = numVal;
         }
         await apiJson(`/api/experiments/${encodeURIComponent(exp.id)}/checkin`, {
           method: "PUT",
@@ -1430,7 +1461,6 @@ async function submitDayInspectorForm(e) {
     await actions.loadDashboard();
     renderDayInspectorContent();
     $("day-insp-status-msg").textContent = `Saved ${prettyShortDate(targetDate)}`;
-    showToast(`Saved ${prettyShortDate(targetDate)}`, { tone: "ok" });
   } catch (err) {
     showToast(err.message || "Could not save day", { tone: "danger" });
   } finally {
@@ -1441,29 +1471,36 @@ async function submitDayInspectorForm(e) {
 // ── Experiment Review Modal ──────────────────────────────────────────────────
 
 export function openVerdictDialog(exp) {
-  state.verdictExpId = exp.id;
-  state.verdictExpTitle = exp.title || "";
+  const liveExp = experimentById(exp?.id) || exp;
+  if (!liveExp) return;
+  const dlg = $("verdict-dialog");
+  if (!dlg) return;
+
+  state.verdictExpId = liveExp.id;
+  state.verdictExpTitle = liveExp.title || "";
   state.verdictDraft = {
-    helped: exp.verdict_helped || "",
-    effort: exp.verdict_effort || "",
-    status: exp.status === "shelved" || exp.status === "archived" ? exp.status : "playbook",
+    helped: liveExp.verdict_helped || "",
+    effort: liveExp.verdict_effort || "",
+    status: liveExp.status === "shelved" || liveExp.status === "archived" ? liveExp.status : "playbook",
   };
-  $("verdict-exp-name").textContent = exp.title;
-  $("verdict-note").value = exp.verdict_note || "";
+  const titleEl = $("verdict-title");
+  if (titleEl) titleEl.textContent = "Review Experiment";
+  $("verdict-exp-name").textContent = liveExp.title;
+  $("verdict-note").value = liveExp.verdict_note || "";
 
   const extendBtn = $("verdict-extend-btn");
   if (extendBtn) {
-    extendBtn.hidden = exp.status !== "active";
+    extendBtn.hidden = liveExp.status !== "active";
     extendBtn.disabled = false;
   }
 
   const impactBox = $("verdict-impact-box");
   impactBox.replaceChildren();
-  const isSession = exp.cadence === "session";
-  const doneN = isSession ? Number(exp.session_count) || 0 : Number(exp.cycle_done) || 0;
-  const elapsedN = Number(exp.elapsed_days) || 1;
-  const targetN = Number(exp.target_days) || 7;
-  const endTxt = exp.target_end_date ? ` · ends ${prettyShortDate(exp.target_end_date)}` : "";
+  const isSession = liveExp.cadence === "session";
+  const doneN = isSession ? Number(liveExp.session_count) || 0 : Number(liveExp.cycle_done) || 0;
+  const elapsedN = Number(liveExp.elapsed_days) || 1;
+  const targetN = Number(liveExp.target_days) || 7;
+  const endTxt = liveExp.target_end_date ? ` · ends ${prettyShortDate(liveExp.target_end_date)}` : "";
 
   const line1 = document.createElement("div");
   line1.className = "tiny num";
@@ -1472,33 +1509,33 @@ export function openVerdictDialog(exp) {
     : `${doneN} done ${doneN === 1 ? "day" : "days"} across ${elapsedN} of ${targetN} ${targetN === 1 ? "day" : "days"}${endTxt}.`;
   impactBox.append(line1);
 
-  if (exp.impact?.label) {
+  if (liveExp.impact?.label) {
     const line2 = document.createElement("strong");
     line2.className = "tiny num";
-    line2.textContent = exp.impact.label;
+    line2.textContent = liveExp.impact.label;
     impactBox.append(line2);
   }
-  if (exp.impact?.detail) {
+  if (liveExp.impact?.detail) {
     const line3 = document.createElement("div");
     line3.className = "tiny muted num";
-    line3.textContent = exp.impact.detail;
+    line3.textContent = liveExp.impact.detail;
     impactBox.append(line3);
   }
-  if (exp.impact?.timing_insight?.summary) {
+  if (liveExp.impact?.timing_insight?.summary) {
     const line4 = document.createElement("div");
     line4.className = "tiny num";
-    line4.textContent = `Split: ${exp.impact.timing_insight.summary}`;
+    line4.textContent = `Split: ${liveExp.impact.timing_insight.summary}`;
     impactBox.append(line4);
   }
-  if (exp.confounding_note) {
+  if (liveExp.confounding_note) {
     const cf = document.createElement("div");
     cf.className = "tiny exp-confound-inline";
-    cf.textContent = exp.confounding_note;
+    cf.textContent = liveExp.confounding_note;
     impactBox.append(cf);
   }
 
   syncVerdictUi();
-  openDialog($("verdict-dialog"));
+  openAppDialog(dlg);
 }
 
 async function handleExtendExperiment() {
@@ -1506,17 +1543,11 @@ async function handleExtendExperiment() {
   const btn = $("verdict-extend-btn");
   if (btn) btn.disabled = true;
   try {
-    const res = await apiJson(`/api/experiments/${encodeURIComponent(state.verdictExpId)}/extend`, {
+    await apiJson(`/api/experiments/${encodeURIComponent(state.verdictExpId)}/extend`, {
       method: "POST",
       body: JSON.stringify({ days: 7 }),
     });
-    const newTarget = res.experiment?.target_days;
-    const title = res.experiment?.title || state.verdictExpTitle || "Experiment";
     closeDialog($("verdict-dialog"), "");
-    showToast(
-      newTarget ? `Extended "${title}" by 7 days (${newTarget}d trial)` : `Extended "${title}" by 7 days`,
-      { tone: "ok" },
-    );
     await actions.loadDashboard();
   } catch (err) {
     showToast(err.message || "Could not extend experiment", { tone: "danger" });
@@ -1552,7 +1583,6 @@ async function submitVerdict(e) {
       }),
     });
     closeDialog($("verdict-dialog"), "");
-    showToast(nextStatus === "playbook" ? "Moved to Habits" : "Saved", { tone: "ok" });
     await actions.loadDashboard();
     if (nextStatus === "playbook") {
       actions.switchView("habits");
@@ -1716,7 +1746,7 @@ export function openReminderDialog({
 
   setBtnLabel($("reminder-save-btn"), "Save");
   syncReminderDaysUi();
-  openDialog($("reminder-dialog"));
+  openAppDialog($("reminder-dialog"));
   focusIfFinePointer($("reminder-time"));
   refreshReminderPushBanner();
 }
@@ -1762,7 +1792,6 @@ async function submitReminderForm(e) {
       state.reminders = res.reminders;
     }
     closeDialog($("reminder-dialog"), "");
-    showToast(draft.id ? "Reminder updated" : "Reminder saved", { tone: "ok" });
     await actions.loadDashboard();
   } catch (err) {
     showToast(err.message || "Could not save reminder", { tone: "danger" });
@@ -1790,7 +1819,6 @@ async function deleteActiveReminder() {
       state.reminders = res.reminders;
     }
     closeDialog($("reminder-dialog"), "");
-    showToast("Reminder removed", { tone: "warm" });
     await actions.loadDashboard();
   } catch (err) {
     showToast(err.message || "Could not delete reminder", { tone: "danger" });
@@ -1962,11 +1990,21 @@ export function wireModalEvents() {
 
   // Reset edit IDs cleanly when dialogs close
   $("design-exp-dialog")?.addEventListener("close", () => {
-    state.editExpId = "";
+    if (!$("design-exp-dialog")?.open) {
+      state.editExpId = "";
+    }
   });
   $("add-habit-dialog")?.addEventListener("close", () => {
-    state.habitDraft.editId = "";
-    state.habitDraft.linkedRemId = "";
+    if (!$("add-habit-dialog")?.open) {
+      state.habitDraft.editId = "";
+      state.habitDraft.linkedRemId = "";
+    }
+  });
+  $("verdict-dialog")?.addEventListener("close", () => {
+    if (!$("verdict-dialog")?.open) {
+      state.verdictExpId = "";
+      state.verdictExpTitle = "";
+    }
   });
 
   // Day & Session Inspector modal
@@ -2006,7 +2044,7 @@ export function wireModalEvents() {
       state.inspector.varStatus = "";
       await actions.loadDashboard();
       renderDayInspectorContent();
-      showToast("Reverted to Health reading", { tone: "ok" });
+      $("day-insp-status-msg").textContent = "Reverted to Health reading";
     } catch (err) {
       showToast(err.message || "Could not revert override", { tone: "danger" });
     }
@@ -2030,7 +2068,7 @@ export function wireModalEvents() {
       state.inspector.outcomeScale = null;
       await actions.loadDashboard();
       renderDayInspectorContent();
-      showToast("Reverted outcome to Health", { tone: "ok" });
+      $("day-insp-status-msg").textContent = "Reverted outcome to Health";
     } catch (err) {
       showToast(err.message || "Could not revert outcome", { tone: "danger" });
     }

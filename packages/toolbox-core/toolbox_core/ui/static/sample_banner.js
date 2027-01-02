@@ -249,7 +249,13 @@ export class TbSampleBannerElement extends BaseElement {
     }
 
     sel.addEventListener("change", () => {
+      sel.blur();
       void this._handleSelectChange();
+    });
+    sel.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        requestAnimationFrame(() => sel.blur());
+      }
     });
     this._select = sel;
 

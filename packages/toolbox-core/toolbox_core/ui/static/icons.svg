@@ -89,6 +89,20 @@
     <path d="M3 8h10M9 4l4 4-4 4"/>
   </symbol>
 
+  <symbol id="tb-icon-arrow-up" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M8 13V3M4 7l4-4 4 4"/>
+  </symbol>
+
+  <symbol id="tb-icon-arrow-down" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M8 3v10M4 9l4 4 4-4"/>
+  </symbol>
+
+  <symbol id="tb-icon-history" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 8a5 5 0 1 0 1.35-3.42"/>
+    <path d="M3 2.75v2.75h2.75"/>
+    <path d="M8 5.25V8l2 1.25"/>
+  </symbol>
+
   <symbol id="tb-icon-external" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
     <path d="M9.5 2.75h3.75V6.5"/>
     <path d="M7 9l6.25-6.25"/>

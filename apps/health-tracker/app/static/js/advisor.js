@@ -16,6 +16,29 @@ import { METRIC_LABELS, appHooks, pendingDeletes, state } from "./state.js";
 /** @type {import("toolbox-ui").AdvisorController | null} */
 let advisorCtrl = null;
 
+export const HEALTH_STARTER_PROMPTS = Object.freeze([
+  Object.freeze({
+    label: "Review my day",
+    prompt:
+      "Review my day against my 14-day rhythm, clinical goals, medications, and custom trackers. Keep it brief and practical, and only include an Apply card if something should be logged or updated.",
+  }),
+  Object.freeze({
+    label: "Improve sleep",
+    prompt:
+      "What helps or hurts my sleep most across my logs, caffeine, alcohol, activity, and bedtime supplements?",
+  }),
+  Object.freeze({
+    label: "Lose weight faster",
+    prompt:
+      "Review my weight, meals, and activity. What practical changes could improve my trend?",
+  }),
+  Object.freeze({
+    label: "BP drivers",
+    prompt:
+      "Compare my AM/PM blood pressure against sodium, activity, alcohol, sleep, and meds. What stands out?",
+  }),
+]);
+
 export function setAdvisorOpen(open, opts) {
   state.advisorOpen = Boolean(open);
   if (state.advisorController) {
@@ -455,12 +478,26 @@ export function syncCheckinBar() {
   const formEl = $("advisor-form");
   const currentMessages = advisorCtrl?.getMessages() || state.activeMessages || [];
   const hasMessages = currentMessages.length > 0;
-  if (promptsEl) promptsEl.hidden = hasMessages;
+  if (promptsEl) {
+    if (!hasMessages && promptsEl.childElementCount === 0) {
+      advisorCtrl?.renderStarterPrompts();
+    }
+    promptsEl.hidden = hasMessages || promptsEl.childElementCount === 0;
+  }
   if (formEl) formEl.hidden = false;
+}
+
+function syncAdvisorStateFromCtrl(ctrl) {
+  if (!ctrl) return;
+  state.threads = ctrl.getThreads();
+  state.activeThreadId = ctrl.getThreadId();
+  state.activeMessages = ctrl.getMessages();
+  syncCheckinBar();
 }
 
 function ensureAdvisorCtrl() {
   if (advisorCtrl) return advisorCtrl;
+  const paneEl = $("advisor-pane");
   advisorCtrl = createAdvisorController({
     messagesEl: $("advisor-messages"),
     formEl: $("advisor-form"),
@@ -469,8 +506,11 @@ function ensureAdvisorCtrl() {
     stopBtn: $("chat-cancel-btn"),
     statusEl: $("advisor-status"),
     threadSelectEl: $("chat-thread-select"),
+    threadBarEl: /** @type {HTMLElement | null} */ (paneEl?.querySelector(".advisor-thread-bar") || null),
     newThreadBtn: $("chat-reset-btn"),
     deleteThreadBtn: $("chat-delete-thread-btn"),
+    starterPromptsEl: $("advisor-prompts"),
+    starterPrompts: HEALTH_STARTER_PROMPTS,
     drawerCtrl: state.advisorController,
     fenceTag: "health-proposal",
     useThreads: true,
@@ -501,12 +541,15 @@ function ensureAdvisorCtrl() {
         label: `thread "${target?.title || "Health Advisor"}"`,
         deleteUrl: `/api/advisor/threads/${tid}`,
         removeLocal: () => {
-          void advisorCtrl?.loadThreads();
+          void advisorCtrl?.loadThreads().then(() => syncAdvisorStateFromCtrl(advisorCtrl));
         },
         restoreLocal: () => {
-          void advisorCtrl?.loadThreads().then(() => advisorCtrl?.selectThread(tid));
+          void advisorCtrl
+            ?.loadThreads()
+            .then(() => advisorCtrl?.selectThread(tid))
+            .then(() => syncAdvisorStateFromCtrl(advisorCtrl));
         },
-        onCommitted: () => advisorCtrl?.loadThreads(),
+        onCommitted: () => advisorCtrl?.loadThreads().then(() => syncAdvisorStateFromCtrl(advisorCtrl)),
       });
       return false;
     },
@@ -581,10 +624,17 @@ export async function loadThreads() {
   try {
     const ctrl = ensureAdvisorCtrl();
     await ctrl.loadThreads();
-    state.threads = ctrl.getThreads();
-    state.activeThreadId = ctrl.getThreadId();
-    state.activeMessages = ctrl.getMessages();
-    syncCheckinBar();
+    syncAdvisorStateFromCtrl(ctrl);
+  } catch {
+    // Offline
+  }
+}
+
+export async function ensureThreadsLoaded({ force = false } = {}) {
+  try {
+    const ctrl = ensureAdvisorCtrl();
+    await ctrl.ensureLoaded({ force });
+    syncAdvisorStateFromCtrl(ctrl);
   } catch {
     // Offline
   }
@@ -592,9 +642,9 @@ export async function loadThreads() {
 
 export async function createNewThread() {
   try {
-    await ensureAdvisorCtrl().createThread();
-    state.activeMessages = advisorCtrl?.getMessages() || [];
-    syncCheckinBar();
+    const ctrl = ensureAdvisorCtrl();
+    await ctrl.createThread();
+    syncAdvisorStateFromCtrl(ctrl);
   } catch (err) {
     showToast(`Could not create thread: ${err.message}`, { tone: "danger" });
   }
@@ -603,9 +653,7 @@ export async function createNewThread() {
 export async function loadThreadDetail(threadId) {
   const ctrl = ensureAdvisorCtrl();
   await ctrl.selectThread(threadId);
-  state.activeThreadId = ctrl.getThreadId();
-  state.activeMessages = ctrl.getMessages();
-  syncCheckinBar();
+  syncAdvisorStateFromCtrl(ctrl);
 }
 
 export function wireAdvisorSplitPane(appPrefix) {
@@ -635,10 +683,14 @@ export function wireAdvisorSplitPane(appPrefix) {
     closeBtn,
     appShell: $("app-shell"),
     storageKeyOpen: `${appPrefix}.advisorOpen`,
+    defaultOpen: false,
     breakpointPx: 960,
     onOpen: () => {
       state.advisorOpen = true;
       toggleBtn?.setAttribute("aria-label", "Close AI Health Advisor");
+      if (state.user) {
+        void ensureThreadsLoaded();
+      }
       syncCheckinBar();
     },
     onClose: () => {
@@ -647,6 +699,11 @@ export function wireAdvisorSplitPane(appPrefix) {
     },
   });
   state.advisorController = drawerCtrl;
+  state.advisorOpen = drawerCtrl.isOpen();
+  toggleBtn?.setAttribute(
+    "aria-label",
+    state.advisorOpen ? "Close AI Health Advisor" : "Open AI Health Advisor",
+  );
   ensureAdvisorCtrl();
   return drawerCtrl;
 }

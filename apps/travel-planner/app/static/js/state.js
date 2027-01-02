@@ -13,10 +13,11 @@ export function initSentry() {
   }
 }
 
-export const EXPANDED_STORAGE_KEY = "travel.boardExpanded";
 export const ARTIFACT_LINK_SENTINEL = "https://travel-artifact.invalid/";
 export const VALID_STAGES = new Set(["destinations", "flights", "accommodations", "schedule"]);
 export const STAGE_ORDER = ["destinations", "flights", "accommodations", "schedule"];
+export const VALID_TABS = new Set(["destinations", "flights", "accommodations", "schedule", "details"]);
+export const TAB_ORDER = ["destinations", "flights", "accommodations", "schedule", "details"];
 
 export const STAGE_BADGE_LABELS = {
   destinations: "Destination",
@@ -41,9 +42,12 @@ export const state = {
   suite: null,
   suitePrefs: null,
   trips: [],
+  hubFilter: "all",
+  hubSearch: "",
   activeTripId: "",
   tripDetail: null,
   activeStage: "destinations",
+  activeTab: "destinations",
   activeArtifactId: "",
   viewMode: "list",
   boardSort: "default",
@@ -99,7 +103,11 @@ export function writeHashState(nextState, { replace = true } = {}) {
 
 export function syncUrlHash({ replace = true } = {}) {
   if (!state.activeTripId) {
-    writeHashState({}, { replace: true });
+    writeHashState({}, { replace });
+    return;
+  }
+  if (state.activeTab === "details") {
+    writeHashState({ trip: state.activeTripId, stage: "details" }, { replace });
     return;
   }
   const art = (state.tripDetail?.artifacts || []).find((a) => a.id === state.activeArtifactId);

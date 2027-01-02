@@ -26,6 +26,7 @@ import { openDomainsDialog, openShareDialog } from "../modals/share_domains.js";
 import {
   scheduleScrollJumpSync,
   switchTab,
+  syncNavTabHighlight,
   syncTopbarShareVisibility,
   updateDueBadges,
   updateHash,
@@ -396,6 +397,7 @@ export function refreshActiveLessonCues({ openSectionId = "", openLessonCues = f
 }
 
 export async function openSharedTopic(shareId) {
+  state.lessonReturnTab = "";
   await switchTab("explore", { skipHash: true });
   setLessonLoading("Opening shared topic...", "Copying topic and visuals into your Atlas.");
   try {
@@ -426,7 +428,7 @@ export async function openSharedTopic(shareId) {
   } catch (err) {
     showExploreHome({ pushHistory: false });
     updateHash({ push: false });
-    showToast(err.message);
+    showToast(err.message, { tone: "danger" });
   }
 }
 
@@ -437,6 +439,7 @@ export function showExploreHome({ skipHash = false, pushHistory = true } = {}) {
   els.lessonLoading.hidden = true;
   els.lessonReader.hidden = true;
   els.exploreHome.hidden = false;
+  syncNavTabHighlight();
   syncTopbarShareVisibility();
   renderHomeQuickBanners();
   appHooks.syncAdvisorContext();
@@ -454,7 +457,7 @@ export async function loadDomains() {
     }
     renderDomainsGrid();
   } catch (err) {
-    showToast(err.message);
+    showToast(err.message, { tone: "danger" });
   }
 }
 
@@ -583,6 +586,7 @@ export async function startLesson({
     return;
   }
 
+  state.lessonReturnTab = "";
   await switchTab("explore", { skipHash: true });
   setLessonLoading(`Opening “${cleanTopic}”...`, "Preparing your lesson...");
   try {
@@ -607,11 +611,12 @@ export async function startLesson({
     updateHash({ push: true });
   } catch (err) {
     showExploreHome({ pushHistory: false });
-    showToast(err.message);
+    showToast(err.message, { tone: "danger" });
   }
 }
 
 export async function startSurpriseLesson() {
+  state.lessonReturnTab = "";
   await switchTab("explore", { skipHash: true });
   setLessonLoading("Choosing a topic...", "Picking a new topic and preparing your lesson.");
   try {
@@ -627,7 +632,7 @@ export async function startSurpriseLesson() {
     updateHash({ push: true });
   } catch (err) {
     showExploreHome({ pushHistory: false });
-    showToast(err.message);
+    showToast(err.message, { tone: "danger" });
   }
 }
 
@@ -652,7 +657,7 @@ export async function openLesson(
     }
   } catch (err) {
     showExploreHome({ pushHistory: false });
-    showToast(err.message);
+    showToast(err.message, { tone: "danger" });
   }
 }
 
@@ -665,6 +670,7 @@ export function renderActiveLesson() {
   els.exploreHome.hidden = true;
   els.lessonLoading.hidden = true;
   els.lessonReader.hidden = false;
+  syncNavTabHighlight();
 
   const backSpan = els.backToExploreBtn.querySelector("span");
   if (backSpan) {
@@ -1163,7 +1169,10 @@ function renderLessonSections(lsn) {
     const submitSectionExpand = async (focusText) => {
       const cleanFocus = String(focusText || "").trim();
       if (!cleanFocus && (sec.expansions || []).length > 0) {
-        showToast("Enter a specific question to add another focused note.", { durationMs: 2400 });
+        showToast("Enter a specific question to add another focused note.", {
+          tone: "warm",
+          durationMs: 2400,
+        });
         focusIfFinePointer(focusInput);
         return;
       }
@@ -1387,7 +1396,6 @@ export function wireExploreEvents() {
       if (returnToAtlas) {
         await switchTab("atlas");
       }
-      showToast("Lesson deleted.", { durationMs: 2500 });
     } catch (err) {
       showToast(err.message, { tone: "danger" });
     }
@@ -1405,7 +1413,6 @@ export function wireExploreEvents() {
       });
       state.activeLesson = res.lesson;
       renderActiveLesson();
-      showToast("Added deeper sections.", { tone: "ok", durationMs: 2500 });
     } catch (err) {
       showToast(err.message, { tone: "danger" });
     } finally {
@@ -1443,10 +1450,6 @@ export function wireExploreEvents() {
         state.continueLesson = null;
       }
       renderActiveLesson();
-      showToast(nextStatus === "completed" ? "Marked finished in Atlas." : "Reopened as in-progress.", {
-        tone: "ok",
-        durationMs: 2200,
-      });
     } catch (err) {
       showToast(err.message, { tone: "danger" });
     }

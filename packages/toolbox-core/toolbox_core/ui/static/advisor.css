@@ -36,7 +36,7 @@
     flex: 1 1 auto;
     min-block-size: 0;
     display: grid;
-    grid-template-columns: var(--advisor-width) 1px minmax(0, 1fr);
+    grid-template-columns: var(--advisor-width) 6px minmax(0, 1fr);
     overflow: hidden;
     position: relative;
   }
@@ -89,8 +89,8 @@
     display: grid;
     grid-template-columns:
       var(--sidebar-width)
-      minmax(260px, calc((100% - var(--sidebar-width) - 1px) * var(--chat-pane-pct) / 100))
-      1px
+      minmax(260px, calc((100% - var(--sidebar-width) - 6px) * var(--chat-pane-pct) / 100))
+      6px
       minmax(260px, 1fr);
     overflow: hidden;
     position: relative;
@@ -98,8 +98,8 @@
 
   .workspace.sidebar-collapsed {
     grid-template-columns:
-      minmax(260px, calc((100% - 1px) * var(--chat-pane-pct) / 100))
-      1px
+      minmax(260px, calc((100% - 6px) * var(--chat-pane-pct) / 100))
+      6px
       minmax(260px, 1fr);
   }
 
@@ -125,8 +125,8 @@
     .workspace,
     .workspace.sidebar-collapsed {
       grid-template-columns:
-        minmax(260px, calc((100% - 1px) * var(--chat-pane-pct) / 100))
-        1px
+        minmax(260px, calc((100% - 6px) * var(--chat-pane-pct) / 100))
+        6px
         minmax(260px, 1fr);
     }
 
@@ -136,10 +136,15 @@
     }
   }
 
-  /* ===== 1px Precision Hairline Resizer (9px hit target + 3px accent bar) ===== */
+  /* ===== Precision Hairline Resizer (6px live track + 10px hit area + 3px accent bar) ===== */
   .pane-resizer {
-    inline-size: 1px;
-    background: var(--border);
+    inline-size: 6px;
+    background: linear-gradient(
+      to right,
+      transparent 0 2px,
+      var(--border) 2px 3px,
+      transparent 3px
+    );
     position: relative;
     cursor: col-resize;
     z-index: var(--z-resizer);
@@ -152,14 +157,14 @@
     content: "";
     position: absolute;
     inset-block: 0;
-    inset-inline: -4px;
+    inset-inline: -2px;
   }
 
   .pane-resizer::after {
     content: "";
     position: absolute;
     inset-block: 0;
-    inset-inline: -1px;
+    inset-inline: 1.5px;
     pointer-events: none;
     background: transparent;
     transition: background-color 140ms ease;
@@ -236,7 +241,6 @@
       pointer-events: auto;
       transition:
         translate var(--dur-med) var(--ease-standard),
-        opacity var(--dur-med) var(--ease-standard),
         visibility 0s linear 0s;
     }
 
@@ -266,12 +270,11 @@
     .workspace-layout.advisor-collapsed > .advisor-pane,
     .workspace-layout.advisor-collapsed > #advisor-pane {
       display: flex;
-      opacity: 0;
+      opacity: 1;
       visibility: hidden;
       pointer-events: none;
       transition:
         translate var(--dur-exit) var(--ease-exit),
-        opacity var(--dur-exit) var(--ease-exit),
         visibility 0s linear var(--dur-exit);
     }
 
@@ -292,6 +295,12 @@
           opacity var(--dur-reduced) ease,
           visibility 0s linear var(--dur-reduced);
       }
+
+      .workspace-layout.advisor-collapsed > .advisor-pane,
+      .workspace-layout.advisor-collapsed > #advisor-pane {
+        opacity: 0;
+      }
+    }
 
       .workspace-layout:not(.advisor-collapsed) > .advisor-pane,
       .workspace-layout:not(.advisor-collapsed) > #advisor-pane {
@@ -341,41 +350,87 @@
     min-inline-size: 0;
     padding: 0.3rem 0.55rem;
     min-block-size: max(30px, var(--target-size));
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   .advisor-prompts {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    padding: 0.55rem 0.85rem 0.65rem;
     max-inline-size: 100%;
-    overflow-x: auto;
-    scrollbar-width: none;
+    flex-shrink: 0;
+    border-top: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
+    background: var(--surface);
   }
 
-  .advisor-prompts::-webkit-scrollbar {
-    display: none;
-  }
-
-  .advisor-prompts[hidden] {
+  .advisor-prompts[hidden],
+  .advisor-prompts:empty {
     display: none !important;
   }
 
-  .advisor-prompts .tb-chip {
+  .advisor-prompts > button,
+  .advisor-prompts .tb-chip,
+  .tb-starter-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+    inline-size: 100%;
     max-inline-size: 100%;
+    min-block-size: max(38px, var(--target-size));
+    padding: 0.5rem 0.72rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 0.82rem;
+    font-weight: 550;
+    line-height: 1.35;
+    text-align: start;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-standard),
+      border-color var(--dur-fast) var(--ease-standard),
+      color var(--dur-fast) var(--ease-standard);
   }
 
-  @media (max-width: 960px) {
-    .advisor-prompts {
-      display: flex;
-      flex-wrap: nowrap;
-      overflow-x: auto;
-      gap: 0.35rem;
-      scrollbar-width: none;
+  .advisor-prompts .tb-chip::before {
+    display: none;
+  }
+
+  .advisor-prompts > button tb-icon,
+  .tb-starter-card tb-icon {
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+
+  .tb-starter-card-label {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+  }
+
+  @media (hover: hover) {
+    .advisor-prompts > button:hover,
+    .advisor-prompts .tb-chip:hover,
+    .tb-starter-card:hover {
+      background: var(--surface-2);
+      border-color: var(--accent-border);
+      color: var(--text);
     }
 
-    .advisor-prompts .tb-chip {
-      flex: none;
-      white-space: nowrap;
+    .advisor-prompts > button:hover tb-icon,
+    .tb-starter-card:hover tb-icon {
+      color: var(--accent);
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .advisor-prompts > button:active,
+    .tb-starter-card:active {
+      scale: 0.99;
     }
   }
 

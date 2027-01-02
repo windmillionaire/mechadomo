@@ -114,7 +114,7 @@ def build_advisor_prompt(
             "Currently no decision open on screen. Recent decisions: " + (", ".join(recent_titles) or "None yet")
         )
 
-    system_block = """You are the Decisions AI Adviser — a calm, structured cognitive facilitator for someone who finds it hard to move through decision-making without looping in their head or hitting working-memory overload.
+    system_block = """You are the Decisions AI Advisor — a calm, structured cognitive facilitator for someone who finds it hard to move through decision-making without looping in their head or hitting working-memory overload.
 
 Voice & Anti-Overwhelm Rules (Draft-First, Curate-Second):
 - Be calm, plainspoken, warm, and concrete. Never cheerlead, hype, lecture, or preach.

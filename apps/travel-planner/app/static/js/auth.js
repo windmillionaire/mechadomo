@@ -11,6 +11,7 @@ import {
   appShell,
   authError,
   authView,
+  contextTripSettingsBtn,
   deleteTripBtn,
   editTripBtn,
   emptyNewTripBtn,
@@ -43,11 +44,11 @@ export function initShortcuts() {
   shortcutsCtrl = initShortcutsDialog({
     appShell,
     shortcuts: [
-      { keys: ["Ctrl/⌘", "B"], description: "Toggle sidebar" },
-      { keys: ["/"], description: "Focus chat composer" },
-      { keys: ["1–4"], description: "Switch trip stage" },
+      { keys: ["Ctrl/⌘", "."], description: "Toggle Shared Trip Chat (or A)" },
+      { keys: ["/"], description: "Focus Shared Trip Chat composer" },
+      { keys: ["1–5"], description: "Switch trip tabs" },
       { keys: [","], description: "Open settings" },
-      { keys: ["Esc"], description: "Close drawer / popover / split" },
+      { keys: ["Esc"], description: "Close drawer or dialog" },
       { keys: ["?"], description: "Toggle this shortcuts guide" },
     ],
   });
@@ -187,7 +188,10 @@ export function renderMemberQuota() {
   }
 
   const tone = pct >= 95 ? "danger" : (pct >= 80 ? "warm" : "");
-  memberQuotaPct.textContent = (usdCap > 0 || tokCap > 0) ? `${pct}%` : `${usage.turns || 0} turns`;
+  const turnCount = Number(usage.turns || 0);
+  memberQuotaPct.textContent = (usdCap > 0 || tokCap > 0)
+    ? `${pct}%`
+    : `${turnCount} ${turnCount === 1 ? "turn" : "turns"}`;
   const ratio = (usdCap > 0 || tokCap > 0) ? Math.max(0, Math.min(1, pct / 100)) : 0;
   memberQuotaFill.style.setProperty("--progress", String(ratio));
   memberQuotaFill.className = `quota-bar-fill ${tone}`.trim();
@@ -224,12 +228,13 @@ export async function bootstrapApp() {
 
   const u = state.me.user;
   const isAdmin = u.role === "admin";
-  newTripBtn.hidden = !isAdmin;
-  emptyNewTripBtn.hidden = !isAdmin;
-  editTripBtn.hidden = !isAdmin;
-  deleteTripBtn.hidden = !isAdmin;
-  if (!isAdmin) {
-    emptyStateCopy.textContent = "Trips shared with you appear in the sidebar.";
+  if (newTripBtn) newTripBtn.hidden = !isAdmin;
+  if (emptyNewTripBtn) emptyNewTripBtn.hidden = !isAdmin;
+  if (contextTripSettingsBtn) contextTripSettingsBtn.hidden = !isAdmin;
+  if (editTripBtn) editTripBtn.hidden = !isAdmin;
+  if (deleteTripBtn) deleteTripBtn.hidden = !isAdmin;
+  if (!isAdmin && emptyStateCopy) {
+    emptyStateCopy.textContent = "Trips shared with you appear here.";
   }
 
   renderSuiteMenu();

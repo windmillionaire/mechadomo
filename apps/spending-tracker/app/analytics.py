@@ -1329,12 +1329,13 @@ def compute_overview(
                 monthly_agg[ym]["personal_usd"] += spend
 
             cid = t.get("category_id") or "__uncategorized__"
+            tx_scope = "llc" if t.get("entity_scope") == "llc" else "personal"
             if cid == "__uncategorized__":
                 uncategorized_count += 1
                 uncategorized_usd += spend
-                c_meta = {"id": "__uncategorized__", "slug": "uncategorized", "name": "Uncategorized", "color": "#94a3b8", "entity_scope": t.get("entity_scope") or "personal"}
+                c_meta = {"id": "__uncategorized__", "slug": "uncategorized", "name": "Uncategorized", "color": "#94a3b8", "entity_scope": tx_scope}
             else:
-                c_meta = cat_by_id.get(cid) or {"id": cid, "slug": "other", "name": t.get("category_name") or "Other", "color": t.get("category_color") or "#64748b", "entity_scope": t.get("entity_scope") or "personal"}
+                c_meta = cat_by_id.get(cid) or {"id": cid, "slug": "other", "name": t.get("category_name") or "Other", "color": t.get("category_color") or "#64748b", "entity_scope": tx_scope}
 
             entry = cat_agg.setdefault(
                 cid,
@@ -1347,7 +1348,10 @@ def compute_overview(
                     "baseline_usd": 0.0,
                     "one_off_usd": 0.0,
                     "total_usd": 0.0,
+                    "personal_usd": 0.0,
+                    "llc_usd": 0.0,
                     "tx_count": 0,
+                    "_scopes": set(),
                 },
             )
             if t.get("is_one_off"):
@@ -1355,6 +1359,11 @@ def compute_overview(
             else:
                 entry["baseline_usd"] += spend
             entry["total_usd"] += spend
+            if tx_scope == "llc":
+                entry["llc_usd"] += spend
+            else:
+                entry["personal_usd"] += spend
+            entry["_scopes"].add(tx_scope)
             entry["tx_count"] += 1
 
             m_cat = monthly_cat_agg[ym].setdefault(
@@ -1368,7 +1377,10 @@ def compute_overview(
                     "baseline_usd": 0.0,
                     "one_off_usd": 0.0,
                     "total_usd": 0.0,
+                    "personal_usd": 0.0,
+                    "llc_usd": 0.0,
                     "tx_count": 0,
+                    "_scopes": set(),
                 },
             )
             if t.get("is_one_off"):
@@ -1376,6 +1388,11 @@ def compute_overview(
             else:
                 m_cat["baseline_usd"] += spend
             m_cat["total_usd"] += spend
+            if tx_scope == "llc":
+                m_cat["llc_usd"] += spend
+            else:
+                m_cat["personal_usd"] += spend
+            m_cat["_scopes"].add(tx_scope)
             m_cat["tx_count"] += 1
 
             mkey = t.get("merchant_key") or t.get("merchant_name") or "UNKNOWN"
@@ -1444,6 +1461,20 @@ def compute_overview(
         delta_pct = round(((recent_avg - prior_avg) / prior_avg) * 100.0, 1)
         return prior_r, recent_r, delta_pct
 
+    def _resolve_bucket_scope(bucket: dict[str, Any]) -> str:
+        if scope in {"personal", "llc"}:
+            return scope
+        scopes = bucket.get("_scopes") or set()
+        has_personal = "personal" in scopes
+        has_llc = "llc" in scopes
+        if has_personal and has_llc:
+            return "mixed"
+        if has_llc:
+            return "llc"
+        if has_personal:
+            return "personal"
+        return str(bucket.get("entity_scope") or "personal")
+
     # Monthly series sorted chronologically
     sorted_window_yms = sorted(monthly_agg.keys())
     monthly_series = []
@@ -1454,11 +1485,16 @@ def compute_overview(
         for item in monthly_cat_agg.get(ym, {}).values():
             c_tot = round(item["total_usd"], 2)
             base_3m, rec_pace, d_pct = _compute_drift(item["category_id"], [ym], ym)
+            resolved_scope = _resolve_bucket_scope(item)
+            clean_item = {k: v for k, v in item.items() if k != "_scopes"}
             m_cats.append(
                 {
-                    **item,
+                    **clean_item,
+                    "entity_scope": resolved_scope,
                     "baseline_usd": round(item["baseline_usd"], 2),
                     "one_off_usd": round(item["one_off_usd"], 2),
+                    "personal_usd": round(item["personal_usd"], 2),
+                    "llc_usd": round(item["llc_usd"], 2),
                     "total_usd": c_tot,
                     "share_pct": round((c_tot / m_total * 100.0), 1) if m_total > 0 else 0.0,
                     "baseline_3m_avg_usd": base_3m,
@@ -1491,8 +1527,13 @@ def compute_overview(
 
     cat_list = []
     for item in cat_agg.values():
+        resolved_scope = _resolve_bucket_scope(item)
+        item.pop("_scopes", None)
+        item["entity_scope"] = resolved_scope
         item["baseline_usd"] = round(item["baseline_usd"], 2)
         item["one_off_usd"] = round(item["one_off_usd"], 2)
+        item["personal_usd"] = round(item["personal_usd"], 2)
+        item["llc_usd"] = round(item["llc_usd"], 2)
         item["total_usd"] = round(item["total_usd"], 2)
         item["share_pct"] = round((item["total_usd"] / total_spend_usd * 100.0), 1) if total_spend_usd > 0 else 0.0
         base_3m, rec_pace, d_pct = _compute_drift(item["category_id"], cat_recent_yms, cat_prior_anchor)

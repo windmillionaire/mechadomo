@@ -11,8 +11,6 @@ import { openPreview, renderArtifacts, syncUploadPreviewActions } from "./artifa
 import {
   els,
   previewUrl,
-  setCountBadge,
-  setDrawerOpen,
   setMobileView,
 } from "./dom.js";
 import { isImageFilename, state, syncUrlHash } from "./state.js";
@@ -166,7 +164,6 @@ function deleteUploadWithUndo(u) {
     tone: "warm",
     onUndo: () => {
       restoreFile();
-      showToast(`Restored "${removedUpload.filename}"`, { tone: "ok", durationMs: 2600 });
     },
     onCommit: async () => {
       try {
@@ -190,9 +187,7 @@ function deleteUploadWithUndo(u) {
 
 export function renderUploads() {
   closeActionMenu();
-  els.sidebarActiveTopicGroup.hidden = !state.activeTopicId;
   els.uploadList.replaceChildren();
-  setCountBadge(els.mobileFilesCount, state.uploads.length);
 
   if (state.uploads.length === 0) {
     const emptyLi = document.createElement("li");
@@ -212,10 +207,7 @@ export function renderUploads() {
     nameBtn.title = `${u.original_name} (${Math.round(u.size_bytes / 1024)} KB)`;
     nameBtn.addEventListener("click", async () => {
       const opened = await openPreview(`uploads/${u.filename}`, u.filename);
-      if (opened) {
-        setDrawerOpen(false);
-        setMobileView("artifact");
-      }
+      if (opened) setMobileView("artifact");
     });
 
     const moreBtn = createOverflowButton({
@@ -235,11 +227,9 @@ export function renderUploads() {
               if (state.pendingAttachments.includes(u.filename)) {
                 state.pendingAttachments = state.pendingAttachments.filter((n) => n !== u.filename);
                 renderPendingAttachments();
-                showToast(`Removed "${u.filename}" from chat`, { durationMs: 2200 });
               } else {
                 state.pendingAttachments.push(u.filename);
                 renderPendingAttachments();
-                showToast(`Attached "${u.filename}" to chat`, { tone: "ok", durationMs: 2400 });
               }
             },
           },

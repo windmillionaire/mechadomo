@@ -90,18 +90,18 @@ export function renderDailyCheckinModalBody() {
         const created = res.events || [];
         await loadAllData();
         renderDailyCheckinModalBody();
-        showToast(`Logged ${title.textContent}`, {
-          tone: "ok",
-          durationMs: 5000,
-          undoLabel: created.length ? "Undo" : "",
-          onUndo: created.length
-            ? async () => {
-                await Promise.all(created.map((ev) => apiJson(`/api/med-events/${ev.id}`, { method: "DELETE" })));
-                await loadAllData();
-                if ($("daily-checkin-dialog")?.open) renderDailyCheckinModalBody();
-              }
-            : null,
-        });
+        if (created.length) {
+          showToast(`Logged ${title.textContent}`, {
+            tone: "ok",
+            durationMs: 5000,
+            undoLabel: "Undo",
+            onUndo: async () => {
+              await Promise.all(created.map((ev) => apiJson(`/api/med-events/${ev.id}`, { method: "DELETE" })));
+              await loadAllData();
+              if ($("daily-checkin-dialog")?.open) renderDailyCheckinModalBody();
+            },
+          });
+        }
       } catch (err) {
         setButtonBusy(btn, false);
         showToast(`Could not log meds: ${err.message}`, { tone: "danger" });
@@ -303,7 +303,6 @@ export function wireDailyCheckinModal() {
       });
       closeDialog($("daily-checkin-dialog"));
       await loadAllData();
-      showToast("Daily check-in marked complete", { tone: "ok" });
     } catch (err) {
       showToast(`Could not complete check-in: ${err.message}`, { tone: "danger" });
     } finally {

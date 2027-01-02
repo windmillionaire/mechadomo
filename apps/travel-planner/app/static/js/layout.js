@@ -1,213 +1,135 @@
-import { initPaneResizer, swapPanel } from "toolbox-ui";
+import { initAdvisorDrawer, initPaneResizer } from "toolbox-ui";
 import { invalidateMapSize } from "../map_view.js";
 import {
+  advisorPaneEl,
+  advisorResizerEl,
+  advisorScrimEl,
+  advisorToggleCount,
   appShell,
-  boardExpandBtn,
-  sidebar,
-  sidebarScrim,
-  sidebarToggleBtn,
-  studioSplitEl,
-  workspaceEl,
+  chatCloseBtn,
+  toggleAdvisorBtn,
+  workspaceLayoutEl,
 } from "./dom.js";
-import { EXPANDED_STORAGE_KEY } from "./state.js";
+import { state } from "./state.js";
 
-/** @type {{ setSidebarOpen: (open: boolean, opts?: { persist?: boolean }) => void, closeDrawer: () => void, applyPct: (v: number) => void }} */
-let studioSplit = {
-  setSidebarOpen() {},
-  closeDrawer() {},
-  applyPct() {},
+const ADVISOR_OPEN_KEY = "travel.advisorOpen";
+const ADVISOR_WIDTH_KEY = "travel.advisorWidthPx";
+const MOBILE_BP = 960;
+
+/** @type {{ isOpen: () => boolean, setOpen: (open: boolean, opts?: { persist?: boolean, restoreFocus?: boolean }) => void, toggle: () => void, destroy: () => void }} */
+let advisorDrawer = {
+  isOpen: () => false,
+  setOpen() {},
+  toggle() {},
+  destroy() {},
 };
 
-// ── Flexible Group B Studio Split-Pane & Mobile Navigation ──────────────
+let initialized = false;
 
-export function initStudioSplit(appPrefix = "travel", defaultChatPct = 42) {
-  const ws = workspaceEl;
-  const splitContainer = studioSplitEl || ws;
-  const resizer = document.getElementById("pane-resizer");
-  const toggleBtn = sidebarToggleBtn;
-  const scrim = sidebarScrim;
-  if (!ws) {
-    studioSplit = { setSidebarOpen() {}, closeDrawer() {}, applyPct() {} };
-    return studioSplit;
+export function syncChatToggleButton() {
+  if (!toggleAdvisorBtn) return;
+  const open = advisorDrawer.isOpen();
+  toggleAdvisorBtn.setAttribute("aria-label", open ? "Close Shared Trip Chat" : "Open Shared Trip Chat");
+  toggleAdvisorBtn.title = open
+    ? "Close Shared Trip Chat (Ctrl/Cmd+. or A)"
+    : "Shared Trip Chat (Ctrl/Cmd+. or A)";
+  if (advisorToggleCount) {
+    const count = Number(advisorToggleCount.dataset.count || 0);
+    advisorToggleCount.hidden = count === 0 || open || !state.activeTripId;
   }
-  if (appShell) appShell.dataset.mobileView = ws.dataset.mobileView || "board";
+}
 
-  const SIDEBAR_KEY = `${appPrefix}.sidebarCollapsed`;
-  const PCT_KEY = `${appPrefix}.chatPanePct`;
-  const TABLET_BP = 1180;
-  const MOBILE_BP = 820;
-  const MIN_PCT = 32;
-  const MAX_PCT = 68;
-  const isTablet = () => window.innerWidth <= TABLET_BP;
-  const isMobileFilesView = () => window.innerWidth <= MOBILE_BP && ws.dataset.mobileView === "files";
+export function initTravelShellLayout() {
+  if (initialized) return advisorDrawer;
+  initialized = true;
 
-  const resizerCtrl = initPaneResizer({
-    resizer,
-    container: splitContainer,
-    cssVar: "--chat-pane-pct",
-    storageKey: PCT_KEY,
-    mode: "percent",
-    minPct: MIN_PCT,
-    maxPct: MAX_PCT,
-    defaultPct: defaultChatPct,
+  initPaneResizer({
+    resizer: advisorResizerEl,
+    container: workspaceLayoutEl,
+    cssVar: "--advisor-width",
+    storageKey: ADVISOR_WIDTH_KEY,
+    minPx: 340,
+    maxRatio: 0.68,
+    minMainPx: 360,
     onResize: () => invalidateMapSize(),
   });
 
-  const setSidebarOpen = (open, { persist = true } = {}) => {
-    const next = Boolean(open);
-    if (isMobileFilesView()) {
-      ws.classList.remove("drawer-open");
-      if (scrim) scrim.hidden = true;
-      toggleBtn?.setAttribute("aria-expanded", "false");
-      return;
-    }
-    if (next && appShell.classList.contains("board-expanded") && window.innerWidth > MOBILE_BP) {
-      setBoardExpanded(false);
-    }
-    if (isTablet()) {
-      ws.classList.toggle("drawer-open", next);
-      if (scrim) scrim.hidden = !next;
-    } else {
-      ws.classList.remove("drawer-open");
-      ws.classList.toggle("sidebar-collapsed", !next);
-      if (scrim) scrim.hidden = true;
-      if (persist) {
-        try {
-          localStorage.setItem(SIDEBAR_KEY, next ? "0" : "1");
-        } catch {
-          // ignore
-        }
-      }
-    }
-    toggleBtn?.setAttribute("aria-expanded", next ? "true" : "false");
-    invalidateMapSize();
-  };
-
-  const closeDrawerImpl = () => {
-    if (isTablet()) setSidebarOpen(false, { persist: false });
-  };
-
-  // Restore saved sidebar preference
-  try {
-    const collapsed = localStorage.getItem(SIDEBAR_KEY) === "1";
-    setSidebarOpen(isTablet() ? false : !collapsed, { persist: false });
-  } catch {
-    setSidebarOpen(!isTablet(), { persist: false });
-  }
-
-  toggleBtn?.addEventListener("click", () => {
-    if (isMobileFilesView()) return;
-    if (appShell.classList.contains("board-expanded") && window.innerWidth > MOBILE_BP) {
-      setBoardExpanded(false);
-      setSidebarOpen(true);
-      return;
-    }
-    const openNow = isTablet()
-      ? ws.classList.contains("drawer-open")
-      : !ws.classList.contains("sidebar-collapsed");
-    setSidebarOpen(!openNow);
-  });
-  scrim?.addEventListener("click", () => setSidebarOpen(false, { persist: false }));
-
-  document.addEventListener("keydown", (e) => {
-    if (appShell.hidden || document.querySelector("dialog:modal, dialog[open]")) return;
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b") {
-      e.preventDefault();
-      if (isMobileFilesView()) return;
-      if (appShell.classList.contains("board-expanded") && window.innerWidth > MOBILE_BP) {
-        setBoardExpanded(false);
-        setSidebarOpen(true);
+  advisorDrawer = initAdvisorDrawer({
+    layout: workspaceLayoutEl,
+    pane: advisorPaneEl,
+    scrim: advisorScrimEl,
+    toggleBtn: toggleAdvisorBtn,
+    closeBtn: chatCloseBtn,
+    appShell,
+    storageKeyOpen: ADVISOR_OPEN_KEY,
+    defaultOpen: false,
+    breakpointPx: MOBILE_BP,
+    onOpen: () => {
+      if (!state.activeTripId) {
+        advisorDrawer.setOpen(false, { persist: false });
         return;
       }
-      const openNow = isTablet()
-        ? ws.classList.contains("drawer-open")
-        : !ws.classList.contains("sidebar-collapsed");
-      setSidebarOpen(!openNow);
-    } else if (e.key === "Escape" && isTablet() && ws.classList.contains("drawer-open")) {
-      setSidebarOpen(false, { persist: false });
-      toggleBtn?.focus();
-    }
+      syncChatToggleButton();
+      invalidateMapSize();
+    },
+    onClose: () => {
+      syncChatToggleButton();
+      invalidateMapSize();
+    },
   });
 
-  window.addEventListener("resize", () => {
-    if (!isTablet()) {
-      if (scrim) scrim.hidden = true;
-      ws.classList.remove("drawer-open");
-      const collapsed = ws.classList.contains("sidebar-collapsed");
-      toggleBtn?.setAttribute("aria-expanded", collapsed ? "false" : "true");
-    } else if (isMobileFilesView()) {
-      ws.classList.remove("drawer-open");
-      if (scrim) scrim.hidden = true;
-      toggleBtn?.setAttribute("aria-expanded", "false");
-    } else {
-      const openNow = ws.classList.contains("drawer-open");
-      if (scrim) scrim.hidden = !openNow;
-      toggleBtn?.setAttribute("aria-expanded", openNow ? "true" : "false");
-    }
-    invalidateMapSize();
-  }, { passive: true });
-
-  studioSplit = {
-    setSidebarOpen,
-    closeDrawer: closeDrawerImpl,
-    applyPct: (v) => {
-      resizerCtrl.setValue(v);
-    },
-  };
-  return studioSplit;
-}
-
-export function closeDrawer() {
-  studioSplit.closeDrawer();
-}
-
-export function setMobilePanel(panel) {
-  closeDrawer();
-  const changed = workspaceEl.dataset.mobileView !== panel;
-  const apply = () => {
-    workspaceEl.dataset.mobileView = panel;
-    if (appShell) appShell.dataset.mobileView = panel;
-    for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".mobile-tabs .tab-btn"))) {
-      const active = btn.dataset.mobilePanel === panel;
-      btn.classList.toggle("active", active);
-      if (active) btn.setAttribute("aria-current", "page");
-      else btn.removeAttribute("aria-current");
-    }
-  };
-  if (changed && window.innerWidth <= 820) {
-    const targetPane =
-      panel === "files"
-        ? sidebar
-        : panel === "chat"
-          ? workspaceEl.querySelector(".chat-pane")
-          : workspaceEl.querySelector(".board-pane");
-    targetPane?.removeAttribute("data-tb-reveal");
-    swapPanel(workspaceEl, apply, { revealSelector: ".tb-panel-swap" });
-    if (targetPane && !targetPane.hasAttribute("data-tb-reveal")) {
-      const cleanup = () => targetPane.removeAttribute("data-tb-reveal");
-      targetPane.addEventListener("animationend", cleanup, { once: true });
-      targetPane.addEventListener("animationcancel", cleanup, { once: true });
-      targetPane.setAttribute("data-tb-reveal", "");
-    }
+  // Start collapsed in Trips Hub until a trip is opened
+  if (!state.activeTripId) {
+    setHubLayoutMode(true);
   } else {
-    apply();
+    syncChatToggleButton();
   }
-  if (panel === "board") {
-    invalidateMapSize();
+  return advisorDrawer;
+}
+
+export function isChatOpen() {
+  return advisorDrawer.isOpen();
+}
+
+export function setChatOpen(open, { persist = true, restoreFocus = false } = {}) {
+  if (open && !state.activeTripId) return;
+  advisorDrawer.setOpen(Boolean(open), { persist, restoreFocus });
+  syncChatToggleButton();
+}
+
+export function openChatDrawer() {
+  if (!state.activeTripId) return;
+  const desktop = typeof window !== "undefined" ? window.innerWidth > MOBILE_BP : true;
+  setChatOpen(true, { persist: desktop });
+}
+
+export function closeChatDrawerIfMobile() {
+  const mobile = typeof window !== "undefined" && window.innerWidth <= MOBILE_BP;
+  if (mobile && advisorDrawer.isOpen()) {
+    setChatOpen(false, { persist: false, restoreFocus: false });
   }
 }
 
-export function setBoardExpanded(expanded, { persist = true } = {}) {
-  const next = Boolean(expanded);
-  appShell.classList.toggle("board-expanded", next);
-  boardExpandBtn.textContent = next ? "Split view" : "Expand";
-  boardExpandBtn.setAttribute("aria-pressed", String(next));
-  if (persist) {
-    try {
-      localStorage.setItem(EXPANDED_STORAGE_KEY, next ? "1" : "0");
-    } catch {
-      // ignore
-    }
+export function setHubLayoutMode(isHub) {
+  const hub = Boolean(isHub);
+  workspaceLayoutEl?.classList.toggle("is-hub-view", hub);
+  if (toggleAdvisorBtn) {
+    toggleAdvisorBtn.hidden = hub;
   }
+  if (hub) {
+    advisorDrawer.setOpen(false, { persist: false });
+  } else {
+    let savedOpen = false;
+    const desktop = typeof window !== "undefined" ? window.innerWidth > MOBILE_BP : true;
+    if (desktop) {
+      try {
+        savedOpen = localStorage.getItem(ADVISOR_OPEN_KEY) === "1";
+      } catch {
+        savedOpen = false;
+      }
+    }
+    advisorDrawer.setOpen(savedOpen, { persist: false });
+  }
+  syncChatToggleButton();
   invalidateMapSize();
 }

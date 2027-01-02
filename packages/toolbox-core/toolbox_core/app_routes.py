@@ -2507,6 +2507,32 @@ def register_settings_routes(
                 else None
             )
 
+        # Synthetic monthly cap for `near_cap` sample workspaces so the 85% amber quota bar
+        # actually renders and is testable even when the host has no real member cap configured.
+        if (
+            supported
+            and me_block is not None
+            and is_sample_user(user)
+            and str(user.get("sample_scenario") or "").strip().lower() == "near_cap"
+            and int(me_block.get("token_limit") or 0) <= 0
+            and float(me_block.get("usd_limit") or 0.0) <= 0.0
+        ):
+            seeded_cost = float(me_block.get("cost_usd") or 0.0)
+            seeded_tokens = int(me_block.get("total_tokens") or 0)
+            synth_usd = max(5.0, round(seeded_cost / 0.85, 2)) if seeded_cost > 0 else 5.0
+            synth_tok = (
+                max(2_000_000, int(round(seeded_tokens / 0.85 / 100_000) * 100_000))
+                if seeded_tokens > 0
+                else 2_000_000
+            )
+            me_block["usd_limit"] = synth_usd
+            me_block["token_limit"] = synth_tok
+            limits = {
+                **limits,
+                "member_monthly_usd_limit": synth_usd,
+                "member_monthly_token_limit": synth_tok,
+            }
+
         app_block: dict[str, Any] | None = None
         if is_admin and isinstance(data.get("app"), Mapping):
             raw_app = data["app"]

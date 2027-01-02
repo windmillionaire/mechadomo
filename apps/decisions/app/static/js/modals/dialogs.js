@@ -309,7 +309,7 @@ export function initNewDecisionDialog() {
     const rawTitle = $("new-dec-title").value.replace(/[\r\n]+/g, " ").replace(/\s{2,}/g, " ").trim();
     if (!rawTitle) {
       $("new-dec-title").focus();
-      showToast("Write the decision to begin.");
+      showToast("Write the decision to begin.", { tone: "warm" });
       return;
     }
 
@@ -332,9 +332,9 @@ export function initNewDecisionDialog() {
       appHooks.renderWorkbench();
       appHooks.renderAdvisorQuickChips();
       appHooks.syncUrlHash();
-      showToast(`Started "${data.decision.title}"`);
+      ariaNotify(`Started "${data.decision.title}"`);
     } catch (err) {
-      showToast(err.message || "Could not create decision.");
+      showToast(err.message || "Could not create decision.", { tone: "danger" });
     } finally {
       setBtnLoading(createBtn, false);
     }
@@ -436,7 +436,9 @@ export function initItemEditDialog() {
     const nextDesc = descIn.value.trim();
     if (!nextTitle) {
       titleIn.focus();
-      showToast(target.kind === "option" ? "Enter an option title." : "Enter a priority title.");
+      showToast(target.kind === "option" ? "Enter an option title." : "Enter a priority title.", {
+        tone: "warm",
+      });
       return;
     }
 
@@ -462,7 +464,9 @@ export function initItemEditDialog() {
       appHooks.renderWorkbench();
       ariaNotify(target.kind === "option" ? "Option updated." : "Priority updated.");
     } catch (err) {
-      showToast(err.message || (target.kind === "option" ? "Could not update option." : "Could not update priority."));
+      showToast(err.message || (target.kind === "option" ? "Could not update option." : "Could not update priority."), {
+        tone: "danger",
+      });
     } finally {
       setBtnLoading(saveBtn, false);
     }

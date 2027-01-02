@@ -43,7 +43,7 @@ function applyNoAutofill(el) {
   return el;
 }
 
-export async function logTrackerReading(tracker, valueNum, { note = "", triggerBtn = null, silent = false } = {}) {
+export async function logTrackerReading(tracker, valueNum, { note = "", triggerBtn = null } = {}) {
   const replaceDaily = tracker.cadence === "daily" && tracker.aggregation !== "sum";
   const busyTok = beginAppBusy(`Logging ${tracker.label}`, { immediate: true });
   setChipBusy(triggerBtn, true);
@@ -60,22 +60,6 @@ export async function logTrackerReading(tracker, valueNum, { note = "", triggerB
       }),
     });
     await loadAllData();
-    if (!silent) {
-      showToast(`Logged ${tracker.label}: ${formatTrackerValue(created.value_num, tracker)}`, {
-        tone: "ok",
-        durationMs: 5000,
-        undoLabel: "Undo",
-        onUndo: async () => {
-          try {
-            await apiJson(`/api/tracker-logs/${encodeURIComponent(created.id)}`, { method: "DELETE" });
-            showToast(`Removed ${tracker.label} reading`, { tone: "info" });
-            await loadAllData();
-          } catch (err) {
-            showToast(`Could not undo: ${err.message}`, { tone: "danger" });
-          }
-        },
-      });
-    }
     return created;
   } catch (err) {
     showToast(`Could not log ${tracker.label}: ${err.message}`, { tone: "danger" });
@@ -86,12 +70,11 @@ export async function logTrackerReading(tracker, valueNum, { note = "", triggerB
   }
 }
 
-export async function deleteTrackerLogImmediate(logId, label, triggerBtn = null) {
+export async function deleteTrackerLogImmediate(logId, _label, triggerBtn = null) {
   setChipBusy(triggerBtn, true);
   try {
     await apiJson(`/api/tracker-logs/${encodeURIComponent(logId)}`, { method: "DELETE" });
     await loadAllData();
-    showToast(`Removed ${label} reading`, { tone: "info" });
   } catch (err) {
     showToast(`Could not remove reading: ${err.message}`, { tone: "danger" });
   } finally {
@@ -260,7 +243,6 @@ export function renderTodayTrackers(trackers) {
                 method: "PATCH",
                 body: JSON.stringify({ active: false }),
               });
-              showToast(`Paused "${trk.label}"`, { tone: "info" });
               await loadAllData();
             } catch (err) {
               showToast(`Could not pause tracker: ${err.message}`, { tone: "danger" });
@@ -391,7 +373,6 @@ export function renderProfileTrackers(trackers) {
           method: "PATCH",
           body: JSON.stringify({ active: !trk.active }),
         });
-        showToast(`${trk.active ? "Paused" : "Resumed"} "${trk.label}"`, { tone: "ok" });
         await loadAllData();
       } catch (err) {
         showToast(`Could not update tracker: ${err.message}`, { tone: "danger" });
@@ -654,13 +635,11 @@ export function wireTrackerModals() {
           method: "PATCH",
           body: JSON.stringify(payload),
         });
-        showToast(`Updated "${label}"`, { tone: "ok" });
       } else {
         await apiJson("/api/trackers", {
           method: "POST",
           body: JSON.stringify(payload),
         });
-        showToast(`Added tracker "${label}"`, { tone: "ok" });
       }
       closeDialog($("tracker-dialog"));
       await loadAllData();
@@ -690,7 +669,6 @@ export function wireTrackerModals() {
         }),
       });
       closeDialog($("tracker-log-dialog"));
-      showToast("Saved reading changes", { tone: "ok" });
       await loadAllData();
     } catch (err) {
       showToast(`Could not save reading: ${err.message}`, { tone: "danger" });
@@ -714,7 +692,6 @@ export function wireTrackerModals() {
         }),
       });
       closeDialog($("med-event-dialog"));
-      showToast("Saved medication event", { tone: "ok" });
       await loadAllData();
     } catch (err) {
       showToast(`Could not save medication event: ${err.message}`, { tone: "danger" });

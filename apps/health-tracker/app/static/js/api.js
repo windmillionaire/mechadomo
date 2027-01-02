@@ -29,8 +29,8 @@ export async function apiJson(url, opts = {}) {
 // ── 5-Second Undo Toast (D8-A) & Delayed Delete Safety ───────────────────────
 
 export function scheduleUndoableDelete({ key, label, deleteUrl, removeLocal, restoreLocal, onCommitted }) {
-  removeLocal();
   pendingDeletes.set(key, { deleteUrl, restoreLocal });
+  removeLocal();
   showUndoToast(`Deleted ${label}`, {
     durationMs: 5000,
     tone: "warm",

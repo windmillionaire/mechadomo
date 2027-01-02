@@ -622,6 +622,11 @@ export async function commitWrapUpDialog(e) {
     closeDialog($("wrapup-dialog"));
     await loadBoard({ silent: true });
 
+    if (wrapupState.items.length === 0) {
+      ariaNotify("Saved tomorrow settings.");
+      return;
+    }
+
     const summaryText = $("wrapup-summary")?.textContent || "Day wrapped up";
     showUndoToast(`Wrapped up ${formatDayLabel(wrapupState.todayIso, state.today)}: ${summaryText}.`, {
       tone: "ok",

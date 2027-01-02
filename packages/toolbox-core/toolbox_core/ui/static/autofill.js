@@ -251,11 +251,15 @@ export function attachAutofillPane(
 
   /**
    * @param {string} nextMode
-   * @param {{ animate?: boolean }} [opts]
+   * @param {{ animate?: boolean, keepStatus?: boolean }} [opts]
    * @returns {void}
    */
-  function setMode(nextMode, { animate = true } = {}) {
+  function setMode(nextMode, { animate = true, keepStatus = false } = {}) {
+    const prevMode = currentMode;
     currentMode = nextMode === "manual" ? "manual" : "autofill";
+    if (!keepStatus && prevMode !== currentMode && statusEl()?.dataset.tone === "danger") {
+      setStatus("");
+    }
     const apply = () => {
       for (const btn of segButtons()) {
         btn.setAttribute("aria-pressed", String(btn.dataset.autofillMode === currentMode));
@@ -340,7 +344,7 @@ export function attachAutofillPane(
         if (Array.isArray(returned)) filledControls = returned;
       }
 
-      setMode("manual");
+      setMode("manual", { keepStatus: true });
       if (filledControls.length === 0) {
         const manualPane = dlg.querySelector('[data-pane="manual"]');
         if (manualPane) {

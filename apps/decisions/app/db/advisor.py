@@ -30,7 +30,7 @@ class AdvisorMixin(AdvisorStoreMixin, BaseDecisionsDB):
         proposal_has_updated_at_col=True,
         proposal_has_envelope_col=False,
         proposal_extra_cols=("decision_id",),
-        default_thread_title="AI Adviser",
+        default_thread_title="AI Advisor",
         thread_extra_cols=("decision_id",),
         usage_usd_col="est_usd",
         usage_has_workflow_col=True,

@@ -541,6 +541,25 @@ host.replaceChildren();
 assert.equal(host.isConnected, true);
 document.dispatchEvent({{ type: "keydown", key: "Escape" }});
 assert.equal(countDocListeners(), 0);
+
+// 4. Empty portfolio allocation bars render neutral "—" drift (no green pill-ok, no -55.0% drift)
+renderAllocationBars(
+  host,
+  [{{ id: "b1", name: "US Equities", actual_pct: 0, target_pct: 55, actual_usd: 0, drift_pct: 0, drift_usd: 0, status: "empty", is_leaf: true }}],
+  {{ isEmpty: true }},
+);
+const emptyText = [];
+const walkNode = (n) => {{
+  if (!n || typeof n !== "object") return;
+  if (n.textContent) emptyText.push(n.textContent);
+  if (n.className && n.className.includes("alloc-drift-pill")) {{
+    assert.ok(!n.className.includes("pill-ok"), `Expected neutral pill, got ${{n.className}}`);
+  }}
+  for (const ch of n.children || []) walkNode(ch);
+}};
+walkNode(host);
+assert.ok(emptyText.includes("—"), `Expected neutral dash in ${{emptyText.join(" | ")}}`);
+assert.ok(!emptyText.some((t) => t.includes("-55.0%")), `Unexpected -55.0% in ${{emptyText.join(" | ")}}`);
 """
     res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
     assert res.returncode == 0, f"Portfolio charts.js leak test failed:\n{res.stderr}\n{res.stdout}"
@@ -899,4 +918,90 @@ def test_wave5_card_actions_and_overflow_menu_contracts() -> None:
     # Zero 3px/4px screen card/callout accent border stripes
     assert "border-left: 4px solid" not in css
     assert "border-inline-start: 3px solid var(--accent)" not in css
+
+
+def test_playtest_wave_fixes_and_advisor_contracts(tmp_path: Path) -> None:
+    """Verify X6, 5.27, 5.28, 5.30, 5.31, 5.32, 5.33/X9, and X8 playtest fixes."""
+    html = (APP_DIR / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    css = (APP_DIR / "app" / "static" / "styles.css").read_text(encoding="utf-8")
+    advisor_js = (APP_DIR / "app" / "static" / "js" / "advisor.js").read_text(encoding="utf-8")
+    holdings_js = (APP_DIR / "app" / "static" / "js" / "views" / "holdings.js").read_text(encoding="utf-8")
+    overview_js = (APP_DIR / "app" / "static" / "js" / "views" / "overview.js").read_text(encoding="utf-8")
+    tax_income_js = (APP_DIR / "app" / "static" / "js" / "views" / "tax_income.js").read_text(encoding="utf-8")
+    charts_js = (APP_DIR / "app" / "static" / "charts.js").read_text(encoding="utf-8")
+
+    # X6: Advisor boots closed, robot header icon, "+ New" button, stacked starter cards, no horizontal prompt override
+    assert 'id="workspace-layout" class="workspace-layout advisor-collapsed"' in html
+    assert 'aria-expanded="false"' in html
+    assert '<tb-icon name="robot" class="robot-icon"></tb-icon>' in html
+    assert ">+ New</button>" in html
+    assert "+ New Thread" not in html
+    assert 'id="advisor-prompts" class="advisor-prompts"' in html
+    assert "tb-starter-card" in html
+    assert "starterPromptsEl:" in advisor_js
+    assert "defaultOpen: false" in advisor_js
+    assert ".advisor-prompts {" not in css
+
+    # 5.27: Compact mobile + Account button exposed in Holdings toolbar
+    assert 'id="holdings-mobile-add-account-btn"' in html
+    assert ".holdings-mobile-actions" in css
+
+    # 5.28: Empty-state neutral "No Holdings" drift status & neutral "—" allocation bar drift
+    assert '"No Holdings"' in overview_js
+    assert "isEmpty: !hasAllocationBase" in overview_js
+    assert 'b.status === "empty"' in charts_js
+
+    # 5.30: Status pills protected against mid-word clipping on narrow viewports
+    assert ".guardrail-card .pill" in css
+    assert "flex-shrink: 0;" in css and "overflow: visible;" in css
+
+    # 5.31: Grid-2 stacks cleanly when Tax-Bucket Placement expands to Location Matrix
+    assert ".grid-2:has(> .card-span-full)" in css
+    assert "grid-2-stacked" in css and "grid-2-stacked" in tax_income_js
+
+    # 5.32: Wider Proxy Tickers track in Targets & non-truncating account badge in Consolidated Holdings
+    assert "grid-column: 4 / 6;" in css
+    assert "max-inline-size: 98px;" not in css
+
+    # 5.33 / Round 2 #10: Snapshot History menu item uses "history" icon via shared createOverflowButton (never "trash" or "archive")
+    snap_menu = re.search(r'label:\s*"Snapshot History"[^}]+', holdings_js)
+    assert snap_menu is not None
+    assert 'icon: "history"' in snap_menu.group(0)
+    assert '"trash"' not in snap_menu.group(0)
+    assert "createOverflowButton(" in holdings_js
+
+    # Round 2 #11: What-If .form-grid alignment, single-line sleeve pills, Mobile + Account aria-label
+    assert 'id="holdings-mobile-add-account-btn"' in html
+    assert 'aria-label="Add Account"' in html
+    assert re.search(r"\.form-grid\s*\{[^}]*align-items:\s*end;", css)
+    assert re.search(r"\.whatif-form-grid\s+select\s*\{[^}]*white-space:\s*nowrap;", css)
+    lt_block = re.search(r"(?m)^\s*\.lookthrough-btn\s*\{([^}]*)\}", css)
+    assert lt_block is not None
+    assert "white-space: nowrap;" in lt_block.group(1)
+    assert "white-space: normal;" not in lt_block.group(1)
+
+    # X6 backend: _hydrate_message_row surfaces stored model on messages & bootstrap exposes semantic default_model
+    cfg = _make_settings(tmp_path)
+    app = create_portfolio_app(cfg)
+    client = TestClient(app)
+    _login(client)
+    boot = client.get("/api/bootstrap").json()
+    assert boot.get("default_model") in {"Fast", "Balanced", "Deep", "Extra Deep", "Auto"}
+
+    db = app.state.db
+    user = db.get_user_by_email("alice@example.com")
+    assert user is not None
+    thread = db.get_or_create_default_thread(user["id"])
+    db.append_message(
+        user["id"],
+        thread["id"],
+        role="assistant",
+        content="Test reply.",
+        model="gemini-4-neon-medium",
+        auto_title=False,
+    )
+    msgs_res = client.get(f"/api/advisor/threads/{thread['id']}/messages")
+    assert msgs_res.status_code == 200
+    msgs = msgs_res.json()["messages"]
+    assert msgs[-1]["model"] == "gemini-4-neon-medium"
 

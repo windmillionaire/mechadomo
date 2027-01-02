@@ -36,6 +36,7 @@ from app.routes.deps import (
     get_settings,
     parse_bool_flag,
     parse_form_or_json_request,
+    sanitize_user_ai_error,
 )
 from app.routes.schemas import BatchSyncRequest
 from toolbox_core.sample_workspace import is_sample_user
@@ -113,7 +114,8 @@ async def process_omni_submission(
         try:
             lab_text = await asyncio.to_thread(parsers.extract_pdf_text, file_bytes)
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Could not read PDF: {exc}") from exc
+            logger.warning("Omni-Log PDF extraction failed (%s): %s", file_name, exc)
+            raise HTTPException(status_code=400, detail="Could not read that PDF file.") from exc
 
     # Fast-path deterministic parse if text-only & pure vitals/trackers (e.g. "BP 126/80, 183.4 lbs, energy 4")
     local_parsed = (
@@ -198,13 +200,17 @@ async def process_omni_submission(
             if local_bp and not has_ai_bp and re.search(r"(?i)\b(?:bp|blood\s*pressure)\b", text or ""):
                 final_parsed["vitals"].extend(local_bp)
         else:
-            ai_error = str(res.get("error") or "AI parser unavailable")
+            raw_ai_err = str(res.get("error") or "AI parser unavailable")
+            ai_error = sanitize_user_ai_error(
+                raw_ai_err,
+                context="omni_file" if (has_file and not text.strip()) else "omni_fallback",
+            )
 
     if final_parsed is None:
         if has_file and not text.strip():
             raise HTTPException(
                 status_code=502,
-                detail=f"Could not extract data from screenshot/file ({ai_error or 'AI parser unavailable'}).",
+                detail=ai_error or sanitize_user_ai_error("", context="omni_file"),
             )
         final_parsed = local_parsed
 
@@ -340,6 +346,9 @@ async def omni_log_batch_sync(
                 use_ai=True,
             )
             results.append({"client_id": item.client_id, "ok": True, **res})
+        except HTTPException as exc:
+            results.append({"client_id": item.client_id, "ok": False, "error": str(exc.detail)})
         except Exception as exc:
-            results.append({"client_id": item.client_id, "ok": False, "error": str(exc)})
+            logger.warning("Batch sync failed for client_id=%s: %s", item.client_id, exc)
+            results.append({"client_id": item.client_id, "ok": False, "error": "Could not sync queued entry."})
     return {"ok": True, "results": results}

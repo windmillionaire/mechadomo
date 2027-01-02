@@ -26,6 +26,7 @@ function syncIdeasToggle() {
   ideasBtn.hidden = !showBtn;
   if (!showBtn) {
     promptsEl.dataset.promptsPinned = "false";
+    promptsEl.hidden = !hasPrompts;
     ideasBtn.setAttribute("aria-expanded", "false");
     return;
   }
@@ -88,7 +89,7 @@ export function initAdvisor() {
     fenceTag: PROPOSAL_FENCE,
     useThreads: true,
     defaultThreadTitle: "Curator Chat",
-    hideThreadBarWhenSingle: true,
+    hideThreadBarWhenSingle: false,
     streamUrl: "/api/advisor/stream",
     cancelUrl: "/api/advisor/cancel",
     applyProposalUrl: "/api/advisor/proposals/apply",

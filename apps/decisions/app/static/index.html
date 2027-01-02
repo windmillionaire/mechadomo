@@ -18,7 +18,7 @@
 </head>
 <body>
   <!-- Auth Gate -->
-  <main id="auth-view" class="auth-gate" hidden>
+  <section id="auth-view" class="auth-gate" hidden>
     <div class="auth-card">
       <div class="brand-mark-lg" aria-hidden="true">
         <img src="/static/icon.svg" alt="" width="48" height="48">
@@ -33,7 +33,7 @@
       </div>
       <p id="auth-error" class="error-banner" role="alert" hidden></p>
     </div>
-  </main>
+  </section>
 
   <!-- Authenticated App Shell -->
   <div id="app-shell" class="app-shell" hidden>
@@ -44,8 +44,8 @@
           id="toggle-advisor-btn"
           class="btn-icon advisor-toggle-btn"
           aria-expanded="false"
-          aria-label="Open AI Adviser"
-          title="AI Adviser (Ctrl/Cmd+. or A)"
+          aria-label="Open AI Advisor"
+          title="AI Advisor (Ctrl/Cmd+. or A)"
         >
           <tb-icon name="robot" size="lg"></tb-icon>
         </button>
@@ -60,7 +60,7 @@
         </button>
         <button type="button" class="nav-switch-btn" data-tab="journal" aria-pressed="false">
           <span>Calibration</span>
-          <span id="nav-badge-due" class="tb-count tb-count-warm" hidden><span>0</span></span>
+          <span id="nav-badge-due" class="tb-count is-warn" hidden><span>0</span></span>
         </button>
       </div>
 
@@ -80,19 +80,19 @@
     </header>
 
     <div id="workspace-layout" class="workspace-layout advisor-collapsed">
-      <!-- Resizable Left AI Adviser Split-Pane -->
-      <aside id="advisor-pane" class="advisor-pane no-print" aria-label="AI Adviser">
+      <!-- Resizable Left AI Advisor Split-Pane -->
+      <aside id="advisor-pane" class="advisor-pane no-print" aria-label="AI Advisor">
         <div class="advisor-head">
           <div class="advisor-head-copy">
             <span class="advisor-head-title">
               <tb-icon name="robot" size="md"></tb-icon>
-              <span>AI Adviser</span>
+              <span>AI Advisor</span>
             </span>
             <div id="advisor-context-subtitle" class="muted tiny">Drafts options, priorities, and scores</div>
           </div>
           <div class="advisor-header-actions">
-            <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh chat thread"><span>New</span></button>
-            <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Adviser" aria-label="Close AI Adviser">
+            <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh chat thread"><span>+ New</span></button>
+            <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Advisor" aria-label="Close AI Advisor">
               <tb-icon name="close"></tb-icon>
             </button>
           </div>
@@ -106,10 +106,10 @@
 
         <div id="advisor-messages" class="chat-messages" aria-live="polite"></div>
 
-        <div id="advisor-prompts" class="advisor-prompts tb-chip-bar"></div>
+        <div id="advisor-prompts" class="advisor-prompts"></div>
 
-        <form id="advisor-form" class="chat-composer" autocomplete="off" aria-label="Message AI Adviser">
-          <label for="advisor-input" class="visually-hidden">Message AI Adviser</label>
+        <form id="advisor-form" class="chat-composer" autocomplete="off" aria-label="Message AI Advisor">
+          <label for="advisor-input" class="visually-hidden">Message AI Advisor</label>
           <textarea
             id="advisor-input"
             class="chat-input"
@@ -135,7 +135,7 @@
         class="pane-resizer no-print"
         role="separator"
         aria-orientation="vertical"
-        aria-label="Resize AI Adviser sidebar"
+        aria-label="Resize AI Advisor sidebar"
         tabindex="0"
       ></div>
       <div id="advisor-scrim" class="drawer-scrim no-print" hidden></div>
@@ -291,15 +291,19 @@
           </div>
         </section>
 
-        <!-- Mobile Bottom Nav (<= 960px, matches Picks & Radar) -->
+        <!-- Mobile Bottom Nav (<= 960px, compact single-row text-only) -->
         <nav id="mobile-bottom-nav" class="tb-mobile-bottom-nav mobile-bottom-nav no-print" aria-label="Mobile sections">
           <button type="button" class="mobile-nav-btn active" data-tab="list" aria-current="page">
-            <span>Decisions</span>
-            <span id="mobile-badge-active" class="tb-count" hidden><span>0</span></span>
+            <span class="tb-bnav-label">
+              <span>Decisions</span>
+              <span id="mobile-badge-active" class="tb-count" hidden><span>0</span></span>
+            </span>
           </button>
           <button type="button" class="mobile-nav-btn" data-tab="journal">
-            <span>Calibration</span>
-            <span id="mobile-badge-due" class="tb-count tb-count-warm" hidden><span>0</span></span>
+            <span class="tb-bnav-label">
+              <span>Calibration</span>
+              <span id="mobile-badge-due" class="tb-count is-warn" hidden><span>0</span></span>
+            </span>
           </button>
         </nav>
       </main>

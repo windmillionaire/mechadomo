@@ -83,7 +83,6 @@ export function wireModalForms() {
       });
       state.editingEntryMetrics = null;
       closeDialog($("entry-dialog"));
-      showToast("Saved entry changes", { tone: "ok" });
       await loadAllData();
     } catch (err) {
       showToast(`Could not save entry: ${err.message}`, { tone: "danger" });
@@ -164,7 +163,6 @@ export function wireModalForms() {
         body: JSON.stringify(body),
       });
       closeDialog($("edit-vital-dialog"));
-      showToast("Saved vital changes", { tone: "ok" });
       await loadAllData();
     } catch (err) {
       showToast(`Could not save vital: ${err.message}`, { tone: "danger" });
@@ -243,7 +241,6 @@ export function wireModalForms() {
         method: "PATCH",
         body: JSON.stringify(patchPayload),
       });
-      showToast("Saved trial changes", { tone: "ok" });
       closeDialog($("intervention-dialog"));
       await loadAllData();
     } catch (err) {
@@ -312,7 +309,6 @@ export function wireModalForms() {
         body: JSON.stringify(payload),
       });
       closeDialog($("med-dialog"));
-      showToast(editId ? "Saved medication changes" : "Added to regimen", { tone: "ok" });
       await loadAllData();
     } catch (err) {
       showToast(`Could not save medication: ${err.message}`, { tone: "danger" });
@@ -380,7 +376,7 @@ export function wireModalForms() {
         ? `Extracted ${labCount} lab biomarker${labCount === 1 ? "" : "s"} from ${file.name}`
         : res.summary || "No lab biomarkers extracted from that file.";
       setText("lab-upload-status", msg);
-      showToast(msg, { tone: labCount ? "ok" : "warm" });
+      if (!labCount) showToast(msg, { tone: "warm" });
       await loadAllData();
     } catch (err) {
       setText("lab-upload-status", `Error: ${err.message}`);
@@ -431,7 +427,6 @@ export function wireModalForms() {
       }
       clearExtractedLabItems();
       closeDialog($("lab-dialog"));
-      showToast(`Saved ${toSave.length} lab result${toSave.length === 1 ? "" : "s"}`, { tone: "ok" });
       await loadAllData();
     } catch (err) {
       showToast(`Could not save lab results: ${err.message}`, { tone: "danger" });
@@ -466,7 +461,6 @@ export function wireModalForms() {
         body: JSON.stringify(payload),
       });
       closeDialog($("lab-dialog"));
-      showToast(editId ? "Saved lab result changes" : "Saved lab result", { tone: "ok" });
       await loadAllData();
     } catch (err) {
       showToast(`Could not save lab result: ${err.message}`, { tone: "danger" });

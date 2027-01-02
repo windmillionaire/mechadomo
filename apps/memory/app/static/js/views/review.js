@@ -49,6 +49,7 @@ export function stopActiveAudio() {
  * @param {HTMLButtonElement | null} [btn]
  */
 export async function playCardTts(cardId, speed = "normal", btn = null) {
+  if (!state.geminiConfigured) return;
   stopActiveAudio();
   if (btn) btn.dataset.loading = "true";
   try {
@@ -141,6 +142,7 @@ export function syncDueBadges() {
   setCountBadge($("tab-due-badge"), state.dueTotal);
   setCountBadge($("mobile-due-badge"), state.dueTotal);
   setCountBadge($("tab-decks-badge"), state.decks.length);
+  setCountBadge($("mobile-decks-badge"), state.decks.length);
   const dueEl = $("kpi-due");
   const revEl = $("kpi-reviewed");
   const strEl = $("kpi-streak");
@@ -171,6 +173,15 @@ export async function loadReviewQueue({ includeUpcoming = false } = {}) {
       apiJson(`/api/review/insights?${insParams.toString()}`, { signal: token.signal }).catch(() => null),
     ]);
     if (!token.isCurrent()) return;
+    const decks = Array.isArray(queueData.decks) ? queueData.decks : [];
+    if (state.reviewDeckFilter && !decks.some((d) => d.id === state.reviewDeckFilter)) {
+      state.reviewDeckFilter = "";
+      actions.syncUrlHash?.();
+      if (decks.length > 0) {
+        await loadReviewQueue({ includeUpcoming });
+        return;
+      }
+    }
     state.reviewQueue = queueData.cards || [];
     state.reviewIndex = 0;
     state.reviewRevealed = false;
@@ -182,12 +193,12 @@ export async function loadReviewQueue({ includeUpcoming = false } = {}) {
     state.totalCards = Number(queueData.total_cards || 0);
     state.reviewedToday = Number(queueData.reviewed_today || 0);
     state.streakDays = Number(queueData.streak_days || 0);
-    state.decks = Array.isArray(queueData.decks) ? queueData.decks : [];
+    state.decks = decks;
     if (insightsData) state.insights = insightsData;
     syncDueBadges();
     renderDeckChips();
     renderReviewStage();
-    refreshAdvisorContext();
+    if (typeof refreshAdvisorContext === "function") refreshAdvisorContext();
   } catch (err) {
     if (err?.name === "AbortError" || !token.isCurrent()) return;
     showToast(err?.message || "Could not load review queue.", { tone: "danger" });
@@ -243,16 +254,29 @@ export function renderReviewStage() {
     const titleEl = $("review-empty-title");
     const subEl = $("review-empty-sub");
     const upBtn = $("practice-upcoming-btn");
+    const selectedDeck = state.reviewDeckFilter
+      ? (state.decks || []).find((d) => d.id === state.reviewDeckFilter) || null
+      : null;
+    const scopedActive = selectedDeck
+      ? Number(selectedDeck.active_cards ?? state.insights?.counts?.active ?? 0)
+      : Number(state.totalCards || 0);
     if (titleEl) {
-      titleEl.textContent = state.totalCards > 0 ? "All caught up" : "No cards yet";
+      titleEl.textContent =
+        scopedActive > 0
+          ? "All caught up"
+          : selectedDeck
+            ? "No active cards"
+            : "No cards yet";
     }
     if (subEl) {
       subEl.textContent =
-        state.totalCards > 0
-          ? `${state.reviewedToday} reviewed today · ${state.totalCards} active cards.`
-          : "Add your first card or save one from Learn, Study, or Language.";
+        scopedActive > 0
+          ? `${state.reviewedToday} reviewed today · ${scopedActive} active ${scopedActive === 1 ? "card" : "cards"}.`
+          : selectedDeck
+            ? "Add a card to this deck to start reviewing."
+            : "Add your first card or save one from Learn, Study, or Language.";
     }
-    if (upBtn) upBtn.hidden = state.totalCards === 0;
+    if (upBtn) upBtn.hidden = scopedActive === 0;
     renderInsightsCard(insHost, state.insights);
     return;
   }
@@ -386,6 +410,7 @@ export function renderReviewStage() {
 
   // Front prompt (Audio-First blind-listen | Cloze | Basic markdown)
   const hasTts = Boolean(card.effective_tts_dialect);
+  const ttsEnabled = state.geminiConfigured;
   if (card.audio_first && hasTts) {
     const blind = document.createElement("div");
     blind.className = "blind-listen-stage";
@@ -405,7 +430,13 @@ export function renderReviewStage() {
     const pSpin = document.createElement("progress");
     pSpin.className = "tb-spinner tb-spinner-sm";
     playBtn.append(pc, pSpin);
-    playBtn.addEventListener("click", () => void playCardTts(card.id, "normal", playBtn));
+    if (!ttsEnabled) {
+      playBtn.disabled = true;
+      playBtn.setAttribute("aria-disabled", "true");
+      playBtn.title = "Requires Gemini API key";
+    } else {
+      playBtn.addEventListener("click", () => void playCardTts(card.id, "normal", playBtn));
+    }
 
     const slowBtn = document.createElement("button");
     slowBtn.type = "button";
@@ -419,7 +450,13 @@ export function renderReviewStage() {
     const sSpin = document.createElement("progress");
     sSpin.className = "tb-spinner tb-spinner-sm";
     slowBtn.append(sc, sSpin);
-    slowBtn.addEventListener("click", () => void playCardTts(card.id, "slow", slowBtn));
+    if (!ttsEnabled) {
+      slowBtn.disabled = true;
+      slowBtn.setAttribute("aria-disabled", "true");
+      slowBtn.title = "Requires Gemini API key";
+    } else {
+      slowBtn.addEventListener("click", () => void playCardTts(card.id, "slow", slowBtn));
+    }
 
     const peekBtn = document.createElement("button");
     peekBtn.type = "button";
@@ -442,7 +479,9 @@ export function renderReviewStage() {
       renderMemoryInlineMarkdown(scriptEl, card.front);
     } else {
       scriptEl.className = "muted";
-      scriptEl.textContent = "Listen first — text hidden until reveal.";
+      scriptEl.textContent = ttsEnabled
+        ? "Listen first — text hidden until reveal."
+        : "Audio requires Gemini API key — peek text or show answer.";
     }
     blind.append(scriptEl);
     stage.append(blind);
@@ -471,7 +510,13 @@ export function renderReviewStage() {
       pc.append(ps, makeKbd("R"));
       playBtn.append(pc, document.createElement("progress"));
       playBtn.lastElementChild.className = "tb-spinner tb-spinner-sm";
-      playBtn.addEventListener("click", () => void playCardTts(card.id, "normal", playBtn));
+      if (!ttsEnabled) {
+        playBtn.disabled = true;
+        playBtn.setAttribute("aria-disabled", "true");
+        playBtn.title = "Requires Gemini API key";
+      } else {
+        playBtn.addEventListener("click", () => void playCardTts(card.id, "normal", playBtn));
+      }
 
       const slowBtn = document.createElement("button");
       slowBtn.type = "button";
@@ -484,7 +529,13 @@ export function renderReviewStage() {
       sc.append(ss, makeKbd("S"));
       slowBtn.append(sc, document.createElement("progress"));
       slowBtn.lastElementChild.className = "tb-spinner tb-spinner-sm";
-      slowBtn.addEventListener("click", () => void playCardTts(card.id, "slow", slowBtn));
+      if (!ttsEnabled) {
+        slowBtn.disabled = true;
+        slowBtn.setAttribute("aria-disabled", "true");
+        slowBtn.title = "Requires Gemini API key";
+      } else {
+        slowBtn.addEventListener("click", () => void playCardTts(card.id, "slow", slowBtn));
+      }
 
       const dialBadge = document.createElement("span");
       dialBadge.className = "muted tiny";
@@ -732,6 +783,7 @@ export async function gradeCurrentCard(grade) {
   state.cardShownAt = Date.now();
   renderDeckChips();
   renderReviewStage();
+  if (typeof refreshAdvisorContext === "function") refreshAdvisorContext();
 }
 
 export async function undoLastReview() {
@@ -765,7 +817,7 @@ export async function undoLastReview() {
     state.lastReviewUndo = null;
     renderDeckChips();
     renderReviewStage();
-    showToast("Rating undone.", { durationMs: 2200 });
+    if (typeof refreshAdvisorContext === "function") refreshAdvisorContext();
   } catch (err) {
     showToast(err?.message || "Could not undo rating.", { tone: "danger" });
   }
@@ -773,6 +825,7 @@ export async function undoLastReview() {
 
 /** @param {"normal" | "slow"} [speed="normal"] */
 export function playCurrentCardAudio(speed = "normal") {
+  if (!state.geminiConfigured) return;
   const card = state.reviewQueue[state.reviewIndex];
   if (!card || !card.effective_tts_dialect) return;
   const btn = /** @type {HTMLButtonElement | null} */ (

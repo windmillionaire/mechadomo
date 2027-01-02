@@ -896,14 +896,13 @@ function buildProgressBar(exp) {
 export async function quickUpdateExperiment(
   expId,
   updates,
-  { toastMessage = "Updated", onSuccess = null } = {},
+  { onSuccess = null } = {},
 ) {
   try {
     await apiJson(`/api/experiments/${encodeURIComponent(expId)}`, {
       method: "PATCH",
       body: JSON.stringify(updates),
     });
-    showToast(toastMessage, { tone: "ok" });
     await actions.loadDashboard();
     if (typeof onSuccess === "function") onSuccess();
   } catch (err) {
@@ -918,12 +917,9 @@ async function startHabitRetest(habit) {
       body: JSON.stringify({ start_date: localDateIso() }),
     });
     const newExp = res?.experiment;
-    showToast(
-      res?.already_active
-        ? `Opened active re-test for "${habit.title}"`
-        : `Started re-test for "${habit.title}" (Habit kept intact)`,
-      { tone: "ok" },
-    );
+    if (!res?.already_active) {
+      showToast(`Started re-test for "${habit.title}" (Habit kept intact)`, { tone: "ok" });
+    }
     await actions.loadDashboard();
     if (newExp?.id) actions.openExperimentDetail(newExp.id, { returnTo: "habits" });
   } catch (err) {
@@ -975,10 +971,7 @@ function renderQueuedReady() {
       await quickUpdateExperiment(
         exp.id,
         { status: "active", start_date: localDateIso(), waiting_on_experiment_id: "" },
-        {
-          toastMessage: `Started "${exp.title}"`,
-          onSuccess: () => actions.openExperimentDetail(exp.id),
-        },
+        { onSuccess: () => actions.openExperimentDetail(exp.id) },
       );
     });
     foot.append(p, btn);
@@ -1029,10 +1022,7 @@ function renderRotateReady() {
       await quickUpdateExperiment(
         exp.id,
         { status: "active", start_date: localDateIso() },
-        {
-          toastMessage: `Started "${exp.title}"`,
-          onSuccess: () => actions.openExperimentDetail(exp.id),
-        },
+        { onSuccess: () => actions.openExperimentDetail(exp.id) },
       );
     });
     foot.append(p, btn);
@@ -1118,6 +1108,46 @@ function renderEmptyExperimentsStarter(grid) {
 
 // ── VIEW 1: EXPERIMENTS LIST (with Inline Capture & Zero Confounding Spam) ───
 
+const EXP_FILTER_LABELS = {
+  active: "Active",
+  queued: "Queued",
+  shelved: "Paused",
+  archived: "Archived",
+  all: "All",
+};
+
+function syncExperimentsFilterUi(allExps = null) {
+  const list =
+    allExps ||
+    (state.dashboard?.analytics?.experiments || []).filter((e) => e.status !== "playbook");
+  const counts = { active: 0, queued: 0, shelved: 0, archived: 0, all: list.length };
+  for (const e of list) {
+    if (Object.hasOwn(counts, e.status)) counts[e.status] += 1;
+  }
+
+  const filterWrap = $("experiments-filter-chips");
+  if (filterWrap) {
+    for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+      filterWrap.querySelectorAll("[data-status]")
+    )) {
+      btn.setAttribute("aria-pressed", String(btn.dataset.status === state.experimentsFilter));
+    }
+  }
+
+  const sel = /** @type {HTMLSelectElement | null} */ ($("experiments-filter-select"));
+  if (sel) {
+    for (const opt of sel.options) {
+      const key = opt.value;
+      const base = EXP_FILTER_LABELS[key] || key;
+      const n = counts[key] ?? 0;
+      opt.textContent = `${base} (${n})`;
+    }
+    if (sel.value !== state.experimentsFilter) {
+      sel.value = state.experimentsFilter;
+    }
+  }
+}
+
 export function renderExperimentsView() {
   closeActionMenu();
   renderQueuedReady();
@@ -1131,6 +1161,7 @@ export function renderExperimentsView() {
   const allExps = (state.dashboard?.analytics?.experiments || []).filter(
     (e) => e.status !== "playbook",
   );
+  syncExperimentsFilterUi(allExps);
   const filtered = allExps.filter(
     (e) => state.experimentsFilter === "all" || e.status === state.experimentsFilter,
   );
@@ -1332,10 +1363,7 @@ export function renderExperimentsView() {
               quickUpdateExperiment(
                 exp.id,
                 { status: "active", start_date: localDateIso(), waiting_on_experiment_id: "" },
-                {
-                  toastMessage: `Started "${exp.title}"`,
-                  onSuccess: () => actions.openExperimentDetail(exp.id),
-                },
+                { onSuccess: () => actions.openExperimentDetail(exp.id) },
               ),
           },
         ],
@@ -1344,12 +1372,7 @@ export function renderExperimentsView() {
             label: "Move to Habits",
             icon: "check",
             hidden: exp.status === "queued",
-            onSelect: () =>
-              quickUpdateExperiment(
-                exp.id,
-                { status: "playbook" },
-                { toastMessage: `Moved "${exp.title}" to Habits` },
-              ),
+            onSelect: () => quickUpdateExperiment(exp.id, { status: "playbook" }),
           },
           {
             label: "Edit",
@@ -1371,7 +1394,6 @@ export function renderExperimentsView() {
               if (!ok) return;
               try {
                 await apiJson(`/api/experiments/${encodeURIComponent(exp.id)}`, { method: "DELETE" });
-                showToast(`Deleted "${exp.title}"`, { tone: "warm" });
                 await actions.loadDashboard();
               } catch (err) {
                 showToast(err.message, { tone: "danger" });
@@ -1388,6 +1410,123 @@ export function renderExperimentsView() {
 }
 
 // ── MASTER -> DETAIL VIEW: SINGLE EXPERIMENT WORKBENCH ───────────────────────
+
+function renderProvenCompareStrip(exp, metric, activeScope) {
+  const box = $("detail-proven-compare");
+  if (!box) return;
+  box.replaceChildren();
+  const te = exp.trial_evidence;
+  if (exp.status !== "playbook" || !te) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+
+  const re = exp.recent_evidence || null;
+  const tImp = te.impact || {};
+  const rImp = re?.impact || {};
+
+  const makeItem = ({ scope, title, badgeText, badgeCls, valueText, subText }) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `sced-proven-item${activeScope === scope ? " is-active" : ""}`;
+    btn.dataset.evidenceScope = scope;
+    btn.setAttribute("aria-pressed", String(activeScope === scope));
+
+    const top = document.createElement("div");
+    top.className = "sced-proven-head";
+    const k = document.createElement("span");
+    k.textContent = title;
+    top.append(k);
+    if (badgeText) {
+      const b = document.createElement("span");
+      b.className = badgeCls;
+      b.textContent = badgeText;
+      top.append(b);
+    }
+
+    const v = document.createElement("strong");
+    v.className = "sced-proven-val num";
+    v.textContent = valueText;
+
+    const s = document.createElement("span");
+    s.className = "sced-proven-sub num";
+    s.textContent = subText;
+
+    btn.append(top, v, s);
+    btn.addEventListener("click", () => {
+      state.detailEvidenceScope = scope;
+      renderDetailView();
+    });
+    return btn;
+  };
+
+  const tRange =
+    te.start_date && te.end_date
+      ? `${prettyShortDate(te.start_date)} – ${prettyShortDate(te.end_date)}`
+      : `${te.target_days || exp.target_days || 7}d trial`;
+  const tNap = tImp.nap_pct != null ? ` · ${tImp.nap_pct}% NAP` : "";
+  const tVal =
+    exp.evidence_badge ||
+    (te.shift_display
+      ? `${te.shift_display} · ${te.target_days || exp.target_days}d trial`
+      : tImp.label || "Original trial");
+
+  box.append(
+    makeItem({
+      scope: "trial",
+      title: "Original Trial",
+      badgeText: tImp.status === "positive" ? "Proven" : `${te.target_days || exp.target_days}d`,
+      badgeCls: tImp.status === "positive" ? "badge badge-ok" : "badge",
+      valueText: tVal,
+      subText: `${tRange}${tNap}`,
+    }),
+  );
+
+  let rBadge = "Last 30d";
+  let rBadgeCls = "badge";
+  let rVal = "Gathering data";
+  let rSub = re ? `${re.done_days || 0} done days in last 30d` : "No recent data yet";
+  if (re) {
+    if (rImp.status === "positive") {
+      rBadge = "Persisting";
+      rBadgeCls = "badge badge-ok";
+      rVal = re.shift_display
+        ? `${re.shift_display} ${metric?.label || ""}`.trim()
+        : rImp.label || "Holding steady";
+    } else if (rImp.status === "flat") {
+      rBadge = "Flat";
+      rBadgeCls = "badge";
+      rVal = re.shift_display
+        ? `${re.shift_display} ${metric?.label || ""}`.trim()
+        : "No clear shift";
+    } else if (rImp.status === "negative") {
+      rBadge = "Softened";
+      rBadgeCls = "badge badge-warn";
+      rVal = re.shift_display
+        ? `${re.shift_display} ${metric?.label || ""}`.trim()
+        : rImp.label || "Shifted";
+    } else {
+      rBadge = "Low contrast";
+      rBadgeCls = "badge";
+      rVal = rImp.on_avg != null ? `Avg ${fmtMetricVal(rImp.on_avg, metric)}` : "Gathering data";
+    }
+    const rNap = rImp.nap_pct != null ? ` · ${rImp.nap_pct}% NAP` : "";
+    const unitNoun = exp.cadence === "session" ? "sessions" : "done days";
+    rSub = `${re.done_days || 0} ${unitNoun}${rNap}`;
+  }
+
+  box.append(
+    makeItem({
+      scope: "recent",
+      title: "Last 30d",
+      badgeText: rBadge,
+      badgeCls: rBadgeCls,
+      valueText: rVal,
+      subText: rSub,
+    }),
+  );
+}
 
 function renderScedReplicationAndCaution(exp, metric) {
   const repBox = $("detail-replication-strip");
@@ -1696,7 +1835,31 @@ export function renderDetailView() {
   const linkedRem = (state.reminders || []).find((r) => r.target_id === exp.id) || null;
   const metric = exp.target_metric_spec || metricByKey(exp.target_metric);
   const isSession = exp.cadence === "session";
-  const chartMode = exp.impact?.chart_mode || (isSession ? "session_compare" : "timeseries");
+  const hasTrialEvidence = Boolean(exp.status === "playbook" && exp.trial_evidence);
+  const activeScope = hasTrialEvidence
+    ? state.detailEvidenceScope === "recent"
+      ? "recent"
+      : "trial"
+    : "recent";
+  const viewExp =
+    hasTrialEvidence && activeScope === "trial"
+      ? {
+          ...exp,
+          impact: exp.trial_evidence.impact || exp.impact,
+          done_dates: exp.trial_evidence.done_dates || exp.done_dates,
+          partial_dates: exp.trial_evidence.partial_dates || exp.partial_dates,
+          overlap_dates: [],
+        }
+      : hasTrialEvidence &&
+          activeScope === "recent" &&
+          exp.recent_evidence?.impact &&
+          state.windowDays === 30
+        ? {
+            ...exp,
+            impact: exp.recent_evidence.impact,
+          }
+        : exp;
+  const chartMode = viewExp.impact?.chart_mode || (isSession ? "session_compare" : "timeseries");
 
   // Mobile hero title & structured two-row subtitle (day/status pill + formula row)
   const mobTitle = $("detail-mobile-title");
@@ -1736,7 +1899,6 @@ export function renderDetailView() {
     if (!ok) return;
     try {
       await apiJson(`/api/experiments/${encodeURIComponent(exp.id)}`, { method: "DELETE" });
-      showToast(`Deleted "${exp.title}"`, { tone: "warm" });
       actions.switchView(state.detailReturnView === "habits" ? "habits" : "experiments");
       await actions.loadDashboard();
     } catch (err) {
@@ -1904,7 +2066,7 @@ export function renderDetailView() {
       }
     }
 
-    const sig = buildSignalStrip(exp);
+    const sig = buildSignalStrip(viewExp);
     if (sig) sumCard.append(sig);
   }
 
@@ -1936,11 +2098,7 @@ export function renderDetailView() {
           pauseBtn.title = `Pause "${ov.title}"`;
           pauseBtn.setAttribute("aria-label", `Pause overlapping trial ${ov.title}`);
           pauseBtn.addEventListener("click", () =>
-            quickUpdateExperiment(
-              ov.id,
-              { status: "shelved" },
-              { toastMessage: `Paused "${ov.title}" to isolate this trial` },
-            ),
+            quickUpdateExperiment(ov.id, { status: "shelved" }),
           );
           actRow.append(pauseBtn);
         }
@@ -1962,6 +2120,10 @@ export function renderDetailView() {
   const chartWrap = $("detail-chart-wrap");
   const chartTitle = $("detail-chart-title");
   const chartSub = $("detail-chart-sub");
+  const scopeBar = $("detail-evidence-scope-bar");
+  const scopeTrialBtn = $("detail-scope-trial");
+  const scopeRecentBtn = $("detail-scope-recent");
+  const scopeRecentLbl = $("detail-scope-recent-lbl");
   const statBar = $("detail-stat-mode-bar");
   const statMedBtn = $("detail-stat-median");
   const statMeanBtn = $("detail-stat-mean");
@@ -1975,17 +2137,35 @@ export function renderDetailView() {
 
   if (chartCard && chartWrap) {
     const allSeries = analytics?.metric_series || [];
-    const targetSeries =
+    const defaultSeries =
       (metric && allSeries.find((ms) => ms.key === metric.key)) || allSeries[0] || null;
+    const targetSeries =
+      hasTrialEvidence && activeScope === "trial" && exp.trial_evidence?.series
+        ? exp.trial_evidence.series
+        : defaultSeries;
     chartCard.hidden = false;
-    renderScedReplicationAndCaution(exp, metric);
-    renderComparisonStrip(exp, metric);
+
+    if (scopeBar) scopeBar.hidden = !hasTrialEvidence;
+    if (hasTrialEvidence && scopeTrialBtn && scopeRecentBtn) {
+      scopeTrialBtn.setAttribute("aria-pressed", String(activeScope === "trial"));
+      scopeRecentBtn.setAttribute("aria-pressed", String(activeScope === "recent"));
+      if (scopeRecentLbl) {
+        scopeRecentLbl.textContent =
+          activeScope === "recent" && state.windowDays !== 30
+            ? `Last ${state.windowDays}d`
+            : "Last 30d";
+      }
+    }
+
+    renderProvenCompareStrip(exp, metric, activeScope);
+    renderScedReplicationAndCaution(viewExp, metric);
+    renderComparisonStrip(viewExp, metric);
 
     const showingScatter = chartMode === "scatter" && state.detailChartView !== "secondary";
     const showStatToggle =
       !showingScatter &&
-      exp.impact?.on_avg != null &&
-      exp.impact?.off_avg != null;
+      viewExp.impact?.on_avg != null &&
+      viewExp.impact?.off_avg != null;
     if (statBar) statBar.hidden = !showStatToggle;
     if (statMedBtn && statMeanBtn) {
       statMedBtn.setAttribute("aria-pressed", String(state.detailStatMode !== "mean"));
@@ -2009,7 +2189,7 @@ export function renderDetailView() {
     const usesHealth =
       exp.variable_config?.source === "health" || targetSeries?.source === "health";
     if (syncBtn) syncBtn.hidden = !(state.healthBridgeConfigured && usesHealth);
-    if (tfWrap) tfWrap.hidden = isSession;
+    if (tfWrap) tfWrap.hidden = isSession || (hasTrialEvidence && activeScope === "trial");
 
     const noteDates = new Set(
       (exp.recent_checkins || [])
@@ -2023,12 +2203,16 @@ export function renderDetailView() {
         chartTitle.textContent = `${exp.variable_config?.label || exp.title} vs ${metric?.label || "Outcome"}`;
       }
       if (chartSub) {
+        const scopeBit =
+          hasTrialEvidence && activeScope === "trial"
+            ? `Original trial (${prettyShortDate(exp.trial_evidence.start_date)} – ${prettyShortDate(exp.trial_evidence.end_date)}) · `
+            : "";
         chartSub.textContent =
           state.detailChartView === "secondary"
-            ? "Chronological session blocks · Tap any dot to edit its field note."
-            : "Side-by-side With vs Without comparison · Tap any dot to edit its field note.";
+            ? `${scopeBit}Chronological session blocks · Tap any dot to edit its field note.`
+            : `${scopeBit}Side-by-side With vs Without comparison · Tap any dot to edit its field note.`;
       }
-      renderSessionCompareChart(chartWrap, exp, metric, {
+      renderSessionCompareChart(chartWrap, viewExp, metric, {
         mode: state.detailChartView === "secondary" ? "timeline" : "compare",
         onSelectSession: (s) => actions.openSessionInspector(exp.id, s),
       });
@@ -2043,7 +2227,7 @@ export function renderDetailView() {
         bits.push("Tap any dot to inspect or attach a note");
         chartSub.textContent = bits.join(" · ");
       }
-      renderScatterChart(chartWrap, exp, metric, {
+      renderScatterChart(chartWrap, viewExp, metric, {
         onSelectDate: onSelectDay,
         selectedDate: state.inspector.expId === exp.id ? state.inspector.date : "",
       });
@@ -2056,26 +2240,38 @@ export function renderDetailView() {
       }
       if (chartSub) {
         const bits = [];
+        if (hasTrialEvidence && activeScope === "trial") {
+          bits.push(
+            `Original trial: ${prettyShortDate(exp.trial_evidence.start_date)} – ${prettyShortDate(exp.trial_evidence.end_date)}`,
+          );
+        }
         if (Number(targetSeries.lag_days) >= 1) bits.push("Next-morning (+1d lag)");
         if (usesHealth) bits.push("Synced from Health");
-        if (exp.start_date) bits.push(`Phase change at ${prettyShortDate(exp.impact?.phase_change_date || exp.start_date)}`);
+        if (exp.start_date && !(hasTrialEvidence && activeScope === "trial")) {
+          bits.push(`Phase change at ${prettyShortDate(viewExp.impact?.phase_change_date || exp.start_date)}`);
+        }
         bits.push("Tap any day to inspect or backfill");
         chartSub.textContent = bits.join(" · ");
       }
       if (targetSeries.type === "scale_1_3") {
-        renderScaleTrendChart(chartWrap, [targetSeries], state.windowDays, {
-          onSelectDate: onSelectDay,
-          overlayExperiment: exp,
-          overlapDates: exp.overlap_dates || [],
-          statMode: state.detailStatMode,
-          noteDates,
-          selectedDate: state.inspector.expId === exp.id ? state.inspector.date : "",
-        });
+        renderScaleTrendChart(
+          chartWrap,
+          [targetSeries],
+          targetSeries.points?.length || state.windowDays,
+          {
+            onSelectDate: onSelectDay,
+            overlayExperiment: viewExp,
+            overlapDates: viewExp.overlap_dates || [],
+            statMode: state.detailStatMode,
+            noteDates,
+            selectedDate: state.inspector.expId === exp.id ? state.inspector.date : "",
+          },
+        );
       } else {
         renderContinuousChart(chartWrap, targetSeries, {
           onSelectDate: onSelectDay,
-          overlayExperiment: exp,
-          overlapDates: exp.overlap_dates || [],
+          overlayExperiment: viewExp,
+          overlapDates: viewExp.overlap_dates || [],
           statMode: state.detailStatMode,
           noteDates,
           selectedDate: state.inspector.expId === exp.id ? state.inspector.date : "",
@@ -2524,7 +2720,7 @@ function renderHabitCard(habit, todayIso, pendingCheckinByKey) {
     txt.textContent = `Proven: ${habit.evidence_badge}`;
     evBtn.append(txt, makeUiIcon("arrow-right", "ui-icon-sm"));
     evBtn.addEventListener("click", () =>
-      actions.openExperimentDetail(habit.id, { returnTo: "habits" }),
+      actions.openExperimentDetail(habit.id, { returnTo: "habits", evidenceScope: "trial" }),
     );
     evRow.append(evBtn);
     body.append(evRow);
@@ -2744,13 +2940,7 @@ function renderHabitCard(habit, todayIso, pendingCheckinByKey) {
         label: isPaused ? "Resume" : "Pause",
         icon: isPaused ? "play" : "pause",
         onSelect: () =>
-          quickUpdateExperiment(
-            habit.id,
-            { status: isPaused ? "playbook" : "shelved" },
-            {
-              toastMessage: isPaused ? `Resumed "${habit.title}"` : `Paused "${habit.title}"`,
-            },
-          ),
+          quickUpdateExperiment(habit.id, { status: isPaused ? "playbook" : "shelved" }),
       },
       { divider: true },
       {
@@ -2767,7 +2957,6 @@ function renderHabitCard(habit, todayIso, pendingCheckinByKey) {
           if (!ok) return;
           try {
             await apiJson(`/api/experiments/${encodeURIComponent(habit.id)}`, { method: "DELETE" });
-            showToast(`Deleted "${habit.title}"`, { tone: "warm" });
             await actions.loadDashboard();
           } catch (err) {
             showToast(err.message, { tone: "danger" });
@@ -2875,15 +3064,28 @@ export function wireExperimentsEvents() {
     )) {
       btn.addEventListener("click", () => {
         state.experimentsFilter = btn.dataset.status || "active";
-        for (const other of /** @type {NodeListOf<HTMLElement>} */ (
-          filterWrap.querySelectorAll("[data-status]")
-        )) {
-          other.setAttribute("aria-pressed", String(other === btn));
-        }
+        syncExperimentsFilterUi();
         renderExperimentsView();
         scrollIntoViewSafe($("panel-experiments"), { block: "start" });
       });
     }
+  }
+
+  $("experiments-filter-select")?.addEventListener("change", (ev) => {
+    const target = /** @type {HTMLSelectElement} */ (ev.target);
+    state.experimentsFilter = target.value || "active";
+    syncExperimentsFilterUi();
+    renderExperimentsView();
+    scrollIntoViewSafe($("panel-experiments"), { block: "start" });
+  });
+
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#detail-evidence-scope-bar [data-evidence-scope]")
+  )) {
+    btn.addEventListener("click", () => {
+      state.detailEvidenceScope = btn.dataset.evidenceScope === "recent" ? "recent" : "trial";
+      renderDetailView();
+    });
   }
 
   for (const btn of /** @type {NodeListOf<HTMLElement>} */ (

@@ -60,15 +60,17 @@
       </div>
 
       <nav id="nav-switch" class="tb-segmented nav-switch topbar-switch no-print" aria-label="Sections">
-        <button type="button" class="nav-switch-btn" data-nav="experiments" aria-pressed="true">
-          <tb-icon class="nav-switch-icon" name="flask" size="sm"></tb-icon>
-          <span>Experiments</span>
-          <span id="badge-review" class="tb-count tb-count-warm" hidden><span>0</span></span>
+        <button type="button" class="nav-switch-btn active" data-nav="experiments" aria-pressed="true" aria-current="page">
+          <span class="tb-bnav-label">
+            <span>Experiments</span>
+            <span id="badge-review" class="tb-count" hidden><span>0</span></span>
+          </span>
         </button>
         <button type="button" class="nav-switch-btn" data-nav="habits" aria-pressed="false">
-          <tb-icon class="nav-switch-icon" name="check" size="sm"></tb-icon>
-          <span>Habits</span>
-          <span id="badge-habits" class="tb-count" hidden><span>0</span></span>
+          <span class="tb-bnav-label">
+            <span>Habits</span>
+            <span id="badge-habits" class="tb-count" hidden><span>0</span></span>
+          </span>
         </button>
       </nav>
 
@@ -98,7 +100,7 @@
             <div class="muted tiny">Experimental design, patterns &amp; habits</div>
           </div>
           <div class="advisor-header-actions">
-            <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm"><span>New</span></button>
+            <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm"><span>+ New</span></button>
             <button type="button" id="chat-close-btn" class="btn-icon" aria-label="Close Advisor" title="Close">
               <tb-icon name="close"></tb-icon>
             </button>
@@ -114,10 +116,10 @@
         <div id="advisor-messages" class="chat-messages advisor-messages" aria-live="polite"></div>
 
         <div id="advisor-prompts" class="advisor-prompts">
-          <button type="button" class="tb-chip" data-quick-prompt="Help me design a simple experiment for what I want to improve next."><span>Design an experiment</span></button>
-          <button type="button" class="tb-chip" data-quick-prompt="Look at my active experiments, recent check-ins, and notes. What stands out?"><span>Any patterns?</span></button>
-          <button type="button" class="tb-chip" data-quick-prompt="Review my active trials and habits. What should stay, pause, or change?"><span>Review trials</span></button>
-          <button type="button" class="tb-chip" data-quick-prompt="Propose a calm, low-nag reminder plan for my active habits and daily check-in."><span>Plan reminders</span></button>
+          <button type="button" class="tb-starter-card" data-quick-prompt="Help me design a simple experiment for what I want to improve next."><span class="tb-starter-card-label">Design an experiment</span><tb-icon name="chevron-right" size="sm"></tb-icon></button>
+          <button type="button" class="tb-starter-card" data-quick-prompt="Look at my active experiments, recent check-ins, and notes. What stands out?"><span class="tb-starter-card-label">Any patterns?</span><tb-icon name="chevron-right" size="sm"></tb-icon></button>
+          <button type="button" class="tb-starter-card" data-quick-prompt="Review my active trials and habits. What should stay, pause, or change?"><span class="tb-starter-card-label">Review trials</span><tb-icon name="chevron-right" size="sm"></tb-icon></button>
+          <button type="button" class="tb-starter-card" data-quick-prompt="Propose a calm, low-nag reminder plan for my active habits and daily check-in."><span class="tb-starter-card-label">Plan reminders</span><tb-icon name="chevron-right" size="sm"></tb-icon></button>
         </div>
 
         <form id="advisor-form" class="chat-composer advisor-composer" autocomplete="off" aria-label="Ask AI Advisor">
@@ -186,9 +188,28 @@
                 <button type="button" class="tb-chip" data-status="archived" aria-pressed="false"><span>Archived</span></button>
                 <button type="button" class="tb-chip" data-status="all" aria-pressed="false"><span>All</span></button>
               </div>
+              <div class="experiments-filter-select-wrap">
+                <label for="experiments-filter-select" class="visually-hidden">Filter experiments</label>
+                <select
+                  id="experiments-filter-select"
+                  class="select-sm experiments-filter-select"
+                  aria-label="Filter experiments"
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                >
+                  <option value="active" selected>Active (0)</option>
+                  <option value="queued">Queued (0)</option>
+                  <option value="shelved">Paused (0)</option>
+                  <option value="archived">Archived (0)</option>
+                  <option value="all">All (0)</option>
+                </select>
+              </div>
               <div class="toolbar-actions">
-                <button type="button" id="open-daily-checkin-btn" class="btn btn-ai btn-sm">
-                  <tb-icon name="robot"></tb-icon>
+                <button type="button" id="open-daily-checkin-btn" class="btn btn-secondary btn-sm daily-checkin-btn">
+                  <tb-icon name="check" size="sm"></tb-icon>
                   <span id="daily-checkin-btn-label">Daily Check-In</span>
                 </button>
               </div>
@@ -234,6 +255,10 @@
                   <p id="detail-chart-sub" class="muted tiny"></p>
                 </div>
                 <div class="patterns-header-actions">
+                  <div id="detail-evidence-scope-bar" class="tb-segmented segmented-pills" role="group" aria-label="Evidence window" hidden>
+                    <button type="button" id="detail-scope-trial" data-evidence-scope="trial" aria-pressed="true"><span>Original Trial</span></button>
+                    <button type="button" id="detail-scope-recent" data-evidence-scope="recent" aria-pressed="false"><span id="detail-scope-recent-lbl">Last 30d</span></button>
+                  </div>
                   <div id="detail-stat-mode-bar" class="tb-segmented segmented-pills" role="group" aria-label="Center statistic" hidden>
                     <button type="button" id="detail-stat-median" data-stat-mode="median" aria-pressed="true"><span>Median</span></button>
                     <button type="button" id="detail-stat-mean" data-stat-mode="mean" aria-pressed="false"><span>Mean</span></button>
@@ -257,6 +282,7 @@
                   </div>
                 </div>
               </div>
+              <div id="detail-proven-compare" class="sced-proven-compare" hidden></div>
               <div id="detail-replication-strip" class="sced-replication-strip" hidden></div>
               <div id="detail-sced-caution" class="sced-caution-banner" role="note" hidden></div>
               <div id="detail-chart-comparison" class="comparison-strip" hidden></div>

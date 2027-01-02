@@ -255,7 +255,7 @@ export async function loadProfiles() {
   }
 }
 
-export async function activateProfileById(profileId, { silent = false } = {}) {
+export async function activateProfileById(profileId) {
   flushPendingUndoCommits({ keepalive: true });
   resetTransientProfileViews();
   try {
@@ -268,9 +268,6 @@ export async function activateProfileById(profileId, { silent = false } = {}) {
     renderProfilesTab();
     if (refs.advisorDrawer?.isOpen()) {
       actions.loadTutorThreads?.();
-    }
-    if (!silent && state.profile?.name) {
-      showToast(`Switched active profile to ${state.profile.name}.`, { tone: "ok" });
     }
     return state.profile;
   } catch (err) {
@@ -305,7 +302,6 @@ async function confirmDeleteProfile(prof) {
     if (refs.advisorDrawer?.isOpen()) {
       actions.loadTutorThreads?.();
     }
-    showToast(`Deleted profile “${prof.name}”.`, { tone: "ok" });
   } catch (err) {
     showToast(err.message || "Could not delete profile.", { tone: "danger" });
   }
@@ -433,10 +429,17 @@ export function renderProfilesTab() {
 
           deckCell.append(cardsCount, sep, deckLink);
         } else {
+          const wrap = document.createElement("div");
+          wrap.className = "profile-memory-disconnected";
           const muted = document.createElement("span");
           muted.className = "muted tiny";
           muted.textContent = "Memory not connected";
-          deckCell.append(muted);
+          const hint = document.createElement("span");
+          hint.className = "muted tiny profile-memory-hint";
+          hint.textContent =
+            "Configure Memory app bridge in Settings → Data & AI to sync FSRS flashcards.";
+          wrap.append(muted, hint);
+          deckCell.append(wrap);
         }
         tdDeck.append(deckCell);
 

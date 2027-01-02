@@ -115,11 +115,11 @@ export function renderDecisionsList() {
     } else {
       bits.push(`Step ${d.current_step}/${stepsForMode(d.mode).length}`);
     }
-    if (d.option_count) bits.push(`${d.option_count} options`);
+    if (d.option_count) bits.push(`${d.option_count} ${d.option_count === 1 ? "option" : "options"}`);
     if (d.status === "active" && d.open_worries_count > 0) {
       bits.push(`${d.open_worries_count} parked ${d.open_worries_count === 1 ? "thought" : "thoughts"}`);
     }
-    if (d.revisit_date) bits.push(`Revisit ${d.revisit_date}`);
+    if (d.revisit_date) bits.push(`Revisit ${formatShortDate(d.revisit_date)}`);
     bits.push(`Updated ${formatShortDate(d.updated_at)}`);
     sub.textContent = bits.join(" · ");
 
@@ -142,10 +142,10 @@ export function renderDecisionsList() {
         }
         await refreshDecisions();
         renderDecisionsList();
-        showToast(isArch ? "Decision restored to Decided." : "Decision archived.");
+        showToast(isArch ? "Decision restored to Decided." : "Decision archived.", { tone: "ok" });
       } catch (err) {
         archiving = false;
-        showToast(err.message || "Could not update decision.");
+        showToast(err.message || "Could not update decision.", { tone: "danger" });
       }
     };
 
@@ -360,7 +360,7 @@ export function renderCalibrationTab() {
       t.textContent = d.title;
       const m = document.createElement("span");
       m.className = "muted tiny";
-      m.textContent = `Revisit date: ${d.revisit_date}${d.chosen_option_title ? ` · Chose: ${d.chosen_option_title}` : ""}`;
+      m.textContent = `Revisit date: ${formatShortDate(d.revisit_date)}${d.chosen_option_title ? ` · Chose: ${d.chosen_option_title}` : ""}`;
       info.append(t, m);
       const btn = document.createElement("button");
       btn.type = "button";
@@ -394,7 +394,7 @@ export function renderCalibrationTab() {
       titleBtn.addEventListener("click", () => openDecision(d.id));
       const m = document.createElement("span");
       m.className = "muted tiny";
-      m.textContent = `Scheduled for ${d.revisit_date}`;
+      m.textContent = `Scheduled for ${formatShortDate(d.revisit_date)}`;
       info.append(titleBtn, m);
       row.append(info);
       upEl.append(row);

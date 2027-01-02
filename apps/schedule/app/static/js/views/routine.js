@@ -26,6 +26,7 @@ const rhythmEpoch = createQueryEpoch();
 
 let _routineTagsDirty = false;
 let _lastSyncedProfileTagsKey = "";
+let _tagsSavedBtnTimer = 0;
 
 /** @type {Array<{ title: string, days: number[], start_time: string, end_time: string, note: string }>} */
 let _presetAnchorsDraft = [];
@@ -222,7 +223,7 @@ export function renderRhythmCard() {
       btn.setAttribute("aria-pressed", String(state.rhythmSelectedWd === idx));
       btn.setAttribute(
         "aria-label",
-        `${w.name}: ${w.has_data ? `${formatMins(w.avg_completed_mins)} completed of ${formatMins(w.current_usable_mins)} target` : "no data"}`,
+        `${w.name}: ${w.has_data ? `${formatMins(w.avg_completed_mins)} completed of ${formatMins(w.current_usable_mins)} target${strain ? ", overplanned" : ""}` : "no data"}`,
       );
 
       const track = document.createElement("div");
@@ -306,6 +307,14 @@ export function renderRhythmCard() {
         roll.className = `badge num${cur.rollover_count >= 2 ? " badge-warn" : ""}`;
         roll.textContent = `${cur.rollover_count} rollover${cur.rollover_count === 1 ? "" : "s"}`;
         right.append(roll);
+      }
+
+      const overplannedGap = (cur.avg_planned_mins || 0) - (cur.avg_completed_mins || 0);
+      if (overplannedGap >= 35) {
+        const strainBadge = document.createElement("span");
+        strainBadge.className = "badge badge-warn num";
+        strainBadge.textContent = `Overplanned (+${formatMins(overplannedGap)} unfinished)`;
+        right.append(strainBadge);
       }
     }
 
@@ -483,7 +492,7 @@ export async function deletePresetWithConfirm(preset) {
     await apiFetch(`/api/presets/${encodeURIComponent(preset.id)}`, { method: "DELETE" });
     await loadBoard({ silent: true });
     if (state.activeTab === "routine") loadRhythm({ silent: true });
-    showToast("Routine deleted.", { tone: "ok" });
+    ariaNotify("Routine deleted.");
     return true;
   } catch (err) {
     showToast(err.message || "Could not delete routine.", { tone: "danger" });
@@ -512,39 +521,13 @@ export function renderRoutineView() {
       name.textContent = preset.name;
       const badge = document.createElement("span");
       badge.className = isActive ? "badge badge-must" : "badge";
-      const badgeFull = document.createElement("span");
-      badgeFull.className = "lbl-full";
-      badgeFull.textContent = isActive ? `Active · ${preset.buffer_pct}% Buffer` : `${preset.buffer_pct}% Buffer`;
-      const badgeShort = document.createElement("span");
-      badgeShort.className = "lbl-short";
-      badgeShort.setAttribute("aria-hidden", "true");
-      badgeShort.textContent = isActive ? `Active · ${preset.buffer_pct}% buf` : `${preset.buffer_pct}% buf`;
-      badge.append(badgeFull, badgeShort);
+      badge.textContent = isActive
+        ? `Active · ${preset.buffer_pct}% buffer`
+        : `${preset.buffer_pct}% buffer`;
       head.append(name, badge);
 
-      // All 7 weekdays strip (raw & net usable)
+      // Grouped weekday capacity summary (clean across both desktop and mobile)
       const wd = preset.weekday_mins || {};
-      const weekStrip = document.createElement("div");
-      weekStrip.className = "preset-week-strip";
-      for (let i = 0; i < 7; i += 1) {
-        const raw = Number(wd[String(i)] ?? 240);
-        const net = computeNetUsableMins(raw, preset.buffer_pct);
-        const cell = document.createElement("div");
-        cell.className = `preset-wd-cell${raw === 0 ? " is-off" : ""}`;
-        const dLbl = document.createElement("span");
-        dLbl.className = "muted";
-        dLbl.textContent = WD_NAMES[i];
-        const rLbl = document.createElement("strong");
-        rLbl.className = "num";
-        rLbl.textContent = raw === 0 ? "Off" : formatMins(raw);
-        const nLbl = document.createElement("span");
-        nLbl.className = "tiny muted num";
-        nLbl.textContent = raw === 0 ? "0m" : `${formatMins(net)} net`;
-        cell.append(dLbl, rLbl, nLbl);
-        weekStrip.append(cell);
-      }
-
-      // Grouped Weekday/Weekend summary blocks (shown on mobile <= 640px)
       const groupsWrap = document.createElement("div");
       groupsWrap.className = "preset-week-groups";
       const groups = summarizePresetWeekGroups(wd, preset.buffer_pct);
@@ -571,7 +554,7 @@ export function renderRoutineView() {
         ? `Fixed: ${formattedAnchors.join(" · ")}`
         : "No fixed recurring blocks";
 
-      body.append(head, weekStrip, groupsWrap, anc);
+      body.append(head, groupsWrap, anc);
 
       let activeMeta = null;
       if (isActive) {
@@ -622,7 +605,7 @@ export function renderRoutineView() {
                     });
                     await loadBoard({ silent: true });
                     if (state.activeTab === "routine") loadRhythm({ silent: true });
-                    showToast(`Switched routine to ${preset.name}.`, { tone: "ok" });
+                    ariaNotify(`Switched routine to ${preset.name}.`);
                   } catch (err) {
                     btn.disabled = false;
                     showToast(err.message || "Could not switch routine.", { tone: "danger" });
@@ -683,11 +666,7 @@ function renderPresetAnchorPreview() {
     item.append(dayStrong, document.createTextNode(hits.join(", ")));
     preview.append(item);
   }
-  if (!any) {
-    const empty = document.createElement("span");
-    empty.textContent = "No fixed commitments scheduled on any weekday.";
-    preview.append(empty);
-  }
+  preview.hidden = !any;
 }
 
 function renderPresetAnchorRows({ focusIndex = -1 } = {}) {
@@ -716,9 +695,12 @@ function renderPresetAnchorRows({ focusIndex = -1 } = {}) {
     titleInp.className = "tb-input anchor-title-input";
     titleInp.value = anc.title;
     titleInp.maxLength = 120;
+    titleInp.required = true;
+    titleInp.dataset.anchorIndex = String(idx);
     titleInp.placeholder = "Commitment title";
     titleInp.setAttribute("aria-label", "Commitment title");
     titleInp.addEventListener("input", () => {
+      titleInp.setCustomValidity?.("");
       anc.title = titleInp.value;
       renderPresetAnchorPreview();
     });
@@ -799,8 +781,8 @@ export function addPresetAnchorRow() {
   _presetAnchorsDraft.push({
     title: "",
     days: [0, 1, 2, 3, 4],
-    start_time: "",
-    end_time: "",
+    start_time: "09:00",
+    end_time: "12:00",
     note: "",
   });
   renderPresetAnchorRows({ focusIndex: _presetAnchorsDraft.length - 1 });
@@ -833,20 +815,33 @@ export function openPresetDialog(preset = null) {
 
 export async function savePresetDialog(e) {
   e.preventDefault();
+  const emptyAnchorIdx = _presetAnchorsDraft.findIndex((a) => !String(a.title || "").trim());
+  if (emptyAnchorIdx >= 0) {
+    const emptyInp = /** @type {HTMLInputElement | null} */ (
+      $("pd-anchor-rows")?.querySelector?.(`[data-anchor-index="${emptyAnchorIdx}"]`) ?? null
+    );
+    if (emptyInp) {
+      emptyInp.setCustomValidity?.("Enter a commitment title or remove this block.");
+      emptyInp.reportValidity?.();
+      emptyInp.focus?.();
+    } else {
+      showToast("Name each recurring block or remove empty rows before saving.", { tone: "warn" });
+    }
+    return;
+  }
+
   const id = $("pd-id").value.trim();
   const weekday_mins = {};
   for (let i = 0; i < 7; i += 1) {
     weekday_mins[String(i)] = Math.max(0, Math.min(720, Number($(`pd-wd-${i}`).value) || 0));
   }
-  const anchors = _presetAnchorsDraft
-    .map((a) => ({
-      title: String(a.title || "").trim(),
-      days: a.days.length ? [...a.days].sort((x, y) => x - y) : [0, 1, 2, 3, 4],
-      start_time: String(a.start_time || "").trim(),
-      end_time: String(a.end_time || "").trim(),
-      note: String(a.note || "").trim(),
-    }))
-    .filter((a) => Boolean(a.title));
+  const anchors = _presetAnchorsDraft.map((a) => ({
+    title: String(a.title || "").trim(),
+    days: a.days.length ? [...a.days].sort((x, y) => x - y) : [0, 1, 2, 3, 4],
+    start_time: String(a.start_time || "").trim(),
+    end_time: String(a.end_time || "").trim(),
+    note: String(a.note || "").trim(),
+  }));
 
   const payload = {
     name: $("pd-name").value.trim(),
@@ -863,7 +858,7 @@ export async function savePresetDialog(e) {
     closeDialog($("preset-dialog"));
     await loadBoard({ silent: true });
     if (state.activeTab === "routine") loadRhythm({ silent: true });
-    showToast("Routine saved.", { tone: "ok" });
+    ariaNotify("Routine saved.");
   } catch (err) {
     showToast(err.message || "Could not save routine.", { tone: "danger" });
   }
@@ -885,7 +880,20 @@ export async function saveProfileForm(e) {
       tagCtrl.setTags(res.profile.tags);
     }
     await loadBoard({ silent: true });
-    showToast(tags.length === 0 ? "Restored starter tags." : "Tags saved.", { tone: "ok" });
+    if (tags.length === 0) {
+      showToast("Restored starter tags.", { tone: "ok" });
+    } else {
+      ariaNotify("Tags saved.");
+      const saveBtn = $("prof-tags-save-btn");
+      const labelEl = saveBtn?.querySelector?.("span") || saveBtn;
+      if (labelEl) {
+        labelEl.textContent = "Saved";
+        window.clearTimeout(_tagsSavedBtnTimer);
+        _tagsSavedBtnTimer = window.setTimeout(() => {
+          labelEl.textContent = "Save Tags";
+        }, 1500);
+      }
+    }
   } catch (err) {
     showToast(err.message || "Could not save tags.", { tone: "danger" });
   }

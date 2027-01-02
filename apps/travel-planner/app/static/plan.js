@@ -1,4 +1,5 @@
 import {
+  ariaNotify,
   closeDialog,
   observeResize,
   openDialog,
@@ -229,7 +230,8 @@ function makeCopyChip({ value, display, ariaLabel, className = "code-pill copyab
     window.setTimeout(() => {
       if (iconWrap.isConnected) iconWrap.replaceChildren(tbIcon("copy", "sm"));
     }, 1500);
-    showToast(ok ? `Copied ${toastLabel ? `${toastLabel}: ` : ""}${value}` : "Copy failed — please select and copy manually.", ok ? "ok" : "danger");
+    if (ok) ariaNotify(`Copied ${toastLabel ? `${toastLabel}: ` : ""}${value}`);
+    else showToast("Copy failed — please select and copy manually.", "danger");
   });
   return btn;
 }
@@ -253,7 +255,8 @@ function makeCopyAddressButton(addressText, { display = "", label = "address" } 
     if (badge) {
       flashTemporaryLabel(badge, ok ? "Copied" : "Failed", 1500);
     }
-    showToast(ok ? `Copied ${label}.` : "Copy failed — please select and copy manually.", ok ? "ok" : "danger");
+    if (ok) ariaNotify(`Copied ${label}.`);
+    else showToast("Copy failed — please select and copy manually.", "danger");
   });
   return btn;
 }
@@ -327,7 +330,7 @@ function wireShowCardDialog() {
     const ok = await copyText(activeShowCard.copyAddressText);
     flashCopyButtonState(taxiCopyAddrBtn, ok);
     if (taxiStatusEl) taxiStatusEl.textContent = ok ? "Copied address." : "Copy failed.";
-    showToast(ok ? "Copied address." : "Copy failed — please select and copy manually.", ok ? "ok" : "danger");
+    if (!ok) showToast("Copy failed — please select and copy manually.", "danger");
   });
 
   taxiCopyRefBtn?.addEventListener("click", async () => {
@@ -335,7 +338,7 @@ function wireShowCardDialog() {
     const ok = await copyText(activeShowCard.refRaw);
     flashCopyButtonState(taxiCopyRefBtn, ok);
     if (taxiStatusEl) taxiStatusEl.textContent = ok ? `Copied ref: ${activeShowCard.refRaw}` : "Copy failed.";
-    showToast(ok ? `Copied confirmation: ${activeShowCard.refRaw}` : "Copy failed — please select and copy manually.", ok ? "ok" : "danger");
+    if (!ok) showToast("Copy failed — please select and copy manually.", "danger");
   });
 }
 
@@ -1589,9 +1592,9 @@ async function init() {
     const digest = buildItineraryDigest(currentPlan);
     const ok = await copyText(digest);
     if (ok) {
-      showToast("Copied itinerary digest to clipboard.");
+      showToast("Copied itinerary digest to clipboard.", "ok");
     } else {
-      showToast("Copy failed — please try again.");
+      showToast("Copy failed — please try again.", "danger");
     }
   });
   printBifoldBtn?.addEventListener("click", () => {

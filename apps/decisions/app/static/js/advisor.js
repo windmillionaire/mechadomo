@@ -1,4 +1,4 @@
-/* Decisions — AI Adviser Split-Pane, Proposals & Zero-Leak SSE Streaming */
+/* Decisions — AI Advisor Split-Pane, Proposals & Zero-Leak SSE Streaming */
 
 import {
   confirmDialog,
@@ -7,7 +7,6 @@ import {
   focusIfFinePointer,
   initAdvisorDrawer,
   initPaneResizer,
-  showToast,
 } from "toolbox-ui";
 import { refreshDecisions, setCurrentBundle } from "./api.js";
 import { $, getClientTz } from "./dom.js";
@@ -21,8 +20,8 @@ let _initialized = false;
 function syncAdvisorToggleBtn(open) {
   const advBtn = $("toggle-advisor-btn");
   if (!advBtn) return;
-  advBtn.setAttribute("aria-label", open ? "Close AI Adviser" : "Open AI Adviser");
-  advBtn.title = open ? "Close AI Adviser (Ctrl/Cmd+. or A)" : "AI Adviser (Ctrl/Cmd+. or A)";
+  advBtn.setAttribute("aria-label", open ? "Close AI Advisor" : "Open AI Advisor");
+  advBtn.title = open ? "Close AI Advisor (Ctrl/Cmd+. or A)" : "AI Advisor (Ctrl/Cmd+. or A)";
 }
 
 /** @param {Record<string, any> | null | undefined} resp */
@@ -216,6 +215,8 @@ export function initAdvisorControllers() {
       syncAdvisorToggleBtn(false);
     },
   });
+  state.advisorOpen = runtime.advisorDrawer.isOpen();
+  syncAdvisorToggleBtn(state.advisorOpen);
 
   const inputEl = $("advisor-input");
   if (inputEl) disableAutofill(inputEl);
@@ -236,7 +237,6 @@ export function initAdvisorControllers() {
     fenceTag: PROPOSAL_FENCE,
     useThreads: true,
     defaultThreadTitle: "New chat",
-    hideThreadBarWhenSingle: true,
     streamUrl: "/api/advisor/stream",
     cancelUrl: "/api/advisor/cancel",
     applyProposalUrl: "/api/advisor/proposals/apply",
@@ -260,7 +260,7 @@ export function initAdvisorControllers() {
     confirmDeleteThread: () =>
       confirmDialog({
         title: "Delete Thread",
-        message: "Delete this AI Adviser conversation?",
+        message: "Delete this AI Advisor conversation?",
         confirmLabel: "Delete",
         danger: true,
       }),
@@ -344,7 +344,6 @@ export function initAdvisorControllers() {
     if (!_advisorCtrl) return;
     if (_advisorCtrl.getMessages().length === 0) {
       focusIfFinePointer($("advisor-input"));
-      showToast("Already in a fresh chat.");
       return;
     }
     await _advisorCtrl.createThread();

@@ -401,11 +401,11 @@ export async function loadVideos({ profileId = "" } = {}) {
     const pill = $("yt-status-pill");
     if (configured) {
       pill.textContent = "YouTube Search Active";
-      pill.title = "YOUTUBE_API_KEY configured — curated search & paste-URL ready";
+      pill.title = "YouTube topic search and paste-URL ready";
       pill.className = "pill pill-ok";
     } else {
       pill.textContent = "Paste-URL Mode";
-      pill.title = "Add optional YOUTUBE_API_KEY in .env to enable curated topic search";
+      pill.title = "Paste any YouTube URL to save clips; topic search requires a YouTube API key in server setup";
       pill.className = "badge";
     }
     renderWatchTab();
@@ -422,21 +422,27 @@ function isValidYouTubeId(ytId) {
 function buildVideoThumbFallback(v) {
   const wrap = document.createElement("div");
   wrap.className = "video-thumb-fallback";
+
   const kickerText = [v.dialect_tag, v.topic_tag].filter(Boolean).join(" · ") || "Immersion Clip";
   const kicker = document.createElement("span");
   kicker.className = "video-thumb-kicker";
   kicker.textContent = kickerText;
 
-  const title = document.createElement("span");
-  title.className = "video-thumb-title";
-  title.textContent = v.title || "Immersion Video";
+  const meta = document.createElement("span");
+  meta.className = "video-thumb-meta";
+  if (v.duration_sec) {
+    const dur = document.createElement("span");
+    dur.className = "video-thumb-dur num";
+    dur.textContent = formatDuration(v.duration_sec);
+    meta.append(dur);
+  }
+  const playBadge = document.createElement("span");
+  playBadge.className = "video-thumb-play";
+  playBadge.setAttribute("aria-hidden", "true");
+  playBadge.append(tbIcon("play", "sm"));
+  meta.append(playBadge);
 
-  const sub = document.createElement("span");
-  sub.className = "video-thumb-sub";
-  sub.textContent = [v.channel, v.cefr_estimate].filter(Boolean).join(" · ");
-
-  wrap.append(kicker, title);
-  if (sub.textContent) wrap.append(sub);
+  wrap.append(kicker, meta);
   return wrap;
 }
 
@@ -519,18 +525,20 @@ export function renderWatchTab() {
       img.alt = "";
       img.loading = "lazy";
       img.addEventListener("error", () => {
+        thumbBtn.classList.add("is-fallback");
+        thumbBtn.querySelector(".video-dur-tag")?.remove();
         img.replaceWith(buildVideoThumbFallback(v));
       });
       thumbBtn.append(img);
+      if (v.duration_sec) {
+        const dur = document.createElement("span");
+        dur.className = "video-dur-tag";
+        dur.textContent = formatDuration(v.duration_sec);
+        thumbBtn.append(dur);
+      }
     } else {
+      thumbBtn.classList.add("is-fallback");
       thumbBtn.append(buildVideoThumbFallback(v));
-    }
-
-    if (v.duration_sec) {
-      const dur = document.createElement("span");
-      dur.className = "video-dur-tag";
-      dur.textContent = formatDuration(v.duration_sec);
-      thumbBtn.append(dur);
     }
     thumbBtn.addEventListener("click", () => openVideoTheater(v));
 
@@ -979,8 +987,10 @@ export async function runCurateVideos(query, topicTag, btn = null) {
         max_results: 8,
       }),
     });
-    showToast(`Added ${res.added_count} curated video(s) to Watch.`, { tone: "ok" });
     await loadVideos();
+    if (!res.added_count) {
+      showToast("No new videos found for that topic.", { tone: "accent" });
+    }
   } catch (err) {
     showToast(err.message || "Could not curate videos.", { tone: "danger" });
   } finally {
@@ -1000,7 +1010,7 @@ export function scheduleDeleteVideo(video) {
   renderWatchTab();
   showUndoToast(`Removed “${video.title}”`, {
     durationMs: 5000,
-    tone: "danger",
+    tone: "accent",
     keepaliveUrl: `/api/videos/${encodeURIComponent(video.id)}`,
     keepaliveMethod: "DELETE",
     onUndo: () => {
@@ -1023,7 +1033,6 @@ async function submitAddVideoUrl(input, btn, { closeSheet = false } = {}) {
     if (closeSheet) actions.closeDialogById?.("watch-add-dialog");
     await loadVideos();
     openVideoTheater(res.video);
-    showToast("Added YouTube video — select AI Breakdown for key phrases.", { tone: "ok" });
   } catch (err) {
     showToast(err.message || "Could not add video.", { tone: "danger" });
   } finally {
@@ -1142,7 +1151,6 @@ export function wireWatchEvents() {
       state.activeVideo = res.video;
       renderTheaterHeaderAndSheet();
       await loadVideos();
-      showToast("Study breakdown ready — tap any phrase to loop and shadow.", { tone: "ok" });
     } catch (err) {
       showToast(err.message || "Video analysis failed.", { tone: "danger" });
     } finally {

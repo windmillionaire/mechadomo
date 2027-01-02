@@ -27,7 +27,11 @@ export async function apiJson(path, options = {}) {
     data = { detail: text };
   }
   if (!res.ok) {
-    throw new Error(data.detail || data.error || `Request failed (${res.status})`);
+    const err = /** @type {Error & { status?: number }} */ (
+      new Error(data.detail || data.error || `Request failed (${res.status})`)
+    );
+    err.status = res.status;
+    throw err;
   }
   return data;
 }
@@ -38,6 +42,11 @@ export async function refreshAllData() {
     state.taste = data.taste;
     state.trails = data.trails || [];
     state.sync = data.sync || state.sync;
+    if (state.activeTrail && !state.trails.some((t) => t.id === state.activeTrail.id)) {
+      state.activeTrail = null;
+      state.activeStepId = "";
+      appHooks.syncHash?.({ push: false });
+    }
     appHooks.renderSyncBadges?.();
     appHooks.renderExploreView?.();
     appHooks.renderShelfFilterControls?.();

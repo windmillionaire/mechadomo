@@ -2,7 +2,11 @@ import {
   closeActionMenu,
   closeDialog,
   confirmDialog,
+  observeResize,
+  openActionMenu,
+  prefersReducedMotion,
   preserveViewportState,
+  rafThrottle,
   scrollIntoViewSafe,
   showToast,
   tbIcon,
@@ -12,11 +16,9 @@ import {
   closePopover,
   els,
   previewUrl,
-  setArtifactExpanded,
-  setArtifactPaneCollapsed,
   setCountBadge,
-  setDrawerOpen,
   setMobileView,
+  setWorkspaceTab,
 } from "./dom.js";
 import {
   clearSavedTestDraft,
@@ -394,24 +396,190 @@ export function isNativeToolPath(relPath) {
   return relPath === ERROR_LOG_PATH || relPath === STUDY_SHEET_PATH;
 }
 
+export function syncArtifactTabsOverflow() {
+  const tabs = els.artifactTabs;
+  if (!tabs) return;
+  const tabCount = tabs.querySelectorAll(".artifact-tab").length;
+  const maxScroll = Math.max(0, tabs.scrollWidth - tabs.clientWidth);
+  const hasOverflow = tabCount > 1 && maxScroll > 2;
+  const canStart = hasOverflow && tabs.scrollLeft > 2;
+  const canEnd = hasOverflow && tabs.scrollLeft < maxScroll - 2;
+
+  tabs.classList.toggle("can-scroll-start", canStart);
+  tabs.classList.toggle("can-scroll-end", canEnd);
+
+  if (els.artifactTabsPrev) {
+    els.artifactTabsPrev.hidden = !hasOverflow;
+    els.artifactTabsPrev.disabled = !canStart;
+  }
+  if (els.artifactTabsNext) {
+    els.artifactTabsNext.hidden = !hasOverflow;
+    els.artifactTabsNext.disabled = !canEnd;
+  }
+  if (els.artifactTabsMenuBtn) {
+    els.artifactTabsMenuBtn.hidden = !hasOverflow;
+    if (!hasOverflow) closeActionMenu();
+  }
+}
+
+let _tabsOverflowRaf = 0;
+
+function scheduleArtifactTabsOverflowSync() {
+  syncArtifactTabsOverflow();
+  if (_tabsOverflowRaf) cancelAnimationFrame(_tabsOverflowRaf);
+  _tabsOverflowRaf = requestAnimationFrame(() => {
+    _tabsOverflowRaf = 0;
+    syncArtifactTabsOverflow();
+  });
+}
+
+function buildDesktopStudyToolsMenuItems() {
+  /** @type {import("toolbox-ui").ActionMenuItem[]} */
+  const items = [];
+  const p = state.activePreviewPath || "";
+  const pinnedCount = getPinnedTurns().length;
+  const openRulesCount = getOpenMistakeRules().length;
+  const totalMistakes = Number(state.mistakesSummary?.total || 0);
+  const openMistakes = Number(state.mistakesSummary?.open_count || 0);
+  const showErrorLog = totalMistakes > 0 || p === ERROR_LOG_PATH;
+  const showStudySheet = pinnedCount > 0 || openRulesCount > 0 || p === STUDY_SHEET_PATH;
+
+  if (showErrorLog) {
+    items.push({
+      label: openMistakes > 0 ? `Error Log (${openMistakes} open)` : "Error Log",
+      icon: p === ERROR_LOG_PATH ? "check" : "alert",
+      onSelect: () => { void openPreview(ERROR_LOG_PATH, "Error Log"); },
+    });
+  }
+  if (showStudySheet) {
+    const count = pinnedCount + openRulesCount;
+    items.push({
+      label: count > 0 ? `Study Sheet (${count})` : "Study Sheet",
+      icon: p === STUDY_SHEET_PATH ? "check" : "pin",
+      onSelect: () => { void openPreview(STUDY_SHEET_PATH, "Study Sheet"); },
+    });
+  }
+  if (p.startsWith("uploads/")) {
+    const fname = p.slice("uploads/".length);
+    items.push({
+      label: fname,
+      icon: "check",
+      onSelect: () => { void openPreview(p, fname); },
+    });
+  }
+  if (items.length > 0 && state.artifacts.length > 0) {
+    items.push({ divider: true });
+  }
+  for (const art of state.artifacts) {
+    const isActive = p === art.path;
+    const baseLabel = art.kind === "practice-test"
+      ? compactPracticeTestLabel(art, { forTab: false })
+      : art.title;
+    const tm = art.test_meta || {};
+    const suffix = art.kind === "practice-test" && tm.status === "graded" && tm.percent !== null && tm.percent !== undefined
+      ? ` (${tm.percent}%)`
+      : "";
+    items.push({
+      label: `${baseLabel}${suffix}`,
+      icon: isActive ? "check" : undefined,
+      onSelect: () => { void openPreview(art.path, art.title, art.updated_at); },
+    });
+  }
+  return items;
+}
+
+export function initArtifactTabsOverflow() {
+  const tabs = els.artifactTabs;
+  if (!tabs || tabs.dataset.overflowWired === "1") return;
+  tabs.dataset.overflowWired = "1";
+
+  const scrollByStep = (dir) => {
+    const step = Math.max(140, Math.round(tabs.clientWidth * 0.65));
+    tabs.scrollBy({
+      left: dir * step,
+      behavior: prefersReducedMotion() ? "instant" : "smooth",
+    });
+  };
+
+  els.artifactTabsPrev?.addEventListener("click", () => scrollByStep(-1));
+  els.artifactTabsNext?.addEventListener("click", () => scrollByStep(1));
+
+  if (els.artifactTabsMenuBtn) {
+    const openMenu = (keyboard = false) => {
+      const items = buildDesktopStudyToolsMenuItems();
+      if (!items.length) return;
+      openActionMenu(els.artifactTabsMenuBtn, items, {
+        ariaLabel: "All study tools",
+        align: "end",
+        keyboard,
+      });
+    };
+    els.artifactTabsMenuBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openMenu(ev.detail === 0);
+    });
+    els.artifactTabsMenuBtn.addEventListener("keydown", (ev) => {
+      if (ev.key !== "ArrowDown") return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      openMenu(true);
+    });
+  }
+
+  const onScroll = rafThrottle(() => syncArtifactTabsOverflow());
+  tabs.addEventListener("scroll", onScroll, { passive: true });
+  observeResize(tabs, () => syncArtifactTabsOverflow());
+  if (els.artifactTabsShell) {
+    observeResize(els.artifactTabsShell, () => syncArtifactTabsOverflow());
+  }
+  window.addEventListener("study:artifact-pane-change", () => {
+    scheduleArtifactTabsOverflowSync();
+  });
+}
+
 function syncActivePreviewTabClasses(relPath) {
   let activeTabEl = null;
   for (const tab of els.artifactTabs.querySelectorAll(".artifact-tab")) {
     const isMatch = tab.dataset.artifactPath === relPath;
     tab.classList.toggle("active", isMatch);
+    tab.setAttribute("aria-selected", String(isMatch));
     if (isMatch) activeTabEl = tab;
   }
   if (activeTabEl) {
     scrollIntoViewSafe(activeTabEl, { block: "nearest", inline: "nearest", behavior: "instant" });
   }
-  for (const item of els.sidebarArtifactList.querySelectorAll(".artifact-sidebar-item")) {
+  scheduleArtifactTabsOverflowSync();
+  for (const item of els.overviewArtifactList?.querySelectorAll(".artifact-sidebar-item") || []) {
     item.classList.toggle("active", item.dataset.artifactPath === relPath);
   }
-  for (const item of els.sidebarTestList.querySelectorAll(".artifact-sidebar-item")) {
+  for (const item of els.overviewTestList?.querySelectorAll(".artifact-sidebar-item") || []) {
     item.classList.toggle("active", item.dataset.artifactPath === relPath);
   }
-  for (const trigger of els.sidebarReviewList?.querySelectorAll(".review-trigger") || []) {
+  for (const trigger of els.overviewReviewList?.querySelectorAll(".review-trigger") || []) {
     trigger.classList.toggle("active", trigger.dataset.reviewPath === relPath);
+  }
+}
+
+/**
+ * Open the first available Study Tool when switching onto the Study Tools tab with nothing open yet.
+ */
+export async function ensureActiveStudyTool() {
+  if (state.activePreviewPath) {
+    scheduleArtifactTabsOverflowSync();
+    return;
+  }
+  if (state.artifacts.length > 0) {
+    const first = state.artifacts[0];
+    await openPreview(first.path, first.title, first.updated_at, { force: true });
+    return;
+  }
+  const totalMistakes = Number(state.mistakesSummary?.total || 0);
+  if (totalMistakes > 0) {
+    await openPreview(ERROR_LOG_PATH, "Error Log", "", { force: true });
+    return;
+  }
+  if (getPinnedTurns().length > 0 || getOpenMistakeRules().length > 0) {
+    await openPreview(STUDY_SHEET_PATH, "Study Sheet", "", { force: true });
   }
 }
 
@@ -431,17 +599,16 @@ export async function openPreview(relPath, label = "", cacheBust = "", { force =
   closeActionMenu();
   state.activePreviewPath = relPath;
   state.activeTestDraft = null;
+  setWorkspaceTab("tools", { animate: false });
 
   if (relPath === ERROR_LOG_PATH) {
     state.pendingJumpQid = "";
     state.artifactContext = "Viewing Topic Error Log";
-    setArtifactPaneCollapsed(false);
     els.artifactEmpty.hidden = true;
     els.artifactFrame.hidden = true;
     if (els.studySheetView) els.studySheetView.hidden = true;
     if (els.errorLogView) els.errorLogView.hidden = false;
     if (els.artifactPrintBtn) els.artifactPrintBtn.hidden = false;
-    els.artifactExpandBtn.hidden = false;
     els.artifactReloadBtn.hidden = false;
     syncUploadPreviewActions();
     renderArtifacts();
@@ -454,13 +621,11 @@ export async function openPreview(relPath, label = "", cacheBust = "", { force =
   if (relPath === STUDY_SHEET_PATH) {
     state.pendingJumpQid = "";
     state.artifactContext = "Viewing Cornell Study Sheet";
-    setArtifactPaneCollapsed(false);
     els.artifactEmpty.hidden = true;
     els.artifactFrame.hidden = true;
     if (els.errorLogView) els.errorLogView.hidden = true;
     if (els.studySheetView) els.studySheetView.hidden = false;
     if (els.artifactPrintBtn) els.artifactPrintBtn.hidden = false;
-    els.artifactExpandBtn.hidden = false;
     els.artifactReloadBtn.hidden = true;
     syncUploadPreviewActions();
     renderArtifacts();
@@ -477,7 +642,6 @@ export async function openPreview(relPath, label = "", cacheBust = "", { force =
   const isEmbedImage = relPath.startsWith("uploads/") && isImageFilename(relPath);
   const url = previewUrl(relPath, cacheBust, { embed: isEmbedImage });
   if (!url) return false;
-  setArtifactPaneCollapsed(false);
   els.artifactEmpty.hidden = true;
   if (els.errorLogView) els.errorLogView.hidden = true;
   if (els.studySheetView) els.studySheetView.hidden = true;
@@ -488,7 +652,6 @@ export async function openPreview(relPath, label = "", cacheBust = "", { force =
     els.artifactPrintBtn.hidden = !isHtmlArtifact;
   }
   syncUploadPreviewActions();
-  els.artifactExpandBtn.hidden = false;
   els.artifactReloadBtn.hidden = false;
   // Sync upload tab presence whenever switching to or away from an upload preview
   const existingUploadTab = els.artifactTabs.querySelector(".artifact-upload-tab");
@@ -499,13 +662,16 @@ export async function openPreview(relPath, label = "", cacheBust = "", { force =
       els.artifactTabs.querySelector(".artifact-tabs-empty-label")?.remove();
       const upTab = document.createElement("button");
       upTab.type = "button";
+      upTab.setAttribute("role", "tab");
+      upTab.setAttribute("aria-selected", "true");
       upTab.className = "artifact-tab active artifact-upload-tab";
       upTab.dataset.artifactPath = relPath;
       const upName = document.createElement("span");
+      upName.className = "artifact-tab-label";
       upName.textContent = fname;
       upTab.append(tbIcon("upload", "sm"), upName);
       upTab.title = `Uploaded file: ${fname}`;
-      upTab.addEventListener("click", () => { openPreview(relPath, fname); });
+      upTab.addEventListener("click", () => { void openPreview(relPath, fname); });
       els.artifactTabs.prepend(upTab);
     }
   } else if (existingUploadTab) {
@@ -547,14 +713,13 @@ export async function deleteArtifactOrTest(art) {
     if (state.activePreviewPath === ERROR_LOG_PATH) {
       void loadTopicMistakes(state.activeTopicId, { force: true });
     }
-    showToast(`Deleted "${art.title || art.slug}"`, { tone: "ok" });
   } catch (err) {
     showToast(err.message || "Failed to delete item.", { tone: "danger" });
   }
 }
 
 export function renderTestMasteryStrip(practiceTests) {
-  const container = els.sidebarTestMastery;
+  const container = els.overviewTestMastery;
   if (!container) return;
   container.replaceChildren();
 
@@ -667,10 +832,7 @@ export function renderTestMasteryStrip(practiceTests) {
         circle.setAttribute("aria-label", `Open ${pt.art.title} (${pt.score}%)`);
         const openThis = async () => {
           const opened = await openPreview(pt.art.path, pt.art.title, pt.art.updated_at);
-          if (opened) {
-            setDrawerOpen(false);
-            setMobileView("artifact");
-          }
+          if (opened) setMobileView("artifact");
         };
         circle.addEventListener("click", openThis);
         circle.addEventListener("keydown", (e) => {
@@ -749,7 +911,6 @@ export function renderTestMasteryStrip(practiceTests) {
         chip.append(cnt);
       }
       chip.addEventListener("click", () => {
-        setDrawerOpen(false);
         artifactsHandlers.onOpenPracticeTestDialog(`Target missed concept: ${label}`);
       });
       chips.append(chip);
@@ -761,9 +922,9 @@ export function renderTestMasteryStrip(practiceTests) {
   container.hidden = false;
 }
 
-function renderSidebarReviewSection(practiceTests) {
-  const section = els.sidebarReviewSection;
-  const list = els.sidebarReviewList;
+function renderOverviewReviewSection(practiceTests) {
+  const section = els.overviewReviewSection;
+  const list = els.overviewReviewList;
   if (!section || !list) return;
   list.replaceChildren();
 
@@ -813,10 +974,7 @@ function renderSidebarReviewSection(practiceTests) {
     errorLogBtn.append(errLbl, errBadge);
     errorLogBtn.addEventListener("click", async () => {
       const opened = await openPreview(ERROR_LOG_PATH, "Error Log", Date.now());
-      if (opened) {
-        setDrawerOpen(false);
-        setMobileView("artifact");
-      }
+      if (opened) setMobileView("artifact");
     });
     list.append(errorLogBtn);
   }
@@ -843,10 +1001,7 @@ function renderSidebarReviewSection(practiceTests) {
     sheetBtn.append(sheetLbl, sheetBadge);
     sheetBtn.addEventListener("click", async () => {
       const opened = await openPreview(STUDY_SHEET_PATH, "Study Sheet");
-      if (opened) {
-        setDrawerOpen(false);
-        setMobileView("artifact");
-      }
+      if (opened) setMobileView("artifact");
     });
     list.append(sheetBtn);
   }
@@ -855,14 +1010,13 @@ function renderSidebarReviewSection(practiceTests) {
 }
 
 export function renderArtifacts() {
-  preserveViewportState(els.sidebar, () => {
+  preserveViewportState(els.topicOverviewPanel, () => {
     els.artifactTabs.replaceChildren();
-    els.sidebarActiveTopicGroup.hidden = !state.activeTopicId;
     if (els.artifactCreateChips) {
       els.artifactCreateChips.hidden = !state.activeTopicId;
     }
-    els.sidebarTestList.replaceChildren();
-    els.sidebarArtifactList.replaceChildren();
+    els.overviewTestList.replaceChildren();
+    els.overviewArtifactList.replaceChildren();
     const practiceTests = state.artifacts.filter((a) => a.kind === "practice-test");
     const otherArtifacts = state.artifacts.filter((a) => a.kind !== "practice-test");
     const pinnedCount = getPinnedTurns().length;
@@ -872,15 +1026,17 @@ export function renderArtifacts() {
     const showErrorLogTab = totalMistakes > 0 || state.activePreviewPath === ERROR_LOG_PATH;
     const showStudySheetTab = pinnedCount > 0 || openRulesCount > 0 || state.activePreviewPath === STUDY_SHEET_PATH;
     const nativeCount = (showErrorLogTab ? 1 : 0) + (showStudySheetTab ? 1 : 0);
-    setCountBadge(els.mobileArtifactCount, state.artifacts.length + nativeCount);
-    renderSidebarReviewSection(practiceTests);
+    const totalToolsCount = state.artifacts.length + nativeCount;
+    setCountBadge(els.workspaceToolsCount, totalToolsCount);
+    setCountBadge(els.mobileToolsCount, totalToolsCount);
+    renderOverviewReviewSection(practiceTests);
     renderTestMasteryStrip(practiceTests);
 
     if (practiceTests.length === 0) {
       const emptyLi = document.createElement("li");
       emptyLi.className = "sidebar-empty-hint";
       emptyLi.textContent = "None yet";
-      els.sidebarTestList.append(emptyLi);
+      els.overviewTestList.append(emptyLi);
     }
 
     for (const art of practiceTests) {
@@ -933,10 +1089,7 @@ export function renderArtifacts() {
 
       sideBtn.addEventListener("click", async () => {
         const opened = await openPreview(art.path, art.title, art.updated_at);
-        if (opened) {
-          setDrawerOpen(false);
-          setMobileView("artifact");
-        }
+        if (opened) setMobileView("artifact");
       });
 
       const delBtn = document.createElement("button");
@@ -948,22 +1101,26 @@ export function renderArtifacts() {
       delBtn.addEventListener("click", () => deleteArtifactOrTest(art));
 
       li.append(sideBtn, delBtn);
-      els.sidebarTestList.append(li);
+      els.overviewTestList.append(li);
     }
 
     if (otherArtifacts.length === 0) {
       const emptyLi = document.createElement("li");
       emptyLi.className = "sidebar-empty-hint";
       emptyLi.textContent = "None yet";
-      els.sidebarArtifactList.append(emptyLi);
+      els.overviewArtifactList.append(emptyLi);
     }
 
     if (showErrorLogTab) {
       const errTab = document.createElement("button");
       errTab.type = "button";
-      errTab.className = "artifact-tab" + (state.activePreviewPath === ERROR_LOG_PATH ? " active" : "");
+      const isErrActive = state.activePreviewPath === ERROR_LOG_PATH;
+      errTab.setAttribute("role", "tab");
+      errTab.setAttribute("aria-selected", String(isErrActive));
+      errTab.className = "artifact-tab" + (isErrActive ? " active" : "");
       errTab.dataset.artifactPath = ERROR_LOG_PATH;
       const errTabText = document.createElement("span");
+      errTabText.className = "artifact-tab-label";
       errTabText.textContent = "Error Log";
       const errTabCount = document.createElement("span");
       errTabCount.className = openMistakes > 0
@@ -972,23 +1129,27 @@ export function renderArtifacts() {
       errTabCount.textContent = String(openMistakes);
       errTab.append(errTabText, errTabCount);
       errTab.title = `Topic Error Log (${openMistakes} open)`;
-      errTab.addEventListener("click", () => { openPreview(ERROR_LOG_PATH, "Error Log"); });
+      errTab.addEventListener("click", () => { void openPreview(ERROR_LOG_PATH, "Error Log"); });
       els.artifactTabs.append(errTab);
     }
 
     if (showStudySheetTab) {
       const sheetTab = document.createElement("button");
       sheetTab.type = "button";
-      sheetTab.className = "artifact-tab" + (state.activePreviewPath === STUDY_SHEET_PATH ? " active" : "");
+      const isSheetActive = state.activePreviewPath === STUDY_SHEET_PATH;
+      sheetTab.setAttribute("role", "tab");
+      sheetTab.setAttribute("aria-selected", String(isSheetActive));
+      sheetTab.className = "artifact-tab" + (isSheetActive ? " active" : "");
       sheetTab.dataset.artifactPath = STUDY_SHEET_PATH;
       const sheetText = document.createElement("span");
+      sheetText.className = "artifact-tab-label";
       sheetText.textContent = "Study Sheet";
       const sheetCount = document.createElement("span");
       sheetCount.className = "tb-badge tb-badge-warm num artifact-tab-badge";
       sheetCount.textContent = String(pinnedCount + openRulesCount);
       sheetTab.append(tbIcon("pin", "sm"), sheetText, sheetCount);
       sheetTab.title = `Cornell Study Sheet (${pinnedCount} pinned, ${openRulesCount} open rule${openRulesCount === 1 ? "" : "s"})`;
-      sheetTab.addEventListener("click", () => { openPreview(STUDY_SHEET_PATH, "Study Sheet"); });
+      sheetTab.addEventListener("click", () => { void openPreview(STUDY_SHEET_PATH, "Study Sheet"); });
       els.artifactTabs.append(sheetTab);
     }
 
@@ -996,26 +1157,35 @@ export function renderArtifacts() {
       const fname = state.activePreviewPath.slice("uploads/".length);
       const upTab = document.createElement("button");
       upTab.type = "button";
+      upTab.setAttribute("role", "tab");
+      upTab.setAttribute("aria-selected", "true");
       upTab.className = "artifact-tab active artifact-upload-tab";
       upTab.dataset.artifactPath = state.activePreviewPath;
       const upName = document.createElement("span");
+      upName.className = "artifact-tab-label";
       upName.textContent = fname;
       upTab.append(tbIcon("upload", "sm"), upName);
       upTab.title = `Uploaded file: ${fname}`;
-      upTab.addEventListener("click", () => { openPreview(state.activePreviewPath, fname); });
+      upTab.addEventListener("click", () => { void openPreview(state.activePreviewPath, fname); });
       els.artifactTabs.append(upTab);
     }
 
     for (const art of state.artifacts) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "artifact-tab" + (state.activePreviewPath === art.path ? " active" : "");
+      const isArtActive = state.activePreviewPath === art.path;
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("aria-selected", String(isArtActive));
+      btn.className = "artifact-tab" + (isArtActive ? " active" : "");
       btn.dataset.artifactPath = art.path;
-      btn.textContent = art.kind === "practice-test"
+      const tabLabel = document.createElement("span");
+      tabLabel.className = "artifact-tab-label";
+      tabLabel.textContent = art.kind === "practice-test"
         ? compactPracticeTestLabel(art, { forTab: true })
         : art.title;
+      btn.append(tabLabel);
       btn.title = art.summary ? `${art.title} — ${art.summary}` : art.title;
-      btn.addEventListener("click", () => { openPreview(art.path, art.title, art.updated_at); });
+      btn.addEventListener("click", () => { void openPreview(art.path, art.title, art.updated_at); });
       els.artifactTabs.append(btn);
     }
 
@@ -1030,6 +1200,7 @@ export function renderArtifacts() {
         scrollIntoViewSafe(activeTab, { block: "nearest", inline: "nearest", behavior: "instant" });
       }
     }
+    scheduleArtifactTabsOverflowSync();
 
     for (const art of otherArtifacts) {
       const li = document.createElement("li");
@@ -1048,10 +1219,7 @@ export function renderArtifacts() {
       }
       sideBtn.addEventListener("click", async () => {
         const opened = await openPreview(art.path, art.title, art.updated_at);
-        if (opened) {
-          setDrawerOpen(false);
-          setMobileView("artifact");
-        }
+        if (opened) setMobileView("artifact");
       });
 
       const delBtn = document.createElement("button");
@@ -1063,23 +1231,20 @@ export function renderArtifacts() {
       delBtn.addEventListener("click", () => deleteArtifactOrTest(art));
 
       li.append(sideBtn, delBtn);
-      els.sidebarArtifactList.append(li);
+      els.overviewArtifactList.append(li);
     }
   });
 
-  if (state.artifacts.length > 0 && !state.activePreviewPath) {
-    openPreview(state.artifacts[0].path, state.artifacts[0].title, state.artifacts[0].updated_at, { force: true });
+  if (state.activeWorkspaceTab === "tools" && state.artifacts.length > 0 && !state.activePreviewPath) {
+    void openPreview(state.artifacts[0].path, state.artifacts[0].title, state.artifacts[0].updated_at, { force: true });
   } else if (!state.activePreviewPath) {
     els.artifactFrame.hidden = true;
     if (els.errorLogView) els.errorLogView.hidden = true;
     if (els.studySheetView) els.studySheetView.hidden = true;
     els.artifactEmpty.hidden = false;
     if (els.artifactPrintBtn) els.artifactPrintBtn.hidden = true;
-    els.artifactExpandBtn.hidden = true;
     els.artifactReloadBtn.hidden = true;
     syncUploadPreviewActions();
-    setArtifactExpanded(false);
-    setArtifactPaneCollapsed(true);
   } else if (state.activePreviewPath === STUDY_SHEET_PATH) {
     renderStudySheetView();
   } else if (state.activePreviewPath === ERROR_LOG_PATH && state.mistakesNeedsRefresh) {

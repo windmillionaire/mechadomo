@@ -307,13 +307,60 @@ def register_topic_extract_route(
     )
 
 
+def _enrich_topic_hub_summary(
+    cfg: Settings,
+    db: Database,
+    user_id: str,
+    topic: dict[str, Any],
+) -> dict[str, Any]:
+    """Attach lightweight practice-test mastery, open Error Log, and artifact counts for Hub cards."""
+    enriched = dict(topic)
+    enriched.setdefault("pinned_count", 0)
+    enriched["artifact_count"] = 0
+    enriched["practice_test_count"] = 0
+    enriched["graded_test_count"] = 0
+    enriched["practice_test_avg"] = None
+    enriched["open_mistakes_count"] = 0
+
+    topic_dir = (cfg.users_dir / user_id / "topics" / str(topic["id"])).resolve()
+    if not topic_dir.is_dir():
+        return enriched
+
+    artifacts = discover_artifacts(topic_dir)
+    tests = [a for a in artifacts if a.get("kind") == "practice-test"]
+    graded_scores: list[int] = []
+    for t in tests:
+        tm = t.get("test_meta") or {}
+        if tm.get("status") == "graded" and tm.get("percent") is not None:
+            try:
+                graded_scores.append(max(0, min(100, int(tm["percent"]))))
+            except (TypeError, ValueError):
+                pass
+    mistakes_data = collect_topic_mistakes(topic_dir, db.list_mistake_notes(str(topic["id"])))
+    summary = mistakes_data.get("summary") or {}
+
+    enriched["artifact_count"] = len(artifacts)
+    enriched["practice_test_count"] = len(tests)
+    enriched["graded_test_count"] = len(graded_scores)
+    enriched["practice_test_avg"] = (
+        round(sum(graded_scores) / len(graded_scores)) if graded_scores else None
+    )
+    enriched["open_mistakes_count"] = int(summary.get("open_count") or 0)
+    return enriched
+
+
 @router.get("/api/topics")
 def list_topics(
     request: Request,
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
+    cfg = get_settings(request)
     db = get_db(request)
-    return {"topics": db.list_topics(user["id"])}
+    topics = [
+        _enrich_topic_hub_summary(cfg, db, user["id"], t)
+        for t in db.list_topics(user["id"])
+    ]
+    return {"topics": topics}
 
 
 @router.get("/api/search")

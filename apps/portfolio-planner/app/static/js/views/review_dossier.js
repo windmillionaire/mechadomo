@@ -763,7 +763,6 @@ export function wireReviewRitualControls() {
       }
       const dlg = /** @type {HTMLDialogElement | null} */ ($("review-checkup-dialog"));
       if (dlg?.open) closeDialog(dlg, "signed");
-      showToast(`Logged review sign-off (${state.reviewDecision || "Stayed the Course"}).`, { tone: "ok" });
     } catch (err) {
       showToast(err.message, true);
     } finally {

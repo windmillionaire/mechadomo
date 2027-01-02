@@ -15,21 +15,19 @@ import { openDecisionDialog } from "./dialogs_decision.js";
 import { openLegDialog, openScheduleDialog } from "./dialogs_schedule.js";
 import { openArtifactDialog, openManualOptionDialog } from "./dialogs_trip_boards.js";
 import {
-  appShell,
+  announceToast,
   boardContent,
-  boardPaneLabel,
   boardPaneScroll,
   confirmAction,
   promptInput,
-  resetBoardScroll,
   showToast,
 } from "./dom.js";
-import { setBoardExpanded, setMobilePanel } from "./layout.js";
+import { closeChatDrawerIfMobile, openChatDrawer } from "./layout.js";
 import { VALID_STAGES, getDefaultCurrency, state, syncUrlHash } from "./state.js";
 import {
   applyScheduleBundle,
   renderSidebarArtifacts,
-  renderStageBar,
+  setActiveTripTab,
 } from "./workspace.js";
 
 export const boardCallbacks = {
@@ -42,20 +40,8 @@ export const boardCallbacks = {
   },
   goToStage(stage) {
     if (!stage || !VALID_STAGES.has(stage) || !state.tripDetail) return;
-    state.activeStage = stage;
-    state.viewMode = "list";
-    state.boardSort = "default";
-    state.boardSortDir = "descending";
-    state.boardHideNo = false;
-    state.boardExpandedOptId = "";
-    const stageArt = (state.tripDetail.artifacts || []).find((a) => a.stage === stage);
-    state.activeArtifactId = stage === "schedule" ? "" : (stageArt ? stageArt.id : "");
     if (stage === "schedule") state.scheduleSubTab = "timeline";
-    renderStageBar();
-    renderSidebarArtifacts();
-    renderBoardPane();
-    resetBoardScroll();
-    syncUrlHash({ replace: false });
+    setActiveTripTab(stage, { pushHash: true, resetScroll: true });
   },
   toggleViewMode(mode) {
     state.viewMode = mode;
@@ -123,12 +109,11 @@ export const boardCallbacks = {
   },
   async copyValue(value, label = "") {
     const ok = await copyText(value);
-    showToast(
-      ok
-        ? `Copied ${label ? `${label}: ` : ""}${value}`
-        : "Copy failed — please select and copy manually.",
-      { tone: ok ? "ok" : "danger", durationMs: 2600 },
-    );
+    if (ok) {
+      announceToast(`Copied ${label ? `${label}: ` : ""}${value}`, false);
+    } else {
+      showToast("Copy failed — please select and copy manually.", { tone: "danger", durationMs: 3000 });
+    }
     return ok;
   },
   async copyItinerary(triggerBtn = null) {
@@ -139,7 +124,11 @@ export const boardCallbacks = {
       flashCopyButtonState(triggerBtn, ok);
       if (ok) {
         flashTemporaryLabel(triggerBtn, "Copied", 1600);
+        announceToast("Copied itinerary digest to clipboard.", false);
+      } else {
+        showToast("Copy failed — please try again.", { tone: "danger", durationMs: 2800 });
       }
+      return;
     }
     showToast(
       ok ? "Copied itinerary digest to clipboard." : "Copy failed — please try again.",
@@ -163,15 +152,12 @@ export const boardCallbacks = {
         else list.unshift(art);
         state.tripDetail.artifacts = list;
         state.activeStage = "schedule";
+        state.activeTab = "schedule";
         state.activeArtifactId = art.id;
         state.scheduleSubTab = `art:${art.id}`;
         state.checklistHideChecked = false;
-        setMobilePanel("board");
-        renderStageBar();
-        renderSidebarArtifacts();
-        renderBoardPane();
-        syncUrlHash({ replace: false });
-        showToast(`Created "${art.title}" (ready offline in /plan).`, { tone: "ok" });
+        closeChatDrawerIfMobile();
+        setActiveTripTab("schedule", { pushHash: true, resetScroll: false, preserveArtifactId: true });
       }
     } catch (err) {
       showToast(err.message, { tone: "danger" });
@@ -223,7 +209,7 @@ export const boardCallbacks = {
         renderBoardPane();
       }
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   },
   async addComment(artifactId, optionId, body) {
@@ -238,7 +224,7 @@ export const boardCallbacks = {
         renderBoardPane();
       }
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   },
   async deleteComment(artifactId, commentId) {
@@ -252,7 +238,7 @@ export const boardCallbacks = {
         renderBoardPane();
       }
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   },
   async deleteArtifact(artifactId) {
@@ -273,9 +259,8 @@ export const boardCallbacks = {
       renderSidebarArtifacts();
       renderBoardPane();
       syncUrlHash({ replace: true });
-      showToast(`Deleted "${art?.title || "board"}".`);
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   },
   async deleteDecision(decisionId) {
@@ -292,9 +277,8 @@ export const boardCallbacks = {
         method: "DELETE",
       });
       applyScheduleBundle(bundle);
-      showToast("Decision removed.");
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   },
   async toggleChecklistItem(artifact, groupId, itemId, checked) {
@@ -310,7 +294,7 @@ export const boardCallbacks = {
       if (idx >= 0) state.tripDetail.artifacts[idx] = res.artifact;
       renderBoardPane();
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   },
   deleteChecklistItem(artifact, groupId, item) {
@@ -393,7 +377,7 @@ export const boardCallbacks = {
       });
       applyScheduleBundle(bundle);
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   },
   async applyProposal(artifactId, dayId, replaceUnbooked) {
@@ -439,24 +423,21 @@ export const boardCallbacks = {
         }),
       });
       applyScheduleBundle(bundle);
-      state.activeStage = "schedule";
       state.scheduleSubTab = "timeline";
-      renderStageBar();
-      renderBoardPane();
-      syncUrlHash({ replace: false });
+      setActiveTripTab("schedule", { pushHash: true, resetScroll: false });
       const added = Number(bundle.added_count || 0);
       const updated = Number(bundle.updated_count || 0);
       if (added > 0 && updated > 0) {
-        showToast(`Added ${added} and updated ${updated} schedule item(s).`);
+        showToast(`Added ${added} and updated ${updated} schedule items.`);
       } else if (added > 0) {
-        showToast(`Added ${added} item(s) to schedule.`);
+        showToast(`Added ${added} ${added === 1 ? "item" : "items"} to schedule.`);
       } else if (updated > 0) {
-        showToast(`Updated ${updated} schedule item(s).`);
+        showToast(`Updated ${updated} schedule ${updated === 1 ? "item" : "items"}.`);
       } else {
         showToast("Schedule is already up to date with this plan.");
       }
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   },
   async shiftTripStartDate(startDate, shiftScheduleItems = false) {
@@ -467,13 +448,11 @@ export const boardCallbacks = {
       });
       applyScheduleBundle(bundle);
       const shiftedCount = Number(bundle.shifted_items_count || 0);
-      showToast(
-        shiftedCount > 0
-          ? `Updated trip leg dates and shifted ${shiftedCount} dated schedule item(s).`
-          : "Updated trip leg dates.",
-      );
+      if (shiftedCount > 0) {
+        showToast(`Shifted ${shiftedCount} dated schedule ${shiftedCount === 1 ? "item" : "items"}.`);
+      }
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   },
   async toggleScheduleApproval(itemId, vote = "yes") {
@@ -484,7 +463,7 @@ export const boardCallbacks = {
       });
       applyScheduleBundle(bundle);
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   },
   async addScheduleComment(itemId, body) {
@@ -495,7 +474,7 @@ export const boardCallbacks = {
       });
       applyScheduleBundle(bundle);
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   },
   async deleteScheduleComment(itemId, commentId) {
@@ -506,7 +485,7 @@ export const boardCallbacks = {
       );
       applyScheduleBundle(bundle);
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   },
   async reorderScheduleItems(itemIds) {
@@ -518,7 +497,7 @@ export const boardCallbacks = {
       });
       applyScheduleBundle(bundle);
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   },
   deleteScheduleItem(itemOrId) {
@@ -586,13 +565,19 @@ export const boardCallbacks = {
         }),
       });
       applyScheduleBundle(bundle);
-      const verb = parsed.booking_status === "booked" ? "Booked" : "Added";
-      if (parsed.day_date) showToast(`${verb} "${parsed.title}" on ${formatPlainDate(parsed.day_date)}.`);
-      else if (parsed.day_index !== null) showToast(`${verb} "${parsed.title}" on Day ${parsed.day_index}.`);
-      else showToast(`Added "${parsed.title}" to Ideas Pool.`);
+      const addedToPool = !parsed.day_date && parsed.day_index === null;
+      const landedOffTab =
+        (state.scheduleSubTab === "timeline" && addedToPool) ||
+        (state.scheduleSubTab === "ideas" && !addedToPool);
+      if (landedOffTab) {
+        const verb = parsed.booking_status === "booked" ? "Booked" : "Added";
+        if (parsed.day_date) showToast(`${verb} "${parsed.title}" on ${formatPlainDate(parsed.day_date)}.`);
+        else if (parsed.day_index !== null) showToast(`${verb} "${parsed.title}" on Day ${parsed.day_index}.`);
+        else showToast(`Added "${parsed.title}" to Ideas Pool.`);
+      }
       return true;
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
       return false;
     }
   },
@@ -627,20 +612,13 @@ export const boardCallbacks = {
       });
       state.spreadSelectedItemId = "";
       applyScheduleBundle(bundle);
-      if (targetVal === "pool") showToast(`Moved "${item.title}" to Ideas Pool.`);
-      else if (body.day_date) showToast(`Moved "${item.title}" to ${formatPlainDate(body.day_date)}${timeSlot ? ` (${timeSlot})` : ""}.`);
-      else if (body.day_index !== undefined) showToast(`Moved "${item.title}" to Day ${body.day_index}${timeSlot ? ` (${timeSlot})` : ""}.`);
-      else if (timeSlot) showToast(`Moved "${item.title}" to ${timeSlot}.`);
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   },
   async sendQuickPrompt(promptText, { artifact = null } = {}) {
     if (!state.activeTripId || !promptText?.trim()) return;
-    if (appShell.classList.contains("board-expanded")) {
-      setBoardExpanded(false);
-    }
-    setMobilePanel("chat");
+    openChatDrawer();
     const viewCtx = artifact
       ? `Stage=${state.activeStage}, Open Board="${artifact.title}" (slug=${artifact.slug}, template=${artifact.template_type})`
       : getViewingContext();
@@ -652,32 +630,22 @@ export const boardCallbacks = {
         viewing_context: viewCtx,
       });
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   },
   suggestForDay(day) {
     const label = day.day_date ? `Day ${day.day_index} (${formatPlainDate(day.day_date)})` : `Day ${day.day_index}`;
     const stay = (day.stays || [])[0]?.title;
-    if (appShell.classList.contains("board-expanded")) {
-      setBoardExpanded(false);
-    }
+    openChatDrawer();
     promptInput.value = `Suggest 3–4 great exploratory ideas (sights, food, or neighborhood walks) for ${label} in ${day.leg_name || "this stop"}${stay ? ` near ${stay}` : ""}, factoring in what's already on our schedule.`;
     getComposerCtrl()?.resize();
-    setMobilePanel("chat");
     focusIfFinePointer(promptInput);
   },
 };
 
 export function renderBoardPane() {
   const detail = state.tripDetail;
-  if (!detail) return;
-  const stageLabels = {
-    destinations: "Stage 1 · Destinations",
-    flights: "Stage 2 · Flights & Transit",
-    accommodations: "Stage 3 · Accommodations",
-    schedule: "Stage 4 · Schedule & Reservations",
-  };
-  boardPaneLabel.textContent = stageLabels[state.activeStage] || "Stage Workspace";
+  if (!detail || state.activeTab === "details") return;
   const viewState = {
     stage: state.activeStage,
     user: state.me?.user,

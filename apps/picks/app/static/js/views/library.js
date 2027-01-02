@@ -84,10 +84,12 @@ function syncSortSelectOptions() {
 
 export function updateCountsUi() {
   const counts = state.taste?.counts || { want: 0, consumed: 0, passed: 0 };
-  const wantBadge = $("desktop-want-badge");
-  if (wantBadge) {
-    setCountBadge(wantBadge, counts.want);
-    wantBadge.hidden = counts.want === 0;
+  for (const id of ["desktop-want-badge", "mobile-want-badge"]) {
+    const wantBadge = $(id);
+    if (wantBadge) {
+      setCountBadge(wantBadge, counts.want);
+      wantBadge.hidden = counts.want === 0;
+    }
   }
   setCountBadge($("pill-want-count"), counts.want);
   setCountBadge($("pill-consumed-count"), counts.consumed);
@@ -269,7 +271,6 @@ async function pinItemToStack(item) {
     state.shelfItems = state.shelfItems.map((x) => (x.id === updated.id ? updated : x));
     state.unpinnedWantPool = state.unpinnedWantPool.filter((x) => x.id !== updated.id);
     state.drawItemIds = state.drawItemIds.filter((id) => id !== updated.id);
-    showToast(`Pinned "${updated.title}" to ${name}.`, { tone: "ok" });
     renderShelfList();
   } catch (err) {
     showToast(err.message || `Could not pin to ${name}.`, { tone: "warm" });
@@ -302,7 +303,6 @@ async function shelveStackItem(item) {
     } else if (!hasFilter && state.shelfStatus === "want") {
       state.shelfItems = sortLibraryItems([updated, ...state.shelfItems]);
     }
-    showToast(`Moved "${updated.title}" back to Up Next.`, { tone: "accent" });
     renderShelfList();
   } catch (err) {
     showToast(err.message || "Could not shelve item.", { tone: "danger" });
@@ -608,7 +608,7 @@ function renderNightstandStack() {
     overflow.push(
       {
         label: "Shelve",
-        icon: "archive",
+        icon: "bookmark",
         onSelect: () => shelveStackItem(item),
       },
       {
@@ -659,7 +659,7 @@ function renderNightstandStack() {
     strong.textContent = `Open Slot (${pinned.length + 1} of ${cap})`;
     const p = document.createElement("p");
     p.className = "muted tiny";
-    p.textContent = "Pin from Draw 3 or Up Next below.";
+    p.textContent = "Pin from Suggestions or Up Next below.";
     box.append(strong, p);
     empty.append(box);
     grid.append(empty);
@@ -923,6 +923,13 @@ export function renderShelfList() {
           badgesRow.append(pb);
         }
 
+        if (item.status === "passed" && state.shelfStatus === "all") {
+          const passBadge = document.createElement("span");
+          passBadge.className = "badge badge-quiet";
+          passBadge.textContent = "Passed";
+          badgesRow.append(passBadge);
+        }
+
         if (item.rating) {
           const rb = document.createElement("span");
           rb.className =
@@ -1015,7 +1022,7 @@ export function renderShelfList() {
         if (item.status === "want" && isPinned) {
           overflowActions.push({
             label: "Shelve",
-            icon: "archive",
+            icon: "bookmark",
             onSelect: () => shelveStackItem(item),
           });
         }

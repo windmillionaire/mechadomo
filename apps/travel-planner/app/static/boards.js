@@ -18,6 +18,7 @@ import {
   formatTimeSlotLabel,
   makeRobotIcon,
   makeUiIcon,
+  wireHorizontalScrollFade,
 } from "./travel_utils.js";
 
 const SKIP_AUTOFILL_INPUT_TYPES = new Set([
@@ -1068,7 +1069,7 @@ export function renderStageBoard(container, state, callbacks) {
 
   // Artifact tabs if any exist in this stage
   if (stageArtifacts.length) {
-    const tabBar = el("div", { className: "board-tabs" });
+    const tabBar = el("div", { className: "board-tabs h-scroll-fade" });
     for (const art of stageArtifacts) {
       tabBar.append(
         el("button", {
@@ -1080,6 +1081,7 @@ export function renderStageBoard(container, state, callbacks) {
       );
     }
     container.append(tabBar);
+    wireHorizontalScrollFade(tabBar);
   }
 
   if (!activeArt) {
@@ -1087,13 +1089,8 @@ export function renderStageBoard(container, state, callbacks) {
       el("div", { className: "stage-header-card" },
         el("div", {},
           el("strong", { textContent: "No boards yet" }),
-          el("p", { className: "muted-small", textContent: "Generate a board or ask in chat to compare options here." }),
+          el("p", { className: "muted-small", textContent: "Generate a board above or ask in chat to compare options." }),
         ),
-        el("button", {
-          type: "button",
-          className: "btn btn-primary btn-sm btn-ai",
-          onClick: () => callbacks.openGenerateArtifact({ stage, templateType: stageMeta.defaultTemplate }),
-        }, makeRobotIcon(), el("span", { textContent: "Generate Board" })),
       ),
     );
     return;

@@ -313,7 +313,6 @@ export function wireModalEvents() {
       $("drill-form").reset();
       closeDialog($("drill-dialog"));
       await actions.loadSpeakData?.();
-      showToast("Created new speaking drill.", { tone: "ok" });
     } catch (err) {
       showToast(err.message || "Could not create drill.", { tone: "danger" });
     } finally {
@@ -364,10 +363,11 @@ export function wireModalEvents() {
       closeDialog($("profile-dialog"));
       actions.syncProfileChrome?.();
       actions.renderProfilesTab?.();
-      showToast(
-        mode === "new" ? `Added profile “${res.profile?.name || payload.name}”.` : "Saved profile.",
-        { tone: "ok" },
-      );
+      if (state.activeTab === "speak") {
+        await actions.loadSpeakData?.({ profileId: state.profile?.id || "" });
+      } else if (state.activeTab === "watch") {
+        await actions.loadVideos?.({ profileId: state.profile?.id || "" });
+      }
     } catch (err) {
       showToast(err.message || "Could not save profile.", { tone: "danger" });
     } finally {
@@ -403,7 +403,6 @@ export function wireModalEvents() {
       box.className = "feedback-card";
       renderPlacementReport(box, res.placement);
       host.append(box);
-      showToast(`Profile calibrated to ${res.placement.cefr_level}.`, { tone: "ok" });
     } catch (err) {
       showToast(err.message || "Placement evaluation failed.", { tone: "danger" });
     } finally {

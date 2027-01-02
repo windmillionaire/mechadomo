@@ -4,7 +4,7 @@ import {
   showToast as sharedShowToast,
   tbIcon,
 } from "toolbox-ui";
-import { state } from "./state.js";
+import { actions, state } from "./state.js";
 
 /** @param {string} id @returns {any} */
 export const $ = (id) => document.getElementById(id);
@@ -48,15 +48,7 @@ export function syncEntityLabels() {
   if (splitTitle) splitTitle.textContent = `Personal vs. ${lbl} Breakdown`;
   const trendBtn = $("trend-entity-btn");
   if (trendBtn) trendBtn.textContent = `Personal vs. ${lbl}`;
-  const qpBase = $("quick-prompt-baseline");
-  if (qpBase) {
-    qpBase.dataset.quickPrompt = `Break down my true baseline annual living spend (Personal vs. ${lbl}) excluding one-offs and taxes, and highlight the biggest drivers.`;
-  }
-  const qpRun = $("quick-prompt-runway");
-  if (qpRun) {
-    qpRun.textContent = `Runway & ${lbl} impact`;
-    qpRun.dataset.quickPrompt = `Using my Portfolio Planner net worth and fixed-income runway, compare my implied withdrawal rate and runway with vs. without ${lbl} spend.`;
-  }
+  actions.refreshAdvisorPrompts?.();
   const rulesScopeOpt = $("rules-scope-llc-opt");
   if (rulesScopeOpt) rulesScopeOpt.textContent = lbl;
   const accScopeOpt = $("acc-scope-llc-opt");

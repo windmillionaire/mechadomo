@@ -147,7 +147,12 @@ export function renderOverview() {
     {
       label: "Audit Freshness",
       value: auditTotal ? `${auditFresh} / ${auditTotal} Fresh` : "No Orgs",
-      sub: auditDue > 0 ? `${auditDue} active org(s) due or unreviewed` : "All active recipients up to date",
+      sub:
+        auditTotal === 0
+          ? "Add or import organizations to track audits"
+          : auditDue > 0
+            ? `${auditDue} active org(s) due or unreviewed`
+            : "All active recipients up to date",
     },
   ];
 
@@ -261,10 +266,10 @@ export function renderOverview() {
       const subParts = [];
       if (kpis.daf_balance_as_of) subParts.push(`As of ${kpis.daf_balance_as_of}`);
       if (kpis.daf_balance_usd !== null && kpis.daf_balance_usd !== undefined) {
-        subParts.push(`Total ${fmtUsd(kpis.daf_balance_usd)}`);
+        subParts.push(`Total ${fmtExactUsd(kpis.daf_balance_usd)}`);
       }
       if (kpis.daf_cash_usd !== null && kpis.daf_cash_usd !== undefined) {
-        subParts.push(`Cash ${fmtUsd(kpis.daf_cash_usd)}`);
+        subParts.push(`Cash ${fmtExactUsd(kpis.daf_cash_usd)}`);
       }
       hSub.textContent = subParts.join(" · ");
     }
@@ -328,7 +333,14 @@ export function renderOverview() {
   if (!items.length) {
     const p = document.createElement("p");
     p.className = "muted";
-    p.textContent = "All active recipients are freshly audited with healthy 990 signals.";
+    const orgCount = (ov.organizations || []).length;
+    if (orgCount === 0) {
+      p.textContent = "No organizations tracked yet. Import a CSV or add one.";
+    } else if (auditTotal === 0) {
+      p.textContent = "No active recipients yet.";
+    } else {
+      p.textContent = "All active recipients are freshly audited with healthy 990 signals.";
+    }
     attnHost.append(p);
   } else {
     for (const item of items) {

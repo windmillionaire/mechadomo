@@ -370,9 +370,11 @@ export function renderUpcomingTriageAlert(allOpenTasks, visibleDays) {
   const pullBtn = document.createElement("button");
   pullBtn.type = "button";
   pullBtn.className = "btn btn-secondary btn-sm";
+  const pullFullLabel = affected.length === 1 ? "Schedule on time" : `Schedule ${affected.length} on time`;
+  pullBtn.setAttribute("aria-label", pullFullLabel);
   const pFull = document.createElement("span");
   pFull.className = "lbl-full";
-  pFull.textContent = affected.length === 1 ? "Schedule on time" : `Schedule ${affected.length} on time`;
+  pFull.textContent = pullFullLabel;
   const pShort = document.createElement("span");
   pShort.className = "lbl-short";
   pShort.setAttribute("aria-hidden", "true");

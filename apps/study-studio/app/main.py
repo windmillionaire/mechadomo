@@ -39,6 +39,7 @@ from toolbox_core.app_routes import (
 from toolbox_core.auth import install_origin_csrf_middleware
 from toolbox_core.memory import MemoryBridgeClient, register_memory_routes
 from toolbox_core.preferences import SuitePrefsDB, resolve_settings_suite_prefs_db
+from toolbox_core.sample_workspace import is_sample_user
 
 __all__ = [
     "ADMIN_MODELS",
@@ -144,7 +145,25 @@ def create_studio_app(
 
     def _study_bootstrap_extra(user: dict[str, Any]) -> dict[str, Any]:
         usage = db.user_monthly_usage(user["id"])
-        limits = cfg.effective_limits()
+        limits = dict(cfg.effective_limits())
+        # Synthetic monthly cap for `near_cap` sample workspaces so the in-app Monthly Quota
+        # meter renders the 85% amber cap bar matching Settings -> Data & AI even when host caps are unset.
+        if (
+            is_sample_user(user)
+            and str(user.get("sample_scenario") or "").strip().lower() == "near_cap"
+            and int(limits.get("member_monthly_token_limit") or 0) <= 0
+            and float(limits.get("member_monthly_usd_limit") or 0.0) <= 0.0
+        ):
+            seeded_cost = float(usage.get("estimated_cost_usd") or 0.0)
+            seeded_tokens = int(usage.get("input_tokens") or 0) + int(usage.get("output_tokens") or 0)
+            synth_usd = max(5.0, round(seeded_cost / 0.85, 2)) if seeded_cost > 0 else 5.0
+            synth_tok = (
+                max(2_000_000, int(round(seeded_tokens / 0.85 / 100_000) * 100_000))
+                if seeded_tokens > 0
+                else 2_000_000
+            )
+            limits["member_monthly_usd_limit"] = synth_usd
+            limits["member_monthly_token_limit"] = synth_tok
         model_defaults = {
             k: v for k, v in cfg.effective_model_defaults().items() if not k.startswith("_")
         }

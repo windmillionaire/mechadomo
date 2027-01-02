@@ -1,11 +1,11 @@
 import {
   closeDialog,
   focusIfFinePointer,
-  openDialog,
   tbIcon,
 } from "toolbox-ui";
 import { apiJson } from "../api.js";
 import { $, showToast } from "../dom.js";
+import { openAppDialog } from "../modals/dialogs.js";
 import {
   detectClientTimezone,
   fmtMetricVal,
@@ -98,7 +98,6 @@ export async function recordQuickNumberMetric(metric, rawNum) {
         note: "",
       }),
     });
-    showToast(`Recorded ${metric.label}: ${fmtMetricVal(num, metric)}`, { tone: "ok" });
     await actions.loadDashboard();
   } catch (err) {
     showToast(err.message || "Could not record reading", { tone: "danger" });
@@ -323,7 +322,6 @@ async function addSuggestedTagFromCheckin(sug, btn = null) {
       await actions.loadDashboard();
       renderDailyCheckinTags();
     }
-    showToast(`Added tag "${label}"`, { tone: "ok" });
   } catch (err) {
     if (btn) btn.disabled = false;
     showToast(err.message || "Could not add tag", { tone: "danger" });
@@ -421,7 +419,6 @@ async function addInlineTagFromCheckin() {
       await actions.loadDashboard();
       renderDailyCheckinTags();
     }
-    showToast(`Added tag "${label}"`, { tone: "ok" });
   } catch (err) {
     showToast(err.message || "Could not add tag", { tone: "danger" });
   }
@@ -449,7 +446,7 @@ export function openDailyCheckinDialog() {
   }
   renderDailyCheckinHabits();
   renderDailyCheckinTags();
-  openDialog($("daily-checkin-dialog"));
+  openAppDialog($("daily-checkin-dialog"));
   focusIfFinePointer(noteEl);
 }
 
@@ -481,7 +478,6 @@ async function submitDailyCheckin(e) {
     await actions.loadDashboard();
     renderDailyCheckinHabits();
     renderDailyCheckinTags();
-    showToast(res.summary || "Daily check-in saved", { tone: "ok" });
   } catch (err) {
     showToast(err.message || "Could not save check-in", { tone: "danger" });
   } finally {
@@ -677,7 +673,6 @@ export async function deleteExperimentSession(expId, sessionId) {
       `/api/experiments/${encodeURIComponent(expId)}/sessions/${encodeURIComponent(sessionId)}`,
       { method: "DELETE" },
     );
-    showToast("Removed session", { tone: "warm" });
     await actions.loadDashboard();
   } catch (err) {
     showToast(err.message || "Could not remove session", { tone: "danger" });

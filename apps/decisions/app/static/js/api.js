@@ -1,6 +1,6 @@
 /* Decisions — API Client, Bundle Management & AI Generator Helpers */
 
-import { getTimezoneHeaders, showToast } from "toolbox-ui";
+import { ariaNotify, getTimezoneHeaders, showToast } from "toolbox-ui";
 import { $ } from "./dom.js";
 import { appHooks, currentGuidedStepKey, maxStepReached, runtime, state, stepsForMode } from "./state.js";
 
@@ -170,7 +170,7 @@ export async function openDecision(decisionId, { skipHash = false, overrideStep 
     appHooks.renderAdvisorQuickChips();
     if (!skipHash) appHooks.syncUrlHash();
   } catch (err) {
-    showToast(err.message || "Could not load decision.");
+    showToast(err.message || "Could not load decision.", { tone: "danger" });
   }
 }
 
@@ -190,7 +190,7 @@ export async function refineAndAddOption(dec, rawText) {
     }
     return true;
   } catch (err) {
-    showToast(err.message || "Could not refine option.");
+    showToast(err.message || "Could not refine option.", { tone: "danger" });
     return false;
   } finally {
     if (state.refiningOptionFor === dec.id) {
@@ -214,7 +214,7 @@ export async function refineExistingOption(dec, optionId) {
       setCurrentBundle({ ...data.decision, current_step: keepStep }, data.analysis);
     }
   } catch (err) {
-    showToast(err.message || "Could not refine option.");
+    showToast(err.message || "Could not refine option.", { tone: "danger" });
   } finally {
     if (state.refiningOptionId === optionId) {
       state.refiningOptionId = "";
@@ -239,7 +239,7 @@ export async function refineAndAddPriority(dec, rawText) {
     }
     return true;
   } catch (err) {
-    showToast(err.message || "Could not refine priority.");
+    showToast(err.message || "Could not refine priority.", { tone: "danger" });
     return false;
   } finally {
     if (state.refiningPriorityFor === dec.id) {
@@ -262,10 +262,11 @@ export async function generatePrioritiesForDecision(dec, { count = 5, silent = f
       setCurrentBundle(data.decision, data.analysis);
     }
     if (!silent && (data.generated || []).length > 0) {
-      showToast(`Added ${data.generated.length} tailored priorities — keep, edit, or delete any.`);
+      const n = data.generated.length;
+      ariaNotify(`Added ${n} ${n === 1 ? "priority" : "priorities"}.`);
     }
   } catch (err) {
-    if (!silent) showToast(err.message || "Could not generate priorities.");
+    if (!silent) showToast(err.message || "Could not generate priorities.", { tone: "danger" });
   } finally {
     if (state.generatingPrioritiesFor === dec.id) {
       state.generatingPrioritiesFor = "";
@@ -287,14 +288,15 @@ export async function generateScoresForDecision(dec, { onlyMissing = false, sile
       setCurrentBundle(data.decision, data.analysis);
     }
     if (!silent && (data.applied || 0) > 0) {
-      showToast(
+      const n = data.applied;
+      ariaNotify(
         onlyMissing
-          ? `Filled ${data.applied} missing ratings — tap any that feel off to adjust.`
-          : "Drafted starting scores — tap any rating that feels off to adjust it.",
+          ? `Filled ${n} missing ${n === 1 ? "rating" : "ratings"}.`
+          : "Drafted starting scores.",
       );
     }
   } catch (err) {
-    if (!silent) showToast(err.message || "Could not draft starting scores.");
+    if (!silent) showToast(err.message || "Could not draft starting scores.", { tone: "danger" });
   } finally {
     if (state.generatingScoresFor === dec.id) {
       state.generatingScoresFor = "";
@@ -319,10 +321,10 @@ export async function draftCommitForDecision(dec, { silent = false } = {}) {
       state.commitDraftedForOptionId = state.commitDraft.chosen_option_id || "";
     }
     if (!silent) {
-      showToast("Drafted rationale and next step — edit anything you like.");
+      ariaNotify("Drafted rationale and next step.");
     }
   } catch (err) {
-    if (!silent) showToast(err.message || "Could not draft closing summary.");
+    if (!silent) showToast(err.message || "Could not draft closing summary.", { tone: "danger" });
   } finally {
     if (state.draftingCommitFor === dec.id) {
       state.draftingCommitFor = "";

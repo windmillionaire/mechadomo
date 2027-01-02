@@ -157,7 +157,8 @@ def _seed_rich_focus(db: FocusDB, uid: str, today: date, tz_name: str) -> dict[s
     for lbl in ("Late caffeine", "Cool room", "Screens in bed", "Evening walk"):
         db.add_user_tag(uid, label=lbl, category="context")
 
-    # 2. 28 days of realistic Health telemetry (caffeine times, magnesium times, walks, protein, sleep, HRV, awakenings)
+    # 2. 34 days of realistic Health telemetry so graduated habits have genuine pre-trial baselines
+    #    (days -33..-25) + original trial windows (-24..-15 daylight, -20..-14 protein) + active trials (-11..0)
     mag_times_by_offset: dict[int, int] = {
         11: 1200,  # 8:00 PM
         10: 1365,  # 10:45 PM
@@ -177,10 +178,10 @@ def _seed_rich_focus(db: FocusDB, uid: str, today: date, tz_name: str) -> dict[s
     metric_rows: list[tuple[str, str, float]] = []
     health_daily_rows: list[dict[str, Any]] = []
 
-    for offset in range(27, -1, -1):
+    for offset in range(33, -1, -1):
         d = today - timedelta(days=offset)
         ds = d.isoformat()
-        idx = 27 - offset
+        idx = 33 - offset
 
         # Evening behaviors on day `d` drive NEXT morning's sleep (`d + 1`)
         in_caffeine_trial = offset <= 9
@@ -193,7 +194,7 @@ def _seed_rich_focus(db: FocusDB, uid: str, today: date, tz_name: str) -> dict[s
         had_screens_in_bed = (idx % 5 == 1) and offset > 6
         cool_room = idx % 3 != 0
         got_outside = idx % 2 == 0
-        ate_protein = idx % 3 != 1
+        ate_protein = (20 >= offset >= 14) or (offset < 14 and idx % 3 != 1)
         walk_min = 35 if got_outside else 12
         protein_g = 118.0 if ate_protein else 74.0
         mag_min = mag_times_by_offset.get(offset)
@@ -220,17 +221,24 @@ def _seed_rich_focus(db: FocusDB, uid: str, today: date, tz_name: str) -> dict[s
         prev_screens = (prev_idx % 5 == 1) and prev_offset > 6
         prev_mag_min = mag_times_by_offset.get(prev_offset)
 
-        sleep_val = 7.45
-        if prev_late_caff:
-            sleep_val -= 1.15
-        if prev_screens:
-            sleep_val -= 0.35
-        if prev_in_caff_trial and not prev_late_caff:
-            sleep_val += 0.3
-        if prev_mag_min is not None:
-            # Earlier magnesium (~8:15 PM = 1215) boosts sleep vs late (~10:45 PM = 1365)
-            sleep_val += 0.45 if prev_mag_min <= 1260 else -0.45
-        sleep_val += ((idx % 3) - 1) * 0.12
+        if prev_offset >= 25:
+            # Pre-trial baseline before "2 minutes of daylight" trial (~6.5 hrs median)
+            sleep_val = 6.50 + ((idx % 3) - 1) * 0.14
+        elif 15 <= prev_offset <= 24:
+            # Original 10d "2 minutes of daylight" trial (~7.1 hrs median -> +0.6 hrs shift!)
+            sleep_val = 6.60 if prev_offset == 19 else 7.10 + ((idx % 3) - 1) * 0.14
+        else:
+            sleep_val = 7.45
+            if prev_late_caff:
+                sleep_val -= 1.15
+            if prev_screens:
+                sleep_val -= 0.35
+            if prev_in_caff_trial and not prev_late_caff:
+                sleep_val += 0.3
+            if prev_mag_min is not None:
+                # Earlier magnesium (~8:15 PM = 1215) boosts sleep vs late (~10:45 PM = 1365)
+                sleep_val += 0.45 if prev_mag_min <= 1260 else -0.45
+            sleep_val += ((idx % 3) - 1) * 0.12
         sleep_val = round(max(5.5, min(8.6, sleep_val)), 2)
 
         hrv_val = round(54.0 + (sleep_val - 7.0) * 6.5 - (8.0 if had_alcohol else 0.0), 1)
@@ -266,7 +274,14 @@ def _seed_rich_focus(db: FocusDB, uid: str, today: date, tz_name: str) -> dict[s
         health_daily_rows.append(h_row)
 
         focus_val = 3 if (sleep_val >= 7.4 and ate_protein) else (2 if sleep_val >= 6.6 else 1)
-        energy_val = 3 if (sleep_val >= 7.5 and got_outside) else (2 if sleep_val >= 6.7 else 1)
+        if 21 <= offset <= 30:
+            # Pre-trial baseline before "Morning protein (30g+)" (~1.7/3)
+            energy_val = 1 if (offset in {21, 24, 28}) else 2
+        elif 14 <= offset <= 20:
+            # Original 7d "Morning protein (30g+)" trial (~2.4/3 -> +0.7 shift!)
+            energy_val = 3 if (offset in {20, 18, 16}) else 2
+        else:
+            energy_val = 3 if (sleep_val >= 7.5 and got_outside) else (2 if sleep_val >= 6.7 else 1)
 
         note_text = (
             "Finished coffee before 11 AM and slept straight through."
@@ -534,7 +549,7 @@ def _seed_rich_focus(db: FocusDB, uid: str, today: date, tz_name: str) -> dict[s
             "target_days": 10,
         },
     )
-    for delta in (22, 21, 20, 19, 18, 17, 16, 15, 4, 3, 2, 1):
+    for delta in (24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 4, 3, 2, 1):
         db.upsert_experiment_checkin(uid, habit_light["id"], (today - timedelta(days=delta)).isoformat(), "done")
     db.update_experiment(
         uid,
@@ -579,7 +594,7 @@ def _seed_rich_focus(db: FocusDB, uid: str, today: date, tz_name: str) -> dict[s
             "target_days": 7,
         },
     )
-    for delta in (19, 18, 17, 16, 15, 14, 13):
+    for delta in (20, 19, 18, 17, 16, 15, 14):
         db.upsert_experiment_checkin(uid, habit_protein["id"], (today - timedelta(days=delta)).isoformat(), "done")
     db.update_experiment(
         uid,

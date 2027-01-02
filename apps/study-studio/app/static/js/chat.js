@@ -23,7 +23,7 @@ import {
   syncTutorModeControls,
   updateComposerPlaceholder,
 } from "./dom.js";
-import { renderProseSafe, sanitizeDefensiveStream } from "./markdown.js";
+import { renderProseSafe, renderUserPromptMath, sanitizeDefensiveStream } from "./markdown.js";
 import { loadTopicMistakes } from "./mistakes.js";
 import {
   ERROR_LOG_PATH,
@@ -154,7 +154,7 @@ export function renderTurnElement(turn) {
     userBubble.append(badge);
   }
   const promptText = document.createElement("div");
-  promptText.textContent = turn.user_prompt;
+  renderUserPromptMath(promptText, turn.user_prompt);
   userBubble.append(promptText);
   wrap.append(userBubble);
 
@@ -219,7 +219,6 @@ export function renderTurnElement(turn) {
             }),
           });
           if (res?.proposal) Object.assign(prop, res.proposal);
-          showToast(res?.summary || "Saved to Memory.", { tone: "ok" });
         },
         onDismiss: async (p) => {
           if (!p?.id) return;
@@ -236,7 +235,6 @@ export function renderTurnElement(turn) {
             body: JSON.stringify({ proposal_id: p.id }),
           });
           if (res?.proposal) Object.assign(prop, res.proposal);
-          showToast(res?.summary || "Removed from Memory.", { tone: "ok" });
         },
       });
       proposalsHost.append(pCard);
@@ -595,7 +593,7 @@ export function startRunningTopicPoll(topicId, turns = []) {
         if (state.artifacts.length > 0) {
           const newest = state.artifacts[0];
           const activeItem = state.artifacts.find((a) => a.path === state.activePreviewPath);
-          if (!state.activePreviewPath || !prevByPath.has(newest.path)) {
+          if (!prevByPath.has(newest.path) || (state.activeWorkspaceTab === "tools" && !state.activePreviewPath)) {
             await openPreview(newest.path, newest.title, newest.updated_at, { force: true });
           } else if (activeItem && activeItem.updated_at !== prevByPath.get(state.activePreviewPath)) {
             await openPreview(state.activePreviewPath, activeItem.title, activeItem.updated_at, { force: true });
@@ -727,7 +725,7 @@ export async function streamTurnRequest({
         onStarted?.();
         if (payload.display_prompt) {
           liveTurn.user_prompt = payload.display_prompt;
-          ui.promptText.textContent = payload.display_prompt;
+          renderUserPromptMath(ui.promptText, payload.display_prompt);
         }
       } else if (evName === "delta") {
         const hadProse = Boolean((liveTurn.response_md || "").trim());
@@ -824,7 +822,7 @@ export async function streamTurnRequest({
       } else if (state.artifacts.length > 0) {
         const newest = state.artifacts[0];
         const activeItem = state.artifacts.find((a) => a.path === state.activePreviewPath);
-        if (!state.activePreviewPath || !prevByPath.has(newest.path)) {
+        if (!prevByPath.has(newest.path) || (state.activeWorkspaceTab === "tools" && !state.activePreviewPath)) {
           await openPreview(newest.path, newest.title, newest.updated_at, { force: true });
         } else if (activeItem && activeItem.updated_at !== prevByPath.get(state.activePreviewPath)) {
           state.artifactContext = "";

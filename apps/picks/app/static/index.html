@@ -15,7 +15,7 @@
 </head>
 <body>
   <!-- Auth Gate -->
-  <main id="auth-view" class="auth-gate" hidden>
+  <section id="auth-view" class="auth-gate" hidden>
     <div class="auth-card">
       <div class="brand-mark-lg" aria-hidden="true">
         <img src="/static/icon.svg" alt="" width="48" height="48">
@@ -30,7 +30,7 @@
       </div>
       <p id="auth-error" class="error-banner" role="alert" hidden></p>
     </div>
-  </main>
+  </section>
 
   <!-- Authenticated App Shell -->
   <div id="app-shell" class="app-shell" hidden>
@@ -82,7 +82,7 @@
             <div id="advisor-context-subtitle" class="muted tiny">Compare titles, moods, or themed runs</div>
           </div>
           <div class="advisor-header-actions">
-            <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh thread"><span>New</span></button>
+            <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh thread"><span>+ New</span></button>
             <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Curator" aria-label="Close AI Curator">
               <tb-icon name="close"></tb-icon>
             </button>
@@ -97,7 +97,7 @@
 
         <div id="advisor-messages" class="chat-messages" aria-live="polite"></div>
 
-        <div id="advisor-prompts" class="advisor-prompts tb-chip-bar"></div>
+        <div id="advisor-prompts" class="advisor-prompts"></div>
 
         <form id="advisor-form" class="chat-composer" autocomplete="off" aria-label="Message AI Curator">
           <label for="advisor-input" class="visually-hidden">Message AI Curator</label>
@@ -148,13 +148,13 @@
         <!-- Desktop Hairline Underline Tabs -->
         <div class="tabs-bar-wrap no-print">
           <div class="tabs-bar-inner">
-            <nav class="tabs-bar desktop-tabs" role="tablist" aria-label="Primary sections">
+            <nav id="tabs-bar" class="tabs-bar desktop-tabs" role="tablist" aria-label="Primary sections">
               <button type="button" class="tab-btn active" role="tab" data-tab="explore" aria-selected="true">
                 <span>Suggestions</span>
               </button>
               <button type="button" class="tab-btn" role="tab" data-tab="shelf" aria-selected="false">
                 <span>Library</span>
-                <span id="desktop-want-badge" class="tb-count tb-count-accent" hidden><span>0</span></span>
+                <span id="desktop-want-badge" class="tb-count" hidden><span>0</span></span>
               </button>
             </nav>
           </div>
@@ -197,7 +197,7 @@
 
               <div class="refiner-bar" aria-label="Quick refiners">
                 <div class="tb-chip-bar" role="group" aria-label="Refiner filters">
-                  <button type="button" class="tb-chip refiner-chip" data-refiner="length" data-value="Short & tight" aria-pressed="false"><span>Short</span></button>
+                  <button type="button" id="refiner-length-chip" class="tb-chip refiner-chip" data-refiner="length" data-value="Short &amp; tight" aria-pressed="false"><span>Short</span></button>
                   <button type="button" class="tb-chip refiner-chip" data-refiner="era" data-value="Classic (pre-1990)" aria-pressed="false"><span>Classic</span></button>
                   <button type="button" class="tb-chip refiner-chip" data-refiner="era" data-value="Recent (2015+)" aria-pressed="false"><span>Recent</span></button>
                   <button type="button" class="tb-chip refiner-chip" data-refiner="familiarity" data-value="Overlooked deep cuts &amp; cult gems" aria-pressed="false"><span>Deep Cuts</span></button>
@@ -451,9 +451,18 @@
         </section>
 
         <!-- Mobile Bottom Nav -->
-        <nav class="tb-mobile-bottom-nav mobile-bottom-nav no-print" aria-label="Mobile sections">
-          <button type="button" class="mobile-nav-btn active" data-tab="explore" aria-current="page"><span>Suggestions</span></button>
-          <button type="button" class="mobile-nav-btn" data-tab="shelf"><span>Library</span></button>
+        <nav id="mobile-bottom-nav" class="tb-mobile-bottom-nav mobile-bottom-nav no-print" aria-label="Mobile sections">
+          <button type="button" class="mobile-nav-btn active" data-tab="explore" aria-current="page">
+            <span class="tb-bnav-label">
+              <span>Suggestions</span>
+            </span>
+          </button>
+          <button type="button" class="mobile-nav-btn" data-tab="shelf">
+            <span class="tb-bnav-label">
+              <span>Library</span>
+              <span id="mobile-want-badge" class="tb-count" hidden><span>0</span></span>
+            </span>
+          </button>
         </nav>
       </main>
     </div>
@@ -641,10 +650,36 @@
             <option value="movie">Movies</option>
           </select>
         </label>
-        <label class="tb-field" for="csv-file-input">
-          <span>Choose CSV file</span>
-          <input id="csv-file-input" type="file" accept=".csv,text/csv" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-        </label>
+        <div class="tb-field">
+          <span>CSV file</span>
+          <div id="csv-dropzone" class="tb-dropzone csv-dropzone">
+            <input
+              id="csv-file-input"
+              type="file"
+              accept=".csv,text/csv"
+              class="visually-hidden"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+            <label for="csv-file-input" class="btn btn-secondary btn-sm csv-file-trigger">
+              <tb-icon name="upload" size="sm"></tb-icon>
+              <span>Choose CSV</span>
+            </label>
+            <span id="csv-file-name" class="csv-file-name muted tiny truncate">No file selected</span>
+            <button
+              type="button"
+              id="csv-file-clear"
+              class="btn-chip-close btn-icon-danger"
+              aria-label="Clear selected CSV file"
+              hidden
+            >
+              <tb-icon name="close" size="sm"></tb-icon>
+            </button>
+          </div>
+        </div>
         <p id="csv-status" class="muted tiny" role="status"></p>
       </div>
       <div class="tb-dialog-foot">

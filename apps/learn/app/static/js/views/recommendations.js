@@ -232,11 +232,10 @@ export function renderRecommendationsInto(
           if (state.atlas) {
             appHooks.loadAtlasData();
           }
-          showToast("Saved to your Shelf.", { durationMs: 2400 });
         } catch (err) {
           saveBtn.disabled = false;
           saveLbl.textContent = "Save";
-          showToast(err.message);
+          showToast(err.message, { tone: "danger" });
         }
       });
 

@@ -365,7 +365,10 @@ export function wireEntryModalEvents() {
     if (!file) return;
     const fd = new FormData();
     fd.append("file", file);
-    showToast({ message: `Extracting receipt ${file.name}…` });
+    const scanBtn = $("scan-receipt-btn");
+    const scanLbl = scanBtn?.querySelector("span");
+    if (scanBtn) scanBtn.disabled = true;
+    if (scanLbl) scanLbl.textContent = "Scanning…";
     try {
       const ext = await apiFetch("/api/extract-receipt", { method: "POST", body: fd });
       if (ext.entry_kind === "contribution") {
@@ -391,6 +394,8 @@ export function wireEntryModalEvents() {
     } catch (err) {
       showToast({ message: err.message, tone: "danger" });
     } finally {
+      if (scanBtn) scanBtn.disabled = false;
+      if (scanLbl) scanLbl.textContent = "Scan";
       e.target.value = "";
     }
   });
@@ -427,14 +432,17 @@ export function wireEntryModalEvents() {
       designation: $("gr-designation").value.trim(),
       memo: $("gr-memo").value.trim(),
     };
-    if (state.editingGrantId) {
-      await apiFetch(`/api/grants/${state.editingGrantId}`, { method: "PATCH", body });
-    } else {
-      await apiFetch("/api/grants", { method: "POST", body });
+    try {
+      if (state.editingGrantId) {
+        await apiFetch(`/api/grants/${state.editingGrantId}`, { method: "PATCH", body });
+      } else {
+        await apiFetch("/api/grants", { method: "POST", body });
+      }
+      closeDialog($("grant-modal"));
+      await appHooks.refreshAll();
+    } catch (err) {
+      showToast({ message: err.message, tone: "danger" });
     }
-    closeDialog($("grant-modal"));
-    showToast({ message: state.editingGrantId ? "Updated grant." : "Recorded grant." });
-    await appHooks.refreshAll();
   });
 
   $("contrib-form").addEventListener("submit", async (e) => {
@@ -448,29 +456,35 @@ export function wireEntryModalEvents() {
       cost_basis_usd: $("cn-basis").value !== "" ? Number($("cn-basis").value) : null,
       memo: $("cn-memo").value.trim(),
     };
-    if (state.editingContribId) {
-      await apiFetch(`/api/contributions/${state.editingContribId}`, { method: "PATCH", body });
-    } else {
-      await apiFetch("/api/contributions", { method: "POST", body });
+    try {
+      if (state.editingContribId) {
+        await apiFetch(`/api/contributions/${state.editingContribId}`, { method: "PATCH", body });
+      } else {
+        await apiFetch("/api/contributions", { method: "POST", body });
+      }
+      closeDialog($("contrib-modal"));
+      await appHooks.refreshAll();
+    } catch (err) {
+      showToast({ message: err.message, tone: "danger" });
     }
-    closeDialog($("contrib-modal"));
-    showToast({ message: state.editingContribId ? "Updated DAF contribution." : "Logged DAF contribution." });
-    await appHooks.refreshAll();
   });
 
   $("checkpoint-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    await apiFetch("/api/daf-checkpoints", {
-      method: "POST",
-      body: {
-        as_of_date: $("ck-date").value,
-        balance_usd: Number($("ck-balance").value),
-        notes: $("ck-notes").value.trim(),
-      },
-    });
-    closeDialog($("checkpoint-modal"));
-    showToast({ message: "Saved DAF balance checkpoint." });
-    await appHooks.refreshAll();
+    try {
+      await apiFetch("/api/daf-checkpoints", {
+        method: "POST",
+        body: {
+          as_of_date: $("ck-date").value,
+          balance_usd: Number($("ck-balance").value),
+          notes: $("ck-notes").value.trim(),
+        },
+      });
+      closeDialog($("checkpoint-modal"));
+      await appHooks.refreshAll();
+    } catch (err) {
+      showToast({ message: err.message, tone: "danger" });
+    }
   });
 
   $("slate-form").addEventListener("submit", async (e) => {
@@ -492,13 +506,16 @@ export function wireEntryModalEvents() {
       notes: $("sl-notes").value.trim(),
       items,
     };
-    if (state.editingSlateId) {
-      await apiFetch(`/api/slates/${state.editingSlateId}`, { method: "PUT", body });
-    } else {
-      await apiFetch("/api/slates", { method: "POST", body });
+    try {
+      if (state.editingSlateId) {
+        await apiFetch(`/api/slates/${state.editingSlateId}`, { method: "PUT", body });
+      } else {
+        await apiFetch("/api/slates", { method: "POST", body });
+      }
+      closeDialog($("slate-modal"));
+      await appHooks.refreshAll();
+    } catch (err) {
+      showToast({ message: err.message, tone: "danger" });
     }
-    closeDialog($("slate-modal"));
-    showToast({ message: "Saved Grant Slate." });
-    await appHooks.refreshAll();
   });
 }

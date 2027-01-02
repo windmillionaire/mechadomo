@@ -1003,7 +1003,6 @@ async function submitManualAdd() {
     }
 
     closeDialog($("add-dialog"));
-    showToast(`Added "${name}".`, { tone: "ok" });
     await appHooks.refreshAllData();
   } catch (err) {
     setAddStatus(err?.message || "Could not save item.", { tone: "danger" });

@@ -186,12 +186,16 @@ export async function handleStatementUpload(file, { existingAccountId = "", prev
   if (existingAccountId) {
     form.append("existing_account_id", existingAccountId);
   }
+  const chooseBtn = $("choose-file-btn");
   if (previewEl) {
     previewEl.textContent = isShot
       ? `Extracting holdings from ${file.name || "screenshot"}...`
       : `Uploading ${file.name}...`;
   }
-  showToast(isShot ? `Extracting ${file.name || "screenshot"}...` : `Uploading ${file.name}...`);
+  if (chooseBtn) {
+    chooseBtn.disabled = true;
+    chooseBtn.textContent = isShot ? "Extracting…" : "Uploading…";
+  }
   try {
     const data = await api("/api/imports/upload", { method: "POST", body: form });
     await refreshImports();
@@ -207,7 +211,14 @@ export async function handleStatementUpload(file, { existingAccountId = "", prev
         }
         showToast(`Extracted and staged ${count} holding(s) from screenshot.`, { tone: "ok" });
       } else {
-        showToast(`Parsed ${file.name} locally — review & confirm below.`, { tone: "ok" });
+        const parsedAccts = imp.parsed_payload?.accounts || [];
+        const parsedCount = parsedAccts.reduce((s, a) => s + (a.holdings || []).length, 0);
+        showToast(
+          parsedCount > 0
+            ? `Parsed ${parsedCount} holding(s) from ${file.name} — review & confirm below.`
+            : `Parsed ${file.name} locally — review & confirm below.`,
+          { tone: "ok" },
+        );
       }
       const stagedCard = $("staged-imports-section")?.querySelector(".card");
       if (stagedCard) {
@@ -226,6 +237,11 @@ export async function handleStatementUpload(file, { existingAccountId = "", prev
   } catch (err) {
     if (previewEl) previewEl.textContent = err.message;
     showToast(err.message, true);
+  } finally {
+    if (chooseBtn) {
+      chooseBtn.disabled = false;
+      chooseBtn.textContent = "Choose File(s)";
+    }
   }
 }
 
@@ -277,9 +293,12 @@ export function renderStagedImports() {
           className: "btn btn-danger-ghost btn-sm",
           textContent: "Discard & Delete File",
           onClick: async () => {
-            await api(`/api/imports/${imp.id}/discard`, { method: "POST" });
-            await refreshImports();
-            showToast("Discarded import and deleted uploaded file.");
+            try {
+              await api(`/api/imports/${imp.id}/discard`, { method: "POST" });
+              await refreshImports();
+            } catch (err) {
+              showToast(err.message, true);
+            }
           },
         }),
       ),

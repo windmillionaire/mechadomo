@@ -295,7 +295,6 @@ function initLocationDialog() {
           if (label) {
             selectDiscoverLocation(label, { persistPrefs: true });
             closeDialog($("location-dialog"));
-            showToast(`Location set to ${label}.`, { tone: "ok" });
           } else {
             showToast("Could not resolve a neighborhood name — type an area above.", { tone: "warm" });
           }
@@ -721,7 +720,6 @@ function buildDiscoveredPlaceCard(item) {
         tone: "danger",
         onSelect: async () => {
           await savePlaceWithStatus("passed");
-          showToast(`Passed on "${item.name}".`, { tone: "accent" });
           card.remove();
         },
       },
@@ -740,8 +738,8 @@ function buildDiscoveredPlaceCard(item) {
 
   footer.append(
     createCardActions({
-      ariaLabel: `Actions for ${item.name}`,
-      moreLabel: `More actions for ${item.name}`,
+      ariaLabel: `Actions for ${item.name || "place"}`,
+      moreLabel: `More actions for ${item.name || "place"}`,
       primary: primaryActions,
       overflow: overflowActions,
     }),
@@ -827,7 +825,7 @@ function buildDiscoveredEventCard(item) {
   footer.className = "pick-footer";
   footer.append(
     createCardActions({
-      ariaLabel: `Actions for ${item.title}`,
+      ariaLabel: `Actions for ${item.title || "event"}`,
       primary: [
         {
           label: "Add Event",

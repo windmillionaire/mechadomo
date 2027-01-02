@@ -161,6 +161,12 @@ function makeEl(tag = "div", id = "") {{
 
 const byId = new Map();
 for (const id of [
+  "desktop-want-badge",
+  "mobile-want-badge",
+  "pill-want-count",
+  "pill-consumed-count",
+  "pill-passed-count",
+  "shelf-subheading",
   "panel-shelf",
   "shelf-list",
   "nightstand-section",
@@ -234,11 +240,11 @@ globalThis.localStorage = {{ getItem: () => null, setItem: () => {{}} }};
 globalThis.CSS = {{ supports: () => false }};
 globalThis.HTMLDialogElement = class HTMLDialogElement {{}};
 
-const {{ buildPickCard, computeTrailBranchGroups, refineExploration, renderProgramNotesContent, startExploration }} = await import({json.dumps(explore_uri)});
-const {{ renderShelfList, sortLibraryItems }} = await import({json.dumps(library_uri)});
+const {{ buildPickCard, computeTrailBranchGroups, refineExploration, renderProgramNotesContent, renderTrailView, startExploration }} = await import({json.dumps(explore_uri)});
+const {{ renderShelfList, sortLibraryItems, updateCountsUi }} = await import({json.dumps(library_uri)});
 const {{ renderSyncBadges }} = await import({json.dumps(settings_uri)});
 const {{ clearEnrichCache, itemNeedsEnrich, openItemDetailDialog }} = await import({json.dumps(items_uri)});
-const {{ parseLengthValue }} = await import({json.dumps(dom_uri)});
+const {{ parseLengthRefinerLimit, parseLengthValue }} = await import({json.dumps(dom_uri)});
 const {{ appHooks, state }} = await import({json.dumps(state_uri)});
 
 // 1. explore.js blocks unsafe cover_url and trailer_url (falling back to safe ephemeral search links)
@@ -549,7 +555,196 @@ assert.equal(byId.get("sync-status-badge").textContent, "1 pending");
 assert.equal(byId.get("sync-pull-btn").hidden, false);
 assert.equal(byId.get("sync-flush-btn").hidden, false);
 assert.equal(byId.get("sync-pending-list").hidden, false);
+
+// 10. Playtest fixes: Under 2h client filter, Program Notes synopsis dedupe, All Passed badge, mobile count sync, Open Slot copy
+assert.equal(parseLengthRefinerLimit("Under 2h", "movie"), 120);
+assert.equal(parseLengthRefinerLimit("Short & tight", "movie"), 120);
+assert.equal(parseLengthRefinerLimit("Short & tight", "book"), 250);
+
+state.medium = "movie";
+state.activeTrail = {{
+  id: "trl_u2h",
+  medium: "movie",
+  title: "Paranoid Thrillers",
+  refiners: {{ length: "Under 2h" }},
+  steps: [
+    {{
+      id: "stp_u2h",
+      parent_step_id: "",
+      label: "Spare & Nocturnal",
+      pivot_chips: [],
+      picks: [
+        {{ medium: "movie", title: "Le Samouraï", creator: "Jean-Pierre Melville", runtime_or_pages: "1h 45m" }},
+        {{ medium: "movie", title: "Burning", creator: "Lee Chang-dong", runtime_or_pages: "2h 28m" }},
+      ],
+    }},
+  ],
+}};
+state.activeStepId = "stp_u2h";
+renderTrailView();
+const renderedTitles = byId.get("picks-grid").findByClass("pick-title").map((n) => n.textContent);
+assert.deepEqual(renderedTitles, ["Le Samouraï"], "Under 2h refiner must filter out Burning (2h 28m)");
+
+// Program Notes omits pitch when it duplicates pick.description verbatim and returns false when nothing distinct remains
+const dupBody = makeEl("div");
+const hasDup = renderProgramNotesContent(
+  dupBody,
+  {{ pitch: "Same exact synopsis.", pacing_and_mood: "", taste_alignment: "", branch_angles: [] }},
+  {{ title: "Test Film", description: "Same exact synopsis." }},
+);
+assert.equal(hasDup, false, "Pure synopsis duplicate yields empty Program Notes");
+assert.equal(dupBody.children.length, 0);
+
+// Library All tab displays quiet Passed badge on passed items; Open Slot references Explore instead of Draw 3
+state.medium = "book";
+state.shelfStatus = "all";
+state.stackItems = [];
+state.shelfItems = [
+  {{ id: "p1", medium: "book", title: "The Midnight Library", status: "passed", pass_reason: "Not for me" }},
+];
+renderShelfList();
+const passedBadges = byId.get("shelf-list").findByClass("badge-quiet");
+assert.equal(passedBadges.length, 1);
+assert.equal(passedBadges[0].textContent, "Passed");
+
+state.shelfStatus = "want";
+state.stackCap = 3;
+state.stackItems = [{{ id: "w1", medium: "book", title: "Queued Book", status: "want", stack_rank: 1, in_progress: false }}];
+state.shelfItems = [...state.stackItems];
+state.unpinnedWantPool = [];
+renderShelfList();
+const openSlotTexts = byId.get("nightstand-grid").findAllByTag("p").map((n) => n.textContent);
+assert.ok(openSlotTexts.includes("Pin from Suggestions or Up Next below."));
+
+// Desktop and mobile want count badges stay in sync
+state.taste = {{ total: 6, counts: {{ want: 2, consumed: 3, passed: 1 }} }};
+updateCountsUi();
+assert.equal(byId.get("desktop-want-badge").hidden, false);
+assert.equal(byId.get("mobile-want-badge").hidden, false);
+assert.equal(byId.get("mobile-want-badge").textContent, "2");
 """
 
     res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
     assert res.returncode == 0, f"Picks client sanitization test failed:\n{res.stderr}\n{res.stdout}"
+
+
+def test_round2_picks_fixes_and_stale_trail_404_fallback() -> None:
+    """Round 2 #28, #30 & R2-X4: stale trail 404 silently falls back to Explore Home, single <main>, Suggestions copy, text-only mobile bottom nav."""
+    html = (APP_DIR / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    assert '<section id="auth-view" class="auth-gate" hidden>' in html
+    assert html.count("<main") == 1
+
+    # R2-X4: mobile bottom nav is text-only with zero decorative <tb-icon> elements
+    m = html.split('id="mobile-bottom-nav"', 1)[1].split("</nav>", 1)[0]
+    assert "<tb-icon" not in m
+    assert "Suggestions" in m
+    assert "Library" in m
+
+    if not shutil.which("node"):
+        pytest.skip("Node is required for Picks stale trail 404 test")
+
+    explore_uri = (APP_DIR / "app" / "static" / "js" / "views" / "explore.js").as_uri()
+    state_uri = (APP_DIR / "app" / "static" / "js" / "state.js").as_uri()
+    api_uri = (APP_DIR / "app" / "static" / "js" / "api.js").as_uri()
+
+    script = f"""
+import assert from "node:assert/strict";
+import module from "node:module";
+
+const toasts = [];
+const mockToolboxUi = `
+export function showToast(msg, opts) {{ globalThis.__recordedToasts.push({{ msg, opts }}); }}
+export function getTimezoneHeaders() {{ return {{}}; }}
+export function getEffectiveTimezone() {{ return "UTC"; }}
+export function closeActionMenu() {{}}
+export function confirmDialog() {{ return Promise.resolve(false); }}
+export function createCardActions() {{ return globalThis.document.createElement("div"); }}
+export function openActionMenu() {{}}
+export function preserveViewportState(_s, fn) {{ fn?.(); }}
+export function safeHttpUrl(u) {{ return String(u || ""); }}
+export function tbIcon() {{ return globalThis.document.createElement("span"); }}
+`;
+globalThis.__recordedToasts = toasts;
+
+module.registerHooks({{
+  resolve(specifier, context, nextResolve) {{
+    if (specifier === "toolbox-ui") {{
+      return {{ url: "data:text/javascript," + encodeURIComponent(mockToolboxUi), shortCircuit: true }};
+    }}
+    return nextResolve(specifier, context);
+  }},
+}});
+
+function makeEl(tag = "div", id = "") {{
+  return {{
+    id,
+    tagName: tag.toUpperCase(),
+    className: "",
+    textContent: "",
+    hidden: false,
+    children: [],
+    dataset: {{}},
+    style: {{}},
+    setAttribute() {{}},
+    append(...nodes) {{ this.children.push(...nodes); }},
+    replaceChildren(...nodes) {{ this.children = [...nodes]; }},
+    addEventListener() {{}},
+  }};
+}}
+const byId = new Map();
+for (const id of [
+  "explore-home", "trail-view", "explore-loading", "genres-grid",
+  "recent-trails-section", "recent-trails-list",
+]) {{
+  byId.set(id, makeEl("div", id));
+}}
+globalThis.document = {{
+  getElementById: (id) => byId.get(id) ?? null,
+  createElement: (tag) => makeEl(tag),
+  querySelector: () => null,
+}};
+globalThis.localStorage = {{ getItem: () => null, setItem: () => {{}} }};
+globalThis.fetch = async (url) => {{
+  if (String(url).includes("/api/trails/trl_deleted")) {{
+    return {{ ok: false, status: 404, text: async () => JSON.stringify({{ detail: "Trail not found." }}) }};
+  }}
+  if (String(url).includes("/api/taste")) {{
+    return {{ ok: true, status: 200, text: async () => JSON.stringify({{ taste: {{ genres: [] }}, trails: [], sync: {{}} }}) }};
+  }}
+  return {{ ok: true, status: 200, text: async () => "{{}}" }};
+}};
+
+const {{ openTrail }} = await import({json.dumps(explore_uri)});
+const {{ refreshAllData }} = await import({json.dumps(api_uri)});
+const {{ appHooks, state }} = await import({json.dumps(state_uri)});
+
+let hashSyncCalls = [];
+appHooks.syncHash = (opts) => hashSyncCalls.push(opts);
+
+// 1. Stale #trail=trl_deleted on boot/Empty state switch clears trail & hash silently with ZERO toast
+state.activeTrail = {{ id: "trl_deleted", steps: [] }};
+state.activeStepId = "stp_1";
+state.trails = [];
+await openTrail("trl_deleted", "stp_1", {{ updateHash: false, silentNotFound: true }});
+assert.equal(state.activeTrail, null);
+assert.equal(state.activeStepId, "");
+assert.equal(byId.get("explore-home").hidden, false);
+assert.equal(byId.get("trail-view").hidden, true);
+assert.deepEqual(hashSyncCalls, [{{ push: false }}]);
+assert.equal(toasts.length, 0, "Stale 404 trail must NOT emit a red error toast");
+
+// 2. refreshAllData clears an activeTrail that no longer exists in the refreshed trails list
+hashSyncCalls = [];
+state.activeTrail = {{ id: "trl_vanished", steps: [] }};
+state.activeStepId = "stp_2";
+appHooks.renderExploreView = () => {{}};
+await refreshAllData();
+assert.equal(state.activeTrail, null);
+assert.equal(state.activeStepId, "");
+assert.deepEqual(hashSyncCalls, [{{ push: false }}]);
+console.log("ROUND2_PICKS_OK");
+"""
+    res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+    assert res.returncode == 0, f"Round 2 Picks test failed:\n{res.stderr}\n{res.stdout}"
+    assert "ROUND2_PICKS_OK" in res.stdout
+

@@ -169,7 +169,6 @@ export function wireWhatIfControls() {
         },
       });
       await refreshWhatIfScenarios();
-      showToast(`Saved ${sym} scenario.`);
     } catch (err) {
       showToast(err.message, true);
     }
@@ -202,7 +201,17 @@ export function wireWhatIfControls() {
       });
       state.selectedPlanId = data.plan.id;
       await actions.refreshRebalancePlans();
-      showToast(`Added ${r.ticker} (${fmtUsd(r.trade_usd)}) to your Action To-Do List.`);
+      const promoBtn = $("whatif-promote-btn");
+      if (promoBtn) {
+        const dLbl = promoBtn.querySelector(".label-desktop");
+        const mLbl = promoBtn.querySelector(".label-mobile");
+        if (dLbl) dLbl.textContent = "Added to To-Do";
+        if (mLbl) mLbl.textContent = "Added";
+        window.setTimeout(() => {
+          if (dLbl) dLbl.textContent = "Add to To-Do";
+          if (mLbl) mLbl.textContent = "To-Do";
+        }, 1600);
+      }
     } catch (err) {
       showToast(err.message, true);
     }
@@ -643,7 +652,6 @@ export async function refreshWhatIfScenarios() {
               wifNotesEl.value = trimmed;
             }
             await refreshWhatIfScenarios();
-            showToast(trimmed ? "Saved scenario note." : "Cleared scenario note.");
           } catch (err) {
             showToast(err.message, true);
           }
@@ -675,7 +683,6 @@ export async function refreshWhatIfScenarios() {
               onUndo: async () => {
                 await api("/api/whatif/scenarios", { method: "POST", body: backup });
                 await refreshWhatIfScenarios();
-                showToast(`Restored scenario "${sc.name}".`, { tone: "ok" });
               },
             });
           } catch (err) {

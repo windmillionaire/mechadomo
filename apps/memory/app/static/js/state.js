@@ -3,6 +3,8 @@
 export const state = {
   user: null,
   bootstrap: null,
+  capabilities: /** @type {Record<string, any>} */ ({}),
+  geminiConfigured: true,
   dialects: /** @type {Record<string, string>} */ ({}),
   activeTab: "review",
   reviewDeckFilter: "",

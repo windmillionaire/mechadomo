@@ -167,7 +167,7 @@ def create_app(
     def _capabilities_for_user(user: dict[str, Any]) -> dict[str, Any]:
         role = str(user.get("role") or "member")
         return {
-            "gemini_configured": bool(cfg.gemini_api_key),
+            "gemini_configured": bool((cfg.gemini_api_key or "").strip()),
             "admin_subscription_active": role == "admin" and cfg.admin_auth_mode != "api_key",
             "tts_dialects": dict(DIALECT_LABELS),
         }

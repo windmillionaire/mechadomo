@@ -747,3 +747,544 @@ def test_polish_study3_topic_user_notes_crud_marker_preservation_and_security(tm
     reset_fn = topics_src.split("export function resetTopicNotesEditor", 1)[1].split("async function loadActiveTopicNotes", 1)[0]
     assert "els.topicNotesClearBtn.disabled = false;" in reset_fn
     assert "els.topicNotesSaveBtn.disabled = false;" in reset_fn
+
+
+def test_playtest_fixes_landmarks_math_lists_tabs_disclosure_mobile_and_toasts(tmp_path: Path) -> None:
+    """Verify Study Studio playtest fixes (11.61–11.65 & X8 toast audit)."""
+    app_root = Path(__file__).resolve().parents[1]
+    static_dir = app_root / "app" / "static"
+
+    settings = make_settings(tmp_path)
+    client = TestClient(create_studio_app(settings, runner=FakeAgentRunner()))
+    html = client.get("/").text
+
+    # 11.65: strictly one <main> landmark; auth gate is a <section>
+    assert len(re.findall(r"<main\b", html)) == 1
+    assert '<section id="auth-view"' in html
+
+    # R2-X6 Master -> Detail Hub + Universal 2-Pane [Robot] Shell (zero 3rd sidebar / mobile-tabs)
+    assert 'id="sidebar-toggle-btn"' not in html
+    assert 'class="mobile-tabs' not in html
+    for marker in (
+        'id="toggle-advisor-btn"',
+        'class="btn-icon advisor-toggle-btn"',
+        'id="topbar-new-topic-btn"',
+        'id="workspace-layout"',
+        'id="advisor-pane"',
+        'id="advisor-close-btn"',
+        'id="topics-hub-view"',
+        'id="topic-workspace-view"',
+        'id="back-to-topics-btn"',
+        'id="workspace-tab-overview"',
+        'id="workspace-tab-tools"',
+        'id="workspace-tools-count"',
+        'id="mobile-bottom-nav"',
+        'class="tb-mobile-bottom-nav',
+        'id="mobile-tools-count"',
+        'id="hub-quota-meter"',
+        'id="quota-meter"',
+        'id="artifact-tabs-shell"',
+        'id="artifact-tabs-prev"',
+        'id="artifact-tabs-next"',
+        'id="artifact-tabs-menu-btn"',
+        'role="tablist"',
+    ):
+        assert marker in html, f"Missing expected marker in index.html: {marker}"
+
+    # Compact text-only mobile bottom nav has zero decorative icons
+    bnav_m = re.search(r'<nav id="mobile-bottom-nav"[\s\S]*?</nav>', html)
+    assert bnav_m is not None
+    assert "<tb-icon" not in bnav_m.group(0)
+    assert "Overview" in bnav_m.group(0)
+    assert "Study Tools" in bnav_m.group(0)
+
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    # 2-pane 50/50 split variable & Hub/Detail panels
+    assert "--advisor-width: clamp(460px, 46vw, 680px);" in css
+    assert ".topics-grid {" in css
+    assert ".overview-grid {" in css
+    # 11.62: closed/closing top-layer dialogs cannot intercept clicks
+    assert "dialog.tb-dialog:not([open])," in css
+    assert "dialog.tb-dialog[data-closing]::backdrop" in css
+    # 11.65: collapsed Tutor Rules disclosure hides body with zero textarea sliver
+    assert ".topic-notes-disclosure:not([open])::details-content {" in css
+    assert ".topic-notes-disclosure:not([open]) > .topic-notes-body {" in css
+    # 11.65: mobile Hint Ladder & Error Log filter/action chips wrap cleanly
+    assert ".mistake-card > .tb-card-actions {" in css
+    # Finding #23: preview tab max-width ellipsis + scroll-padding-inline
+    assert "max-inline-size: 190px;" in css
+    assert "scroll-padding-inline: 12px;" in css
+    assert ".artifact-tab-label {" in css
+    assert "text-overflow: ellipsis;" in css
+    artifacts_js = (static_dir / "js" / "artifacts.js").read_text(encoding="utf-8")
+    assert 'className = "artifact-tab-label"' in artifacts_js
+    # Finding #24: KaTeX display thin scrollbars + wrapping Error Log Next-time rule textarea
+    assert "scrollbar-width: thin;" in css
+    assert "field-sizing: content;" in css
+    mistakes_js = (static_dir / "js" / "mistakes.js").read_text(encoding="utf-8")
+    assert 'document.createElement("textarea")' in mistakes_js
+    assert "prevInput.rows = 2;" in mistakes_js
+
+    # X8: redundant toasts removed while Undo & danger error toasts remain
+    assert "showToast(" not in (static_dir / "app.js").read_text(encoding="utf-8")
+    topics_js = (static_dir / "js" / "topics.js").read_text(encoding="utf-8")
+    assert "Saved topic rules" not in topics_js
+    assert 'Created topic "' not in topics_js
+    events_js = (static_dir / "js" / "events.js").read_text(encoding="utf-8")
+    assert "Level set to " not in events_js
+    assert "Coach mode — guides" not in events_js
+    assert "Follow-up sent from study tool" not in events_js
+    uploads_js = (static_dir / "js" / "uploads.js").read_text(encoding="utf-8")
+    assert "showUndoToast(" in uploads_js
+    assert 'Restored "' not in uploads_js
+
+    # Node runtime verification of 11.64 (ordered list continuity around block math)
+    # and 11.65 (safe KaTeX math in user chat bubbles without HTML injection)
+    md_js_path = (static_dir / "js" / "markdown.js").resolve()
+    core_md_path = (app_root.parents[1] / "packages" / "toolbox-core" / "toolbox_core" / "ui" / "static" / "markdown.js").resolve()
+
+    node_script = f"""
+import assert from "node:assert/strict";
+import fs from "node:fs";
+
+const mdSrc = fs.readFileSync({json.dumps(str(md_js_path))}, "utf8");
+const coreMdSrc = fs.readFileSync({json.dumps(str(core_md_path))}, "utf8");
+
+// Minimal DOM harness supporting TreeWalker, DocumentFragment, replaceWith, querySelectorAll
+function makeNode(nodeType, extra = {{}}) {{
+  const node = {{
+    nodeType,
+    parentNode: null,
+    parentElement: null,
+    childNodes: [],
+    ...extra,
+    get firstElementChild() {{
+      return this.childNodes.find((c) => c.nodeType === 1) || null;
+    }},
+    get textContent() {{
+      if (this.nodeType === 3) return this.nodeValue;
+      return this.childNodes.map((c) => c.textContent).join("");
+    }},
+    set textContent(v) {{
+      if (this.nodeType === 3) {{ this.nodeValue = String(v); return; }}
+      this.childNodes = [];
+      if (String(v) !== "") this.append(makeText(String(v)));
+    }},
+    append(...items) {{
+      for (const it of items) {{
+        if (!it) continue;
+        if (it.nodeType === 11) {{
+          const kids = [...it.childNodes];
+          it.childNodes.length = 0;
+          for (const k of kids) this.append(k);
+          continue;
+        }}
+        it.parentNode = this;
+        it.parentElement = this.nodeType === 1 ? this : null;
+        this.childNodes.push(it);
+      }}
+    }},
+    replaceChildren(...items) {{
+      this.childNodes.length = 0;
+      this.append(...items);
+    }},
+    replaceWith(rep) {{
+      const p = this.parentNode;
+      if (!p) return;
+      const idx = p.childNodes.indexOf(this);
+      if (idx < 0) return;
+      const ins = rep.nodeType === 11 ? [...rep.childNodes] : [rep];
+      if (rep.nodeType === 11) rep.childNodes.length = 0;
+      for (const k of ins) {{
+        k.parentNode = p;
+        k.parentElement = p.nodeType === 1 ? p : null;
+      }}
+      p.childNodes.splice(idx, 1, ...ins);
+      this.parentNode = null;
+      this.parentElement = null;
+    }},
+  }};
+  return node;
+}}
+
+function makeText(s) {{
+  return makeNode(3, {{ nodeValue: String(s) }});
+}}
+
+function makeEl(tag) {{
+  const attrs = {{}};
+  const el = makeNode(1, {{
+    tagName: String(tag).toUpperCase(),
+    className: "",
+    dataset: {{}},
+    attrs,
+    classList: {{
+      add(...cs) {{
+        const s = new Set(el.className.split(/\\s+/).filter(Boolean));
+        cs.forEach((c) => s.add(c));
+        el.className = [...s].join(" ");
+      }},
+      contains(c) {{
+        return el.className.split(/\\s+/).includes(c);
+      }},
+    }},
+    setAttribute(k, v) {{ attrs[k] = String(v); }},
+    getAttribute(k) {{ return k in attrs ? attrs[k] : null; }},
+    hasAttribute(k) {{ return k in attrs; }},
+    addEventListener() {{}},
+    closest(sel) {{
+      const tags = sel.split(",").map((s) => s.trim().toUpperCase());
+      let cur = this;
+      while (cur) {{
+        if (cur.nodeType === 1 && tags.includes(cur.tagName)) return cur;
+        cur = cur.parentElement;
+      }}
+      return null;
+    }},
+    querySelectorAll(sel) {{
+      const out = [];
+      const walk = (n) => {{
+        for (const c of n.childNodes) {{
+          if (c.nodeType === 1) {{
+            if (
+              (sel.startsWith(".") && c.classList.contains(sel.slice(1)))
+              || c.tagName === sel.toUpperCase()
+            ) {{
+              out.push(c);
+            }}
+            walk(c);
+          }}
+        }}
+      }};
+      walk(this);
+      return out;
+    }},
+  }});
+  return el;
+}}
+
+const documentObj = {{
+  createElement: makeEl,
+  createTextNode: makeText,
+  createDocumentFragment: () => makeNode(11),
+  createTreeWalker(root, filter) {{
+    const list = [];
+    const walk = (n) => {{
+      for (const c of n.childNodes) {{
+        if (filter === 4 && c.nodeType === 3) list.push(c);
+        walk(c);
+      }}
+    }};
+    walk(root);
+    let idx = 0;
+    return {{ nextNode: () => (idx < list.length ? list[idx++] : null) }};
+  }},
+}};
+
+const katexCalls = [];
+const windowObj = {{
+  katex: {{
+    render(tex, el, opts) {{
+      katexCalls.push({{ tex, display: opts.displayMode }});
+      const k = makeEl("span");
+      k.className = "katex";
+      k.textContent = tex;
+      el.replaceChildren(k);
+    }},
+  }},
+  setTimeout,
+}};
+
+const coreRenderMarkdown = new Function(
+  "disableAutofill",
+  "tbIcon",
+  "safeHttpUrl",
+  "document",
+  "window",
+  coreMdSrc
+    .replace(/^import[\\s\\S]*?from\\s+"[^"]+";\\s*$/gm, "")
+    .replace(/export\\s+/g, "") + "\\nreturn renderMarkdown;",
+)(() => {{}}, () => makeEl("span"), (u) => u, documentObj, windowObj);
+
+const studyMd = new Function(
+  "renderMarkdown",
+  "showToast",
+  "els",
+  "cleanPreviewText",
+  "state",
+  "document",
+  "window",
+  "Node",
+  "NodeFilter",
+  mdSrc
+    .replace(/^import[\\s\\S]*?from\\s+"[^"]+";\\s*$/gm, "")
+    .replace(/export\\s+/g, "") + "\\nreturn {{ renderStudyMarkdown, renderUserPromptMath }};",
+)(
+  coreRenderMarkdown,
+  () => {{}},
+  {{}},
+  (s) => s,
+  {{}},
+  documentObj,
+  windowObj,
+  {{ ELEMENT_NODE: 1, TEXT_NODE: 3 }},
+  {{ SHOW_TEXT: 4 }},
+);
+
+// 1. Physics sample ordered list with indented display math stays ONE continuous <ol> with 3 <li> items
+const physMd = [
+  "Intro ($g = 9.81$):",
+  "",
+  "$$v_{{0x}} = 24\\\\cos(35^\\\\circ)$$",
+  "",
+  "1. **Time of flight:** Because $\\\\Delta y = 0$,",
+  "   $$t = \\\\frac{{2v_{{0y}}}}{{g}} \\\\approx 2.81\\\\text{{ s}}$$",
+  "2. **Horizontal range:**",
+  "   $$R = v_{{0x}} t \\\\approx 55.17\\\\text{{ m}}$$",
+  "3. **Speed at the peak:** $v_y = 0$.",
+].join("\\n");
+
+const physRoot = makeEl("div");
+studyMd.renderStudyMarkdown(physRoot, physMd);
+const ols = physRoot.querySelectorAll("ol");
+assert.equal(ols.length, 1, "Expected 1 continuous <ol> around indented display math, got " + ols.length);
+const lis = ols[0].querySelectorAll("li");
+assert.equal(lis.length, 3, "Expected 3 <li> items inside single <ol>");
+assert.equal(lis[0].querySelectorAll(".math-block").length, 1, "Expected display math nested inside li[0]");
+assert.equal(lis[1].querySelectorAll(".math-block").length, 1, "Expected display math nested inside li[1]");
+assert.equal(physRoot.querySelectorAll(".math-block").length, 3, "Expected 1 top-level + 2 in-list math blocks");
+
+// 2. Loose ordered list with blank lines around display math + resumed <ol start="4"> after a paragraph
+const splitMd = [
+  "1. First step:",
+  "",
+  "$$a^2 + b^2 = c^2$$",
+  "",
+  "2. Second step.",
+  "",
+  "Intervening note paragraph.",
+  "",
+  "4. Fourth step after paragraph.",
+  "5. Fifth step.",
+].join("\\n");
+const splitRoot = makeEl("div");
+studyMd.renderStudyMarkdown(splitRoot, splitMd);
+const splitOls = splitRoot.querySelectorAll("ol");
+assert.equal(splitOls.length, 2, "Expected 2 <ol> groups separated by paragraph");
+assert.equal(splitOls[0].querySelectorAll("li").length, 2);
+assert.equal(splitOls[1].getAttribute("start"), "4", "Expected resumed <ol> to carry start=4");
+assert.equal(splitOls[1].querySelectorAll("li").length, 2);
+
+// 3. User chat bubble KaTeX rendering + strict HTML escaping
+katexCalls.length = 0;
+const userEl = makeEl("div");
+studyMd.renderUserPromptMath(
+  userEl,
+  "Launched at $v_0 = 24\\\\text{{ m/s}}$ and $\\\\theta = 35^\\\\circ$ for \\\\$50 with <img src=x onerror=alert(1)> and `$code$`.",
+);
+assert.equal(userEl.querySelectorAll(".math-inline").length, 2);
+assert.equal(userEl.querySelectorAll("img").length, 0, "Must never parse raw HTML in user bubble");
+assert.ok(userEl.textContent.includes("<img src=x onerror=alert(1)>"));
+assert.ok(userEl.textContent.includes("$50"));
+assert.ok(userEl.textContent.includes("`$code$`"));
+assert.equal(katexCalls.length, 2);
+
+console.log("OK");
+"""
+    node_bin = shutil.which("node")
+    assert node_bin is not None
+    proc = subprocess.run(
+        [node_bin, "--input-type=module", "-e", node_script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node playtest regression test failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    assert proc.stdout.strip() == "OK"
+
+
+def test_r2_tutor_default_open_and_dual_quota_meter_runtime() -> None:
+    """Verify R2-X6 desktop/mobile tutor open defaults and #22 dual quota meters in Node."""
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    dom_js_path = (static_dir / "js" / "dom.js").resolve()
+    auth_js_path = (static_dir / "js" / "auth.js").resolve()
+
+    node_script = f"""
+import assert from "node:assert/strict";
+import fs from "node:fs";
+
+const domSrc = fs.readFileSync({json.dumps(str(dom_js_path))}, "utf8");
+const authSrc = fs.readFileSync({json.dumps(str(auth_js_path))}, "utf8");
+
+// 1. Test syncTutorForTopicEntry() desktop default-open, localStorage collapse respect, and mobile collapse
+const store = new Map();
+const ls = {{
+  getItem: (k) => (store.has(k) ? store.get(k) : null),
+  setItem: (k, v) => store.set(k, String(v)),
+  removeItem: (k) => store.delete(k),
+}};
+const state = {{ activeTopicId: null, activeWorkspaceTab: "overview", user: null, usage: null, limits: null, monthlyLimit: 0 }};
+const toggleBtn = {{ hidden: true }};
+const fakeEls = new Map([
+  ["workspace-layout", {{ classList: {{ toggle() {{}} }} }}],
+  ["advisor-pane", {{}}],
+  ["toggle-advisor-btn", toggleBtn],
+]);
+let drawerOpen = false;
+const drawerCalls = [];
+const fakeDoc = {{
+  getElementById: (id) => fakeEls.get(id) || null,
+  addEventListener() {{}},
+  querySelectorAll: () => [],
+  body: {{ style: {{}} }},
+}};
+const fakeWin = {{
+  innerWidth: 1280,
+  addEventListener() {{}},
+  dispatchEvent() {{}},
+  matchMedia: () => ({{ matches: false, addEventListener() {{}} }}),
+}};
+
+const domMod = new Function(
+  "initAdvisorDrawer",
+  "initPaneResizer",
+  "rafThrottle",
+  "swapPanel",
+  "isTypingTarget",
+  "state",
+  "truncateAtWord",
+  "document",
+  "window",
+  "localStorage",
+  "CustomEvent",
+  domSrc
+    .replace(/^import[\\s\\S]*?from\\s+"[^"]+";\\s*$/gm, "")
+    .replace(/export\\s+/g, "") + "\\nreturn {{ wireStudyTutorShell, syncTutorForTopicEntry, isTutorOpen }};",
+)(
+  () => ({{
+    isOpen: () => drawerOpen,
+    setOpen: (v, opts) => {{ drawerOpen = Boolean(v); drawerCalls.push({{ open: drawerOpen, opts }}); }},
+    toggle: () => {{ drawerOpen = !drawerOpen; }},
+    destroy() {{}},
+  }}),
+  () => ({{ reset() {{}}, setValue() {{}}, destroy() {{}} }}),
+  (fn) => fn,
+  (_root, apply) => apply(),
+  () => false,
+  state,
+  (t) => ({{ text: t, truncated: false }}),
+  fakeDoc,
+  fakeWin,
+  ls,
+  class FakeEvent {{ constructor(t, d) {{ this.type = t; this.detail = d?.detail; }} }},
+);
+
+domMod.wireStudyTutorShell();
+// On Topics Hub (no active topic): button hidden, tutor collapsed
+state.activeTopicId = null;
+domMod.syncTutorForTopicEntry();
+assert.equal(toggleBtn.hidden, true);
+assert.equal(domMod.isTutorOpen(), false);
+
+// Entering topic on Desktop (>960px): button visible, tutor defaults OPEN
+state.activeTopicId = "topic-1";
+fakeWin.innerWidth = 1280;
+domMod.syncTutorForTopicEntry();
+assert.equal(toggleBtn.hidden, false);
+assert.equal(domMod.isTutorOpen(), true);
+
+// Desktop respects explicit user collapse in localStorage
+store.set("study.tutorOpen", "0");
+domMod.syncTutorForTopicEntry();
+assert.equal(domMod.isTutorOpen(), false);
+
+// Entering topic on Mobile (<=960px): button visible, tutor stays COLLAPSED even when localStorage says "1"
+store.set("study.tutorOpen", "1");
+fakeWin.innerWidth = 390;
+domMod.syncTutorForTopicEntry();
+assert.equal(toggleBtn.hidden, false);
+assert.equal(domMod.isTutorOpen(), false);
+
+// 2. Test renderMemberQuota() populates BOTH Hub footer and Overview meters for near_cap
+function makeMeter() {{
+  const fillClasses = new Set();
+  const fillProps = {{}};
+  const lbl = {{ textContent: "" }};
+  const val = {{ textContent: "" }};
+  const track = {{ hidden: true }};
+  const fill = {{
+    style: {{ setProperty: (k, v) => {{ fillProps[k] = v; }} }},
+    classList: {{ toggle: (c, on) => {{ if (on) fillClasses.add(c); else fillClasses.delete(c); }} }},
+    _classes: fillClasses,
+    _props: fillProps,
+  }};
+  return {{
+    hidden: true,
+    lbl,
+    val,
+    track,
+    fill,
+    querySelector(sel) {{
+      if (sel === "[data-quota-label]") return lbl;
+      if (sel === "[data-quota-value]") return val;
+      if (sel === "[data-quota-track]") return track;
+      if (sel === "[data-quota-fill]") return fill;
+      return null;
+    }},
+  }};
+}}
+const hubMeter = makeMeter();
+const overviewMeter = makeMeter();
+const authDoc = {{ querySelectorAll: (sel) => (sel === "[data-quota-meter]" ? [hubMeter, overviewMeter] : []) }};
+
+const renderMemberQuota = new Function(
+  "closeActionMenu", "closeDialog", "fetchBootstrap", "flushPendingUndoCommits",
+  "getMemoryOrigin", "initGoogleSignIn", "initShortcutsDialog", "initToolboxTimezone",
+  "isMemoryEnabled", "purgeOnSignOut", "syncSampleBanner", "api",
+  "closePopover", "closeTutorChat", "els", "renderLevelOptions", "boot", "state", "document",
+  authSrc
+    .replace(/^import[\\s\\S]*?from\\s+"[^"]+";\\s*$/gm, "")
+    .replace(/export\\s+/g, "") + "\\nreturn renderMemberQuota;",
+)(
+  ...Array(14).fill(() => {{}}),
+  {{}},
+  () => {{}},
+  {{}},
+  state,
+  authDoc,
+);
+
+state.user = {{ id: "u1", role: "member" }};
+state.usage = {{ estimated_cost_usd: 4.25, input_tokens: 1_275_000, output_tokens: 425_000, turns: 5 }};
+state.limits = {{ member_monthly_usd_limit: 5.0, member_monthly_token_limit: 2_000_000 }};
+state.monthlyLimit = 2_000_000;
+renderMemberQuota();
+for (const m of [hubMeter, overviewMeter]) {{
+  assert.equal(m.hidden, false);
+  assert.equal(m.lbl.textContent, "Monthly quota");
+  assert.equal(m.val.textContent, "$4.25 / $5.00");
+  assert.equal(m.track.hidden, false);
+  assert.equal(m.fill._props["--progress"], "0.85");
+  assert.equal(m.fill._classes.has("warm"), true);
+  assert.equal(m.fill._classes.has("danger"), false);
+}}
+
+// Admin hides both meters cleanly
+state.user = {{ id: "u0", role: "admin" }};
+renderMemberQuota();
+assert.equal(hubMeter.hidden, true);
+assert.equal(overviewMeter.hidden, true);
+
+console.log("OK");
+"""
+    node_bin = shutil.which("node")
+    assert node_bin is not None
+    proc = subprocess.run(
+        [node_bin, "--input-type=module", "-e", node_script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node R2 tutor/quota test failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    assert proc.stdout.strip() == "OK"
+

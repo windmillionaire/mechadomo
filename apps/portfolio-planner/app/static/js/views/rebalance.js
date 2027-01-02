@@ -637,11 +637,6 @@ export function wireRebalanceControls() {
       });
       state.selectedPlanId = res.plan.id;
       await refreshRebalancePlans();
-      const totalTax = Number(draft.summary?.total_est_tax_usd || 0);
-      showToast(
-        `Staged ${draft.actions.length} trade(s) to checklist${totalTax > 0 ? ` · Est. Tax ${fmtUsd(totalTax)}` : ""}.`,
-        { tone: "ok" },
-      );
       scrollIntoViewSafe($("active-plan-checklist"), { block: "nearest" });
     } catch (err) {
       showToast(err.message, true);
@@ -686,7 +681,6 @@ export function wireRebalanceControls() {
       });
       state.selectedPlanId = data.plan.id;
       await refreshRebalancePlans();
-      showToast(`Created checklist: ${data.plan.title}`, { tone: "ok" });
     } catch (err) {
       showToast(err.message, true);
     }
@@ -727,7 +721,6 @@ export function wireRebalanceControls() {
             notes: $("trd-notes").value.trim(),
           },
         });
-        showToast(`Updated ${ticker} trade.`, { tone: "ok" });
       } else {
         await api(`/api/rebalance/plans/${state.selectedPlanId}/actions`, {
           method: "POST",
@@ -747,7 +740,6 @@ export function wireRebalanceControls() {
             notes: $("trd-notes").value.trim(),
           },
         });
-        showToast(`Added ${ticker} to checklist.`, { tone: "ok" });
       }
       closeDialog($("trade-dialog"), "");
       await refreshRebalancePlans();
@@ -791,7 +783,6 @@ export function wireRebalanceControls() {
       await api(`/api/rebalance/plans/${state.selectedPlanId}`, { method: "DELETE" });
       state.selectedPlanId = "";
       await refreshRebalancePlans();
-      showToast("Deleted checklist.");
     } catch (err) {
       showToast(err.message, true);
     }
@@ -935,11 +926,14 @@ export function renderActiveRebalancePlan() {
         disabled: applied,
       });
       execIn.addEventListener("change", async () => {
-        await api(`/api/rebalance/actions/${act.id}`, {
-          method: "PATCH",
-          body: { executed_amount_usd: execIn.value === "" ? null : parseFloat(execIn.value) },
-        });
-        showToast("Saved executed amount.");
+        try {
+          await api(`/api/rebalance/actions/${act.id}`, {
+            method: "PATCH",
+            body: { executed_amount_usd: execIn.value === "" ? null : parseFloat(execIn.value) },
+          });
+        } catch (err) {
+          showToast(err.message, true);
+        }
       });
 
       const noteIn = el("input", {
@@ -949,10 +943,14 @@ export function renderActiveRebalancePlan() {
         value: act.notes || "",
       });
       noteIn.addEventListener("change", async () => {
-        await api(`/api/rebalance/actions/${act.id}`, {
-          method: "PATCH",
-          body: { notes: noteIn.value },
-        });
+        try {
+          await api(`/api/rebalance/actions/${act.id}`, {
+            method: "PATCH",
+            body: { notes: noteIn.value },
+          });
+        } catch (err) {
+          showToast(err.message, true);
+        }
       });
 
       const actLabel = actionPillMeta(act.action).label;
@@ -1020,7 +1018,6 @@ export function renderActiveRebalancePlan() {
                 onUndo: async () => {
                   await api(`/api/rebalance/plans/${plan.id}/actions`, { method: "POST", body: backup });
                   await refreshRebalancePlans();
-                  showToast(`Restored ${act.ticker} trade.`, { tone: "ok" });
                 },
               });
             } catch (err) {

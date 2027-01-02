@@ -181,7 +181,7 @@ CREATE TABLE IF NOT EXISTS advisor_threads (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     decision_id TEXT NOT NULL DEFAULT '',
-    title TEXT NOT NULL DEFAULT 'AI Adviser',
+    title TEXT NOT NULL DEFAULT 'AI Advisor',
     conversation_id TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL

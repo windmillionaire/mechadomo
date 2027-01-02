@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ from toolbox_core.gemini_extract import ExtractionError
 from toolbox_core.tz import today_iso_in_tz
 
 router = APIRouter(prefix="/api/labs")
+logger = logging.getLogger("health_tracker.labs")
 
 
 @router.get("")
@@ -64,7 +66,8 @@ async def extract_lab_from_input(
         try:
             scrubbed_text = await asyncio.to_thread(parsers.extract_pdf_text, file_bytes)
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Could not read PDF: {exc}") from exc
+            logger.warning("Lab PDF extraction failed (%s): %s", filename, exc)
+            raise HTTPException(status_code=400, detail="Could not read that PDF file.") from exc
         if scrubbed_text.strip():
             # Digital PDF: locally scrubbed text only — send ZERO raw PDF bytes to Gemini.
             send_bytes = b""

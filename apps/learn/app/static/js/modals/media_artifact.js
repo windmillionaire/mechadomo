@@ -140,7 +140,7 @@ export function openArtifactDialog(lsn, art) {
   state.activeArtifactLesson = lsn;
   const url = artifactUrlFor(lsn, art.path);
   if (!url) {
-    showToast("Artifact preview origin is unavailable.");
+    showToast("Artifact preview origin is unavailable.", { tone: "danger" });
     return;
   }
   els.artifactDialogTitle.textContent = art.title || "Interactive visual";
@@ -245,7 +245,6 @@ export function wireMediaArtifactEvents() {
       appHooks.renderLessonMediaStrip(lsn);
       scheduleScrollJumpSync();
       closeDialog(els.lightboxDialog, "delete");
-      showToast("Removed illustration.", { durationMs: 2200 });
     } catch (err) {
       showToast(err.message, { tone: "danger" });
     } finally {
@@ -295,10 +294,6 @@ export function wireMediaArtifactEvents() {
       } else if (!els.lessonMediaStrip.hidden) {
         scrollIntoViewSafe(els.lessonMediaStrip, { block: "nearest" });
       }
-      showToast(replaceMediaId ? "Replaced illustration." : "Generated illustration.", {
-        tone: "ok",
-        durationMs: 2500,
-      });
     } catch (err) {
       showToast(err.message, { tone: "danger" });
     } finally {
@@ -315,7 +310,7 @@ export function wireMediaArtifactEvents() {
 
   const handleArtifactPrint = () => {
     if (!triggerArtifactPrint()) {
-      showToast("Visual is not ready to print yet.", { durationMs: 2200 });
+      showToast("Visual is not ready to print yet.", { tone: "warm", durationMs: 2200 });
     }
   };
 
@@ -355,7 +350,6 @@ export function wireMediaArtifactEvents() {
           appHooks.renderAtlasTopicsList();
         }
       }
-      showToast("Interactive visual deleted.", { durationMs: 2400 });
     } catch (err) {
       showToast(err.message, { tone: "danger" });
     }

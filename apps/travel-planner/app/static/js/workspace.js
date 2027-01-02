@@ -1,10 +1,11 @@
-import { tbIcon } from "toolbox-ui";
+import { createCardActions, tbIcon } from "toolbox-ui";
 import {
   formatDateRange,
   formatMoney,
   formatPlainDate,
   getTripTimingStatus,
 } from "../dates.js";
+import { invalidateMapSize } from "../map_view.js";
 import { makeUiIcon } from "../travel_utils.js";
 import { apiFetch, apiJson } from "./api.js";
 import {
@@ -21,121 +22,356 @@ import {
   activeTripTitleEl,
   boardContent,
   boardCostChip,
-  boardEmpty,
-  boardPaneBar,
-  chatBar,
-  chatEmptyState,
-  chatScroll,
-  composerForm,
+  confirmAction,
+  detailsTripDesc,
   flushPendingToastCommit,
+  hubFilterBar,
   liveSyncPill,
-  mobileStageBar,
+  mobileBottomNav,
   offlinePlanLink,
   pendingUpdatesHost,
   resetBoardScroll,
+  setChatBadgeCount,
   showToast,
-  sidebarActiveGroup,
   sidebarArtifactList,
   sidebarParticipants,
   sidebarTripMeta,
   sidebarTripName,
-  stageBar,
   topbarEl,
-  tripListEl,
+  tripContextMetaEl,
+  tripDetailsPanel,
+  tripTabsBar,
+  tripWorkspaceView,
+  tripsHubEmpty,
+  tripsHubGrid,
+  tripsHubView,
   uploadListEl,
 } from "./dom.js";
-import { closeDrawer, setBoardExpanded, setMobilePanel } from "./layout.js";
+import { closeChatDrawerIfMobile, setHubLayoutMode } from "./layout.js";
 import {
-  EXPANDED_STORAGE_KEY,
   STAGE_BADGE_LABELS,
   VALID_STAGES,
+  VALID_TABS,
   fileTypeBadgeText,
   readHashState,
   state,
   syncUrlHash,
 } from "./state.js";
 
+const HUB_STAGE_META = [
+  { key: "destinations", label: "Destinations" },
+  { key: "flights", label: "Flights" },
+  { key: "accommodations", label: "Stays" },
+  { key: "schedule", label: "Schedule" },
+];
+
 const workspaceHandlers = {
   renderBoardPane: () => {},
+  openTripDialog: (_trip = null) => {},
 };
 
 export function configureWorkspaceHandlers(handlers = {}) {
   Object.assign(workspaceHandlers, handlers);
 }
 
-// ── Trips, Selection, URL Hash & Live EventSource ───────────────────────
+// ── Trips Hub (Master), Selection, URL Hash & Live EventSource ──────────
 
 export async function loadTrips(selectId = "") {
   const data = await apiJson("/api/trips");
   state.trips = data.trips || [];
-  renderTripList();
 
   const hash = readHashState();
   const hashTrip = hash.trip && state.trips.some((t) => t.id === hash.trip) ? hash.trip : "";
-  const targetId = selectId || state.activeTripId || hashTrip || state.trips[0]?.id || "";
+  const targetId = selectId || (state.activeTripId && state.trips.some((t) => t.id === state.activeTripId) ? state.activeTripId : "") || hashTrip;
+
   if (targetId && state.trips.some((t) => t.id === targetId)) {
     const useHash = !selectId && !state.activeTripId && Boolean(hashTrip);
+    renderTripsHub();
     await selectTrip(targetId, { fromHash: useHash ? hash : null, pushHash: false });
   } else {
-    state.activeTripId = "";
-    state.tripDetail = null;
-    closeEventSource();
-    renderActiveTrip();
+    await showTripsHub({ replaceHash: true });
+  }
+}
+
+export async function showTripsHub({ pushHash = false, replaceHash = false } = {}) {
+  await flushPendingToastCommit();
+  closeEventSource();
+  clearStreamingControllers();
+  state.completedTurnIds.clear();
+  state.pendingAttachments = [];
+  state.activeTripId = "";
+  state.tripDetail = null;
+  setChatBadgeCount(0);
+  setHubLayoutMode(true);
+
+  topbarEl?.classList.remove("has-active-trip");
+  if (offlinePlanLink) {
+    offlinePlanLink.hidden = true;
+    offlinePlanLink.href = "/plan";
+  }
+  if (tripsHubView) tripsHubView.hidden = false;
+  if (tripWorkspaceView) tripWorkspaceView.hidden = true;
+  if (pendingUpdatesHost) {
+    pendingUpdatesHost.hidden = true;
+    pendingUpdatesHost.replaceChildren();
+  }
+  if (boardContent) boardContent.replaceChildren();
+
+  renderTripsHub();
+  resetBoardScroll();
+  if (pushHash) {
+    syncUrlHash({ replace: false });
+  } else if (replaceHash) {
     syncUrlHash({ replace: true });
   }
 }
 
-export function renderTripList() {
-  tripListEl.replaceChildren();
+export async function deleteTripById(tripObj) {
+  const tid = tripObj?.id || "";
+  if (!tid) return;
+  const tripTitle = tripObj?.title || "this trip";
+  const ok = await confirmAction({
+    title: `Delete "${tripTitle}"?`,
+    body: "This permanently removes the trip, all stage boards, shared chat history, schedule items, and uploaded files.",
+    confirmLabel: "Delete trip",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await apiJson(`/api/trips/${encodeURIComponent(tid)}`, { method: "DELETE" });
+    if (state.activeTripId === tid) {
+      state.activeTripId = "";
+      state.tripDetail = null;
+    }
+    await loadTrips("");
+  } catch (err) {
+    showToast(err.message, { tone: "danger" });
+  }
+}
+
+export function renderTripsHub() {
+  if (!tripsHubGrid || !tripsHubEmpty) return;
+
+  if (hubFilterBar) {
+    for (const chip of /** @type {NodeListOf<HTMLElement>} */ (hubFilterBar.querySelectorAll("[data-hub-filter]"))) {
+      const active = chip.dataset.hubFilter === state.hubFilter;
+      chip.setAttribute("aria-pressed", String(active));
+    }
+  }
+
   if (!state.trips.length) {
-    const li = document.createElement("li");
-    li.className = "muted-small";
-    li.textContent = state.me?.user?.role === "admin" ? "No trips yet." : "No trips shared with you yet.";
-    tripListEl.append(li);
+    tripsHubEmpty.hidden = false;
+    tripsHubGrid.hidden = true;
+    tripsHubGrid.replaceChildren();
     return;
   }
-  for (const t of state.trips) {
-    const li = document.createElement("li");
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = `trip-item-btn ${t.id === state.activeTripId ? "active" : ""}`;
-    const title = document.createElement("strong");
-    title.textContent = t.title;
-    const previewLegs = t.legs_preview || [];
-    const legsTxt = previewLegs.map((l) => l.name).filter(Boolean).join(" → ");
-    const sub = document.createElement("span");
-    sub.className = "trip-item-sub";
-    sub.textContent = legsTxt || `Stage: ${t.current_stage}`;
-    btn.append(title, sub);
 
+  tripsHubEmpty.hidden = true;
+  tripsHubGrid.hidden = false;
+  tripsHubGrid.replaceChildren();
+
+  const isAdmin = state.me?.user?.role === "admin";
+  const q = state.hubSearch.trim().toLowerCase();
+
+  const filtered = state.trips.filter((t) => {
+    const previewLegs = t.legs_preview || [];
+    const timing = getTripTimingStatus({ legs: previewLegs });
+    if (state.hubFilter === "upcoming" && timing?.mode === "past") return false;
+    if (state.hubFilter === "past" && timing?.mode !== "past") return false;
+    if (q) {
+      const legText = previewLegs.map((l) => `${l.name || ""} ${l.country || ""}`).join(" ");
+      const memberText = (t.members || []).map((m) => `${m.name || ""} ${m.email || ""}`).join(" ");
+      const hay = `${t.title || ""} ${t.description || ""} ${t.home_origin || ""} ${t.budget_notes || ""} ${legText} ${memberText}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (!filtered.length) {
+    const emptyCard = document.createElement("div");
+    emptyCard.className = "card hub-empty-filter";
+    const p = document.createElement("p");
+    p.className = "muted";
+    p.textContent = q
+      ? "No trips match that search."
+      : state.hubFilter === "past"
+        ? "No completed trips yet."
+        : "No trips in this view.";
+    const resetBtn = document.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "btn btn-secondary btn-sm";
+    resetBtn.textContent = "Show All Trips";
+    resetBtn.addEventListener("click", () => {
+      state.hubFilter = "all";
+      state.hubSearch = "";
+      const searchEl = /** @type {HTMLInputElement | null} */ (document.getElementById("hub-search-input"));
+      if (searchEl) searchEl.value = "";
+      renderTripsHub();
+    });
+    emptyCard.append(p, resetBtn);
+    tripsHubGrid.append(emptyCard);
+    return;
+  }
+
+  for (const t of filtered) {
+    const card = document.createElement("article");
+    card.className = "trip-hub-card";
+
+    const main = document.createElement("div");
+    main.className = "trip-hub-main";
+
+    const previewLegs = t.legs_preview || [];
     const firstStart = previewLegs.find((l) => l.start_date)?.start_date || "";
     const lastEnd = [...previewLegs].reverse().find((l) => l.end_date)?.end_date || "";
     const dateRange = formatDateRange(firstStart, lastEnd);
     const timing = getTripTimingStatus({ legs: previewLegs });
-    if (dateRange || timing) {
-      const datesRow = document.createElement("span");
-      datesRow.className = "trip-item-dates-row";
-      if (dateRange) {
-        const dSpan = document.createElement("span");
-        dSpan.className = "trip-item-sub num";
-        dSpan.textContent = dateRange;
-        datesRow.append(dSpan);
-      }
-      if (timing) {
-        const pill = document.createElement("span");
-        pill.className = `trip-countdown-pill num ${timing.mode}`;
-        pill.textContent = timing.label;
-        datesRow.append(pill);
-      }
-      btn.append(datesRow);
-    }
 
-    btn.addEventListener("click", () => {
-      closeDrawer();
+    // Top row: countdown / timing pill + date range
+    const topMeta = document.createElement("div");
+    topMeta.className = "trip-hub-top-meta";
+    if (timing) {
+      const pill = document.createElement("span");
+      pill.className = `trip-countdown-pill num ${timing.mode}`;
+      pill.textContent = timing.label;
+      topMeta.append(pill);
+    } else {
+      const pill = document.createElement("span");
+      pill.className = "badge";
+      pill.textContent = "Planning";
+      topMeta.append(pill);
+    }
+    if (dateRange) {
+      const dEl = document.createElement("span");
+      dEl.className = "muted-small num";
+      dEl.textContent = dateRange;
+      topMeta.append(dEl);
+    }
+    main.append(topMeta);
+
+    // Title with full-card stretched clickable link
+    const titleH3 = document.createElement("h3");
+    titleH3.className = "trip-hub-title";
+    const titleBtn = document.createElement("button");
+    titleBtn.type = "button";
+    titleBtn.className = "card-link trip-hub-link";
+    titleBtn.textContent = t.title;
+    titleBtn.addEventListener("click", () => {
       selectTrip(t.id, { pushHash: true });
     });
-    li.append(btn);
-    tripListEl.append(li);
+    titleH3.append(titleBtn);
+    main.append(titleH3);
+
+    // Route & Origin line
+    const legsTxt = previewLegs.map((l) => l.name).filter(Boolean).join(" → ");
+    const routeBits = [];
+    if (t.home_origin) routeBits.push(`From ${t.home_origin}`);
+    if (legsTxt) routeBits.push(legsTxt);
+    if (routeBits.length) {
+      const routeEl = document.createElement("div");
+      routeEl.className = "trip-hub-route muted-small";
+      routeEl.textContent = routeBits.join(" · ");
+      main.append(routeEl);
+    }
+
+    // Stage completion summary
+    const stagesRow = document.createElement("div");
+    stagesRow.className = "trip-hub-stages";
+    stagesRow.setAttribute("aria-label", "Stage progress");
+    const decCounts = t.decision_counts || {};
+    for (const meta of HUB_STAGE_META) {
+      const isDone = meta.key === "schedule"
+        ? Number(t.schedule_count || 0) > 0
+        : Number(decCounts[meta.key] || 0) > 0;
+      const item = document.createElement("span");
+      item.className = `trip-hub-stage${isDone ? " is-done" : ""}`;
+      const lbl = document.createElement("span");
+      lbl.textContent = meta.label;
+      item.append(lbl);
+      if (isDone) item.append(tbIcon("check", "sm"));
+      stagesRow.append(item);
+    }
+    main.append(stagesRow);
+
+    // Travelers chips
+    const members = t.members || [];
+    if (members.length) {
+      const travelersRow = document.createElement("div");
+      travelersRow.className = "participant-chips trip-hub-travelers";
+      const visible = members.slice(0, 4);
+      for (const m of visible) {
+        const chip = document.createElement("span");
+        chip.className = "mini-chip";
+        chip.textContent = m.name || m.email;
+        chip.title = m.email;
+        travelersRow.append(chip);
+      }
+      if (members.length > visible.length) {
+        const extra = document.createElement("span");
+        extra.className = "mini-chip num";
+        extra.textContent = `+${members.length - visible.length}`;
+        travelersRow.append(extra);
+      }
+      main.append(travelersRow);
+    }
+
+    // Budget note
+    if (t.budget_notes) {
+      const budgetEl = document.createElement("p");
+      budgetEl.className = "trip-hub-budget muted-small";
+      budgetEl.textContent = t.budget_notes;
+      main.append(budgetEl);
+    }
+
+    // Flush Card Footer Actions
+    const planHref = `/plan/${encodeURIComponent(t.id)}`;
+    /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+    const primary = [
+      {
+        label: "Open",
+        icon: "arrow-right",
+        onClick: () => selectTrip(t.id, { pushHash: true }),
+      },
+    ];
+    /** @type {import("toolbox-ui").ActionMenuItem[]} */
+    const overflow = [];
+
+    if (isAdmin) {
+      overflow.push(
+        {
+          label: "Trip Settings",
+          icon: "edit",
+          onSelect: () => workspaceHandlers.openTripDialog(t),
+        },
+        {
+          label: "Pocket Plan",
+          icon: "external",
+          onSelect: () => window.location.assign(planHref),
+        },
+        { divider: true },
+        {
+          label: "Delete Trip",
+          icon: "trash",
+          tone: "danger",
+          onSelect: () => deleteTripById(t),
+        },
+      );
+    } else {
+      primary.push({
+        label: "Pocket Plan",
+        icon: "external",
+        onClick: () => window.location.assign(planHref),
+      });
+    }
+
+    const actionsBar = createCardActions({
+      ariaLabel: `Actions for ${t.title}`,
+      moreLabel: `More actions for ${t.title}`,
+      primary,
+      overflow,
+    });
+
+    card.append(main, actionsBar);
+    tripsHubGrid.append(card);
   }
 }
 
@@ -145,15 +381,27 @@ export async function selectTrip(tripId, { fromHash = null, pushHash = false } =
   state.pendingAttachments = [];
   clearStreamingControllers();
   state.completedTurnIds.clear();
-  renderTripList();
   try {
     state.tripDetail = await apiJson(`/api/trips/${encodeURIComponent(tripId)}`);
   } catch (err) {
-    showToast(err.message);
+    state.activeTripId = "";
+    state.tripDetail = null;
+    showToast(err.message, { tone: "danger" });
     return;
   }
-  const hashStage = fromHash?.stage && VALID_STAGES.has(fromHash.stage) ? fromHash.stage : "";
-  state.activeStage = hashStage || state.tripDetail.trip.current_stage || "destinations";
+
+  const tripStage = VALID_STAGES.has(state.tripDetail.trip?.current_stage)
+    ? state.tripDetail.trip.current_stage
+    : "destinations";
+  const hashStageRaw = fromHash?.stage || "";
+  if (hashStageRaw === "details") {
+    state.activeStage = tripStage;
+    state.activeTab = "details";
+  } else {
+    state.activeStage = VALID_STAGES.has(hashStageRaw) ? hashStageRaw : tripStage;
+    state.activeTab = state.activeStage;
+  }
+
   state.activeArtifactId = "";
   state.viewMode = "list";
   state.boardSort = "default";
@@ -175,7 +423,10 @@ export async function selectTrip(tripId, { fromHash = null, pushHash = false } =
     );
     if (matchedArt) {
       state.activeArtifactId = matchedArt.id;
-      if (!hashStage) state.activeStage = matchedArt.stage;
+      if (!VALID_STAGES.has(hashStageRaw) && hashStageRaw !== "details") {
+        state.activeStage = matchedArt.stage;
+        state.activeTab = matchedArt.stage;
+      }
       if (matchedArt.stage === "schedule") state.scheduleSubTab = `art:${matchedArt.id}`;
     }
   }
@@ -190,61 +441,120 @@ export async function selectTrip(tripId, { fromHash = null, pushHash = false } =
   }
 
   connectEventSource(tripId);
+  setHubLayoutMode(false);
   renderActiveTrip();
   resetBoardScroll();
   syncUrlHash({ replace: !pushHash });
 }
 
+export function setActiveTripTab(tab, { pushHash = false, resetScroll = true, preserveArtifactId = false } = {}) {
+  if (!state.tripDetail || !VALID_TABS.has(tab)) return;
+  state.activeTab = tab;
+
+  if (tab !== "details") {
+    state.activeStage = tab;
+    state.viewMode = "list";
+    state.boardSort = "default";
+    state.boardSortDir = "descending";
+    state.boardHideNo = false;
+    state.boardExpandedOptId = "";
+    if (!preserveArtifactId) {
+      if (tab === "schedule") {
+        const curArt = (state.tripDetail.artifacts || []).find((a) => a.id === state.activeArtifactId);
+        if (!curArt || curArt.stage !== "schedule") {
+          state.activeArtifactId = "";
+        }
+      } else {
+        const stageArt = (state.tripDetail.artifacts || []).find((a) => a.stage === tab);
+        state.activeArtifactId = stageArt ? stageArt.id : "";
+      }
+    }
+  }
+
+  const isDetails = tab === "details";
+  if (boardContent) boardContent.hidden = isDetails;
+  if (tripDetailsPanel) tripDetailsPanel.hidden = !isDetails;
+  if (pendingUpdatesHost) {
+    const hasPending = Boolean((state.tripDetail.pending_plan_updates || []).length);
+    pendingUpdatesHost.hidden = isDetails || !hasPending;
+  }
+
+  renderTripTabs();
+  renderSidebarArtifacts();
+  if (!isDetails) {
+    workspaceHandlers.renderBoardPane();
+  }
+  invalidateMapSize();
+  if (resetScroll) resetBoardScroll();
+  syncUrlHash({ replace: !pushHash });
+}
+
 export async function applyHashState() {
-  if (!state.me || !state.trips.length) return;
+  if (!state.me) return;
   const hash = readHashState();
-  if (hash.trip && hash.trip !== state.activeTripId && state.trips.some((t) => t.id === hash.trip)) {
+  if (!hash.trip) {
+    if (state.activeTripId) {
+      await showTripsHub({ replaceHash: false });
+    }
+    return;
+  }
+  if (hash.trip !== state.activeTripId && state.trips.some((t) => t.id === hash.trip)) {
     await selectTrip(hash.trip, { fromHash: hash, pushHash: false });
     return;
   }
   if (!state.tripDetail) return;
+
   let changed = false;
-  const nextStage = (hash.stage && VALID_STAGES.has(hash.stage))
-    ? hash.stage
-    : (state.tripDetail.trip?.current_stage || "destinations");
-  if (nextStage !== state.activeStage) {
-    state.activeStage = nextStage;
-    state.viewMode = "list";
-    changed = true;
-  }
-  if (state.activeStage === "schedule") {
-    const rawSub = hash.sub || "";
-    const validSub = ["timeline", "ideas", "map"].includes(rawSub) || rawSub.startsWith("art:");
-    const nextSub = validSub ? rawSub : "timeline";
-    if (nextSub !== state.scheduleSubTab) {
-      state.scheduleSubTab = nextSub;
-      changed = true;
-    }
-    const nextLayout = hash.layout === "spread" ? "spread" : "timeline";
-    if (nextLayout !== state.scheduleTimelineLayout) {
-      state.scheduleTimelineLayout = nextLayout;
-      changed = true;
-    }
-    const nextArtId = nextSub.startsWith("art:") ? nextSub.slice(4) : "";
-    if (nextArtId !== state.activeArtifactId) {
-      state.activeArtifactId = nextArtId;
+  const rawStage = hash.stage || "";
+  if (rawStage === "details") {
+    if (state.activeTab !== "details") {
+      state.activeTab = "details";
       changed = true;
     }
   } else {
-    const stageArts = (state.tripDetail.artifacts || []).filter((a) => a.stage === state.activeStage);
-    const matched = hash.board
-      ? stageArts.find((a) => a.slug === hash.board || a.id === hash.board)
-      : null;
-    const nextArtId = matched ? matched.id : (stageArts[0]?.id || "");
-    if (nextArtId !== state.activeArtifactId) {
-      state.activeArtifactId = nextArtId;
+    const fallbackStage = VALID_STAGES.has(state.tripDetail.trip?.current_stage)
+      ? state.tripDetail.trip.current_stage
+      : "destinations";
+    const nextStage = VALID_STAGES.has(rawStage) ? rawStage : fallbackStage;
+    if (nextStage !== state.activeStage || state.activeTab !== nextStage) {
+      state.activeStage = nextStage;
+      state.activeTab = nextStage;
+      state.viewMode = "list";
       changed = true;
     }
+    if (state.activeStage === "schedule") {
+      const rawSub = hash.sub || "";
+      const validSub = ["timeline", "ideas", "map"].includes(rawSub) || rawSub.startsWith("art:");
+      const nextSub = validSub ? rawSub : "timeline";
+      if (nextSub !== state.scheduleSubTab) {
+        state.scheduleSubTab = nextSub;
+        changed = true;
+      }
+      const nextLayout = hash.layout === "spread" ? "spread" : "timeline";
+      if (nextLayout !== state.scheduleTimelineLayout) {
+        state.scheduleTimelineLayout = nextLayout;
+        changed = true;
+      }
+      const nextArtId = nextSub.startsWith("art:") ? nextSub.slice(4) : "";
+      if (nextArtId !== state.activeArtifactId) {
+        state.activeArtifactId = nextArtId;
+        changed = true;
+      }
+    } else {
+      const stageArts = (state.tripDetail.artifacts || []).filter((a) => a.stage === state.activeStage);
+      const matched = hash.board
+        ? stageArts.find((a) => a.slug === hash.board || a.id === hash.board)
+        : null;
+      const nextArtId = matched ? matched.id : (stageArts[0]?.id || "");
+      if (nextArtId !== state.activeArtifactId) {
+        state.activeArtifactId = nextArtId;
+        changed = true;
+      }
+    }
   }
+
   if (changed) {
-    renderStageBar();
-    renderSidebarArtifacts();
-    workspaceHandlers.renderBoardPane();
+    setActiveTripTab(state.activeTab, { pushHash: false, resetScroll: false, preserveArtifactId: true });
   }
 }
 
@@ -261,19 +571,24 @@ export function connectEventSource(tripId) {
   state.eventSource = es;
 
   es.addEventListener("connected", () => {
-    liveSyncPill.textContent = "Live";
-    liveSyncPill.classList.remove("reconnecting");
+    if (liveSyncPill) {
+      liveSyncPill.textContent = "Live";
+      liveSyncPill.classList.remove("reconnecting");
+    }
   });
 
   es.onerror = () => {
-    liveSyncPill.textContent = "Reconnecting…";
-    liveSyncPill.classList.add("reconnecting");
+    if (liveSyncPill) {
+      liveSyncPill.textContent = "Reconnecting…";
+      liveSyncPill.classList.add("reconnecting");
+    }
   };
 
   es.addEventListener("access_revoked", () => {
     showToast("Your access to this trip was updated.");
     closeEventSource();
-    loadTrips();
+    state.activeTripId = "";
+    loadTrips("");
   });
 
   es.addEventListener("trip_updated", (ev) => {
@@ -282,8 +597,8 @@ export function connectEventSource(tripId) {
     state.tripDetail.trip = trip;
     const idx = state.trips.findIndex((t) => t.id === trip.id);
     if (idx >= 0) state.trips[idx] = trip;
-    renderTripList();
-    renderTripHeaderAndSidebar();
+    renderTripsHub();
+    renderTripHeaderAndDetails();
   });
 
   es.addEventListener("artifact_updated", (ev) => {
@@ -294,7 +609,7 @@ export function connectEventSource(tripId) {
     if (idx >= 0) list[idx] = artifact;
     else list.unshift(artifact);
     renderSidebarArtifacts();
-    workspaceHandlers.renderBoardPane();
+    if (state.activeTab !== "details") workspaceHandlers.renderBoardPane();
   });
 
   es.addEventListener("artifact_deleted", (ev) => {
@@ -303,7 +618,7 @@ export function connectEventSource(tripId) {
     state.tripDetail.artifacts = (state.tripDetail.artifacts || []).filter((a) => a.id !== artifact_id);
     if (state.activeArtifactId === artifact_id) state.activeArtifactId = "";
     renderSidebarArtifacts();
-    workspaceHandlers.renderBoardPane();
+    if (state.activeTab !== "details") workspaceHandlers.renderBoardPane();
   });
 
   es.addEventListener("comment_added", (ev) => {
@@ -312,7 +627,7 @@ export function connectEventSource(tripId) {
     const art = (state.tripDetail.artifacts || []).find((a) => a.id === artifact_id);
     if (art && !(art.comments || []).some((c) => c.id === comment.id)) {
       art.comments.push(comment);
-      workspaceHandlers.renderBoardPane();
+      if (state.activeTab !== "details") workspaceHandlers.renderBoardPane();
     }
   });
 
@@ -322,7 +637,7 @@ export function connectEventSource(tripId) {
     const art = (state.tripDetail.artifacts || []).find((a) => a.id === artifact_id);
     if (art) {
       art.comments = (art.comments || []).filter((c) => c.id !== comment_id);
-      workspaceHandlers.renderBoardPane();
+      if (state.activeTab !== "details") workspaceHandlers.renderBoardPane();
     }
   });
 
@@ -332,7 +647,7 @@ export function connectEventSource(tripId) {
     const art = (state.tripDetail.artifacts || []).find((a) => a.id === artifact_id);
     if (art) {
       art.approvals = approvals;
-      workspaceHandlers.renderBoardPane();
+      if (state.activeTab !== "details") workspaceHandlers.renderBoardPane();
     }
   });
 
@@ -383,79 +698,66 @@ export function connectEventSource(tripId) {
 
 export function applyScheduleBundle(bundle) {
   if (!state.tripDetail) return;
+  const tripEntry = state.trips.find((t) => t.id === state.activeTripId);
   if (bundle.legs) {
     state.tripDetail.legs = bundle.legs;
-    const tripEntry = state.trips.find((t) => t.id === state.activeTripId);
+    if (tripEntry) tripEntry.legs_preview = bundle.legs;
+  }
+  if (bundle.decisions) {
+    state.tripDetail.decisions = bundle.decisions;
     if (tripEntry) {
-      tripEntry.legs_preview = bundle.legs;
-      renderTripList();
+      const counts = {};
+      for (const d of bundle.decisions) {
+        counts[d.stage] = (counts[d.stage] || 0) + 1;
+      }
+      tripEntry.decision_counts = counts;
     }
   }
-  if (bundle.decisions) state.tripDetail.decisions = bundle.decisions;
-  if (bundle.schedule_items) state.tripDetail.schedule_items = bundle.schedule_items;
+  if (bundle.schedule_items) {
+    state.tripDetail.schedule_items = bundle.schedule_items;
+    if (tripEntry) {
+      tripEntry.schedule_count = bundle.schedule_items.filter(
+        (it) => it.day_date || it.day_index !== null,
+      ).length;
+    }
+  }
   if (bundle.days) state.tripDetail.days = bundle.days;
   if (bundle.ideas_pool) state.tripDetail.ideas_pool = bundle.ideas_pool;
   if (bundle.cost_rollup) state.tripDetail.cost_rollup = bundle.cost_rollup;
-  renderTripHeaderAndSidebar();
-  renderStageBar();
-  workspaceHandlers.renderBoardPane();
+  renderTripHeaderAndDetails();
+  renderTripTabs();
+  if (state.activeTab !== "details") workspaceHandlers.renderBoardPane();
 }
 
-// ── Active Trip, Sidebar, Pending Updates & Uploads Rendering ───────────
+// ── Active Trip Rendering (Detail Workspace) ────────────────────────────
 
 export function renderActiveTrip() {
   const detail = state.tripDetail;
   if (!detail) {
-    setBoardExpanded(false, { persist: false });
-    topbarEl?.classList.remove("has-active-trip");
-    activeTripTitleEl.textContent = "";
-    stageBar.hidden = true;
-    mobileStageBar.hidden = true;
-    sidebarActiveGroup.hidden = true;
-    chatBar.hidden = true;
-    chatScroll.hidden = true;
-    composerForm.hidden = true;
-    chatEmptyState.hidden = false;
-    boardPaneBar.hidden = true;
-    boardEmpty.hidden = false;
-    pendingUpdatesHost.hidden = true;
-    pendingUpdatesHost.replaceChildren();
-    boardContent.hidden = true;
-    offlinePlanLink.href = "/plan";
+    showTripsHub({ replaceHash: true });
     return;
   }
 
-  try {
-    setBoardExpanded(localStorage.getItem(EXPANDED_STORAGE_KEY) === "1", { persist: false });
-  } catch {
-    setBoardExpanded(false, { persist: false });
-  }
-
   topbarEl?.classList.add("has-active-trip");
-  stageBar.hidden = false;
-  mobileStageBar.hidden = false;
-  sidebarActiveGroup.hidden = false;
-  chatBar.hidden = false;
-  chatScroll.hidden = false;
-  composerForm.hidden = false;
-  chatEmptyState.hidden = true;
-  boardPaneBar.hidden = false;
-  boardEmpty.hidden = true;
-  boardContent.hidden = false;
+  if (tripsHubView) tripsHubView.hidden = true;
+  if (tripWorkspaceView) tripWorkspaceView.hidden = false;
 
   const planUrl = `/plan/${encodeURIComponent(detail.trip.id)}`;
-  offlinePlanLink.href = planUrl;
+  if (offlinePlanLink) {
+    offlinePlanLink.href = planUrl;
+    offlinePlanLink.hidden = false;
+  }
 
-  renderTripHeaderAndSidebar();
-  renderStageBar();
+  renderTripHeaderAndDetails();
   renderTurns();
   renderPendingAttachments();
   renderPendingUpdates();
-  workspaceHandlers.renderBoardPane();
+  setActiveTripTab(state.activeTab, { pushHash: false, resetScroll: false, preserveArtifactId: true });
   updateRunningState(detail.active_turn);
 }
 
 export function renderPendingUpdates() {
+  if (!pendingUpdatesHost) return;
   pendingUpdatesHost.replaceChildren();
   pendingUpdatesHost.classList.remove("is-mobile-expanded");
   const detail = state.tripDetail;
@@ -526,16 +828,14 @@ export function renderPendingUpdates() {
           state.tripDetail.pending_plan_updates = res.pending_plan_updates || [];
           if (res.trip) state.tripDetail.trip = res.trip;
           applyScheduleBundle(res);
-          if (res.applied?.current_stage) {
-            state.activeStage = res.applied.current_stage;
-            renderStageBar();
-            workspaceHandlers.renderBoardPane();
+          if (res.applied?.current_stage && VALID_STAGES.has(res.applied.current_stage)) {
+            setActiveTripTab(res.applied.current_stage, { pushHash: false, resetScroll: false });
           }
           renderPendingUpdates();
-          showToast(`Applied: ${res.applied?.summary || "trip update"}`);
+          showToast(`Applied: ${res.applied?.summary || "trip update"}`, { tone: "ok" });
         } catch (err) {
           approveBtn.disabled = false;
-          showToast(err.message);
+          showToast(err.message, { tone: "danger" });
         }
       });
 
@@ -552,10 +852,9 @@ export function renderPendingUpdates() {
           );
           state.tripDetail.pending_plan_updates = res.pending_plan_updates || [];
           renderPendingUpdates();
-          showToast("Pending update dismissed.");
         } catch (err) {
           dismissBtn.disabled = false;
-          showToast(err.message);
+          showToast(err.message, { tone: "danger" });
         }
       });
       actions.append(approveBtn, dismissBtn);
@@ -625,16 +924,16 @@ export function renderPendingUpdates() {
     cardsWrap.append(card);
   }
   pendingUpdatesHost.append(cardsWrap);
-  pendingUpdatesHost.hidden = false;
+  pendingUpdatesHost.hidden = state.activeTab === "details";
 }
 
 export function renderTripCostSummary() {
   if (!boardCostChip) return;
   const rollup = state.tripDetail?.cost_rollup || {};
   const entries = Object.entries(rollup).filter(([, totals]) => Number(totals?.total || 0) > 0);
-  // On Stage 4 desktop, the schedule header renders the full category breakdown;
+  // On Stage 4, the schedule header renders the full category breakdown;
   // hide #board-cost-chip there so trip cost appears once per screen.
-  if (!entries.length || state.activeStage === "schedule") {
+  if (!entries.length || (state.activeTab !== "details" && state.activeStage === "schedule")) {
     boardCostChip.hidden = true;
     boardCostChip.textContent = "";
     boardCostChip.title = "";
@@ -647,64 +946,110 @@ export function renderTripCostSummary() {
   boardCostChip.hidden = false;
 }
 
-export function renderTripHeaderAndSidebar() {
+export function renderTripHeaderAndDetails() {
   const trip = state.tripDetail?.trip;
   if (!trip) return;
-  activeTripTitleEl.textContent = trip.title;
-  sidebarTripName.textContent = trip.title;
   const legs = state.tripDetail?.legs || [];
   const days = state.tripDetail?.days || [];
   const firstStart = legs.find((l) => l.start_date)?.start_date || days.find((d) => d.day_date)?.day_date || "";
   const lastEnd = [...legs].reverse().find((l) => l.end_date)?.end_date || [...days].reverse().find((d) => d.day_date)?.day_date || "";
   const dateRange = formatDateRange(firstStart, lastEnd);
   const timing = getTripTimingStatus({ days, legs });
-  sidebarTripMeta.textContent = [
-    dateRange,
-    timing ? timing.longLabel : "",
-    trip.home_origin ? `From ${trip.home_origin}` : "",
-    trip.budget_notes,
-  ].filter(Boolean).join(" · ");
+  const members = trip.members || [];
+  const travelerCount = members.length;
+  const travelerLabel = travelerCount > 0 ? `${travelerCount} ${travelerCount === 1 ? "traveler" : "travelers"}` : "";
+
+  if (activeTripTitleEl) activeTripTitleEl.textContent = trip.title;
+  if (tripContextMetaEl) {
+    const contextBits = [
+      dateRange,
+      travelerLabel,
+      !dateRange && trip.home_origin ? `From ${trip.home_origin}` : "",
+    ].filter(Boolean);
+    tripContextMetaEl.textContent = contextBits.join(" · ");
+    tripContextMetaEl.hidden = !contextBits.length;
+  }
+
+  if (sidebarTripName) sidebarTripName.textContent = trip.title;
+  if (sidebarTripMeta) {
+    sidebarTripMeta.textContent = [
+      dateRange,
+      timing ? timing.longLabel : "",
+      trip.home_origin ? `From ${trip.home_origin}` : "",
+      trip.budget_notes,
+    ].filter(Boolean).join(" · ");
+  }
+  if (detailsTripDesc) {
+    detailsTripDesc.textContent = trip.description || "";
+    detailsTripDesc.hidden = !trip.description;
+  }
   renderTripCostSummary();
 
-  sidebarParticipants.replaceChildren();
-  for (const m of trip.members || []) {
-    const chip = document.createElement("span");
-    chip.className = "mini-chip";
-    chip.textContent = m.name || m.email;
-    chip.title = m.email;
-    sidebarParticipants.append(chip);
-  }
-  if (!(trip.members || []).length) {
-    const chip = document.createElement("span");
-    chip.className = "muted-small";
-    chip.textContent = "Admin only (no members invited yet)";
-    sidebarParticipants.append(chip);
+  if (sidebarParticipants) {
+    sidebarParticipants.replaceChildren();
+    for (const m of members) {
+      const chip = document.createElement("span");
+      chip.className = "mini-chip";
+      chip.textContent = m.name || m.email;
+      chip.title = m.email;
+      sidebarParticipants.append(chip);
+    }
+    if (!members.length) {
+      const chip = document.createElement("span");
+      chip.className = "muted-small";
+      chip.textContent = "Admin only (no members invited yet)";
+      sidebarParticipants.append(chip);
+    }
   }
 
   renderSidebarArtifacts();
   renderUploads();
 }
 
-export function renderStageBar() {
+export function renderTripTabs() {
   const detail = state.tripDetail;
   if (!detail) return;
   const decidedStages = new Set((detail.decisions || []).map((d) => d.stage));
   const hasSchedule = (detail.schedule_items || []).some((it) => it.day_date || it.day_index !== null);
 
-  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".stage-pill"))) {
-    const st = btn.dataset.stage;
-    btn.classList.toggle("active", st === state.activeStage);
-    const isDecided = st === "schedule" ? hasSchedule : decidedStages.has(st);
-    btn.classList.toggle("decided", isDecided);
-    const statusEl = btn.querySelector(`[data-stage-status="${st}"]`);
-    if (statusEl) {
-      statusEl.replaceChildren(...(isDecided ? [tbIcon("check", "sm")] : []));
+  if (tripTabsBar) {
+    for (const btn of /** @type {NodeListOf<HTMLElement>} */ (tripTabsBar.querySelectorAll("[data-trip-tab]"))) {
+      const tab = btn.dataset.tripTab || "";
+      const isActive = tab === state.activeTab;
+      btn.setAttribute("aria-selected", String(isActive));
+      btn.classList.toggle("active", isActive);
+      const isDone = tab === "schedule" ? hasSchedule : decidedStages.has(tab);
+      const checkEl = btn.querySelector(`[data-tab-check="${tab}"]`);
+      if (checkEl) {
+        checkEl.classList.toggle("is-done", isDone);
+        checkEl.replaceChildren(...(isDone ? [tbIcon("check", "sm")] : []));
+      }
+      if (isActive && typeof btn.scrollIntoView === "function") {
+        btn.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
     }
   }
+
+  if (mobileBottomNav) {
+    for (const btn of /** @type {NodeListOf<HTMLElement>} */ (mobileBottomNav.querySelectorAll("[data-trip-tab]"))) {
+      const tab = btn.dataset.tripTab || "";
+      const isActive = tab === state.activeTab;
+      btn.classList.toggle("active", isActive);
+      if (isActive) btn.setAttribute("aria-current", "page");
+      else btn.removeAttribute("aria-current");
+      const isDone = tab === "schedule" ? hasSchedule : decidedStages.has(tab);
+      const checkEl = btn.querySelector(`[data-mobile-check="${tab}"]`);
+      if (checkEl) {
+        checkEl.classList.toggle("is-done", isDone);
+      }
+    }
+  }
+
   renderTripCostSummary();
 }
 
 export function renderSidebarArtifacts() {
+  if (!sidebarArtifactList) return;
   sidebarArtifactList.replaceChildren();
   const arts = state.tripDetail?.artifacts || [];
   if (!arts.length) {
@@ -718,24 +1063,18 @@ export function renderSidebarArtifacts() {
     const li = document.createElement("li");
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = `sidebar-art-btn ${a.id === state.activeArtifactId ? "active" : ""}`;
+    btn.className = `sidebar-art-btn ${a.id === state.activeArtifactId && state.activeTab === a.stage ? "active" : ""}`;
     const strong = document.createElement("strong");
     strong.textContent = a.title;
     const sub = document.createElement("span");
     sub.className = "trip-item-sub";
-    sub.textContent = `${a.stage} · v${a.version}`;
+    sub.textContent = `${STAGE_BADGE_LABELS[a.stage] || a.stage} · v${a.version}`;
     btn.append(strong, sub);
     btn.addEventListener("click", () => {
-      state.activeStage = a.stage;
       state.activeArtifactId = a.id;
       if (a.stage === "schedule") state.scheduleSubTab = `art:${a.id}`;
-      closeDrawer();
-      setMobilePanel("board");
-      renderStageBar();
-      renderSidebarArtifacts();
-      workspaceHandlers.renderBoardPane();
-      resetBoardScroll();
-      syncUrlHash({ replace: false });
+      closeChatDrawerIfMobile();
+      setActiveTripTab(a.stage, { pushHash: true, resetScroll: true, preserveArtifactId: true });
     });
     li.append(btn);
     sidebarArtifactList.append(li);
@@ -743,6 +1082,7 @@ export function renderSidebarArtifacts() {
 }
 
 export function renderUploads() {
+  if (!uploadListEl) return;
   uploadListEl.replaceChildren();
   const uploads = state.tripDetail?.uploads || [];
   if (!uploads.length) {
@@ -796,7 +1136,7 @@ export function renderUploads() {
           body: JSON.stringify({ offline_include: !u.offline_include }),
         });
       } catch (err) {
-        showToast(err.message);
+        showToast(err.message, { tone: "danger" });
       }
     });
 

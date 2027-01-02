@@ -573,7 +573,7 @@ function makeEl(tag = "div", id = "") {{
 
 const byId = new Map();
 const idTags = [
-  ["auth-view", "main"],
+  ["auth-view", "div"],
   ["app-shell", "div"],
   ["suite-menu", "div"],
   ["workspace-main", "main"],

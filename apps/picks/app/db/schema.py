@@ -64,6 +64,7 @@ _HOURS_MINS_RE = re.compile(
 _MINS_ONLY_RE = re.compile(r"(\d+)\s*(?:m|min|mins|minute|minutes)\b", re.IGNORECASE)
 _PAGES_RE = re.compile(r"(\d[\d,]*)\s*(?:pp\.?|pages?|p\.?)\b", re.IGNORECASE)
 _PLAIN_INT_RE = re.compile(r"^\s*~?\s*(\d[\d,]*)\s*$")
+_UNDER_PLAIN_INT_RE = re.compile(r"\b(?:under|below|max|<=?)\s*(\d[\d,]*)\b", re.IGNORECASE)
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS library_items (
@@ -342,6 +343,25 @@ def parse_length_value(raw: Any, medium: str = "book") -> int | None:
     if plain:
         val = int(plain.group(1).replace(",", ""))
         return val if val > 0 else None
+    return None
+
+
+def parse_length_refiner_limit(raw: Any, medium: str = "book") -> int | None:
+    """Parse an Explore length refiner (e.g. 'Under 2h', 'Under 250 pp.', 'Short & tight') into a numeric cap."""
+    text = " ".join(str(raw or "").split()).strip()
+    if not text:
+        return None
+    direct = parse_length_value(text, medium)
+    if direct is not None:
+        return direct
+    under_match = _UNDER_PLAIN_INT_RE.search(text)
+    if under_match:
+        val = int(under_match.group(1).replace(",", ""))
+        if val > 0:
+            return val
+    low = text.casefold()
+    if any(tok in low for tok in ("short", "tight", "quick", "brief")):
+        return 120 if medium == "movie" else 250
     return None
 
 

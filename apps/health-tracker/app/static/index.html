@@ -62,7 +62,7 @@
       <progress id="app-busy-bar" class="busy-progress-bar app-busy-bar" aria-label="Working" hidden></progress>
     </header>
 
-    <div id="workspace-layout" class="workspace-layout">
+    <div id="workspace-layout" class="workspace-layout advisor-collapsed">
       <!-- Collapsible & Resizable Left AI Health Advisor Pane -->
       <aside id="advisor-pane" class="advisor-pane no-print" aria-label="AI Health Advisor">
         <div class="advisor-head">
@@ -89,12 +89,7 @@
 
         <div id="advisor-messages" class="chat-messages advisor-messages" aria-live="polite"></div>
 
-        <div id="advisor-prompts" class="advisor-prompts tb-chip-bar h-scroll-fade">
-          <button type="button" id="advisor-checkin-btn" class="tb-chip" data-quick-prompt="Review my day against my 14-day rhythm, clinical goals, medications, and custom trackers. Keep it brief and practical, and only include an Apply card if something should be logged or updated."><span>Review my day</span></button>
-          <button type="button" class="tb-chip" data-quick-prompt="What helps or hurts my sleep most across my logs, caffeine, alcohol, activity, and bedtime supplements?"><span>Improve sleep</span></button>
-          <button type="button" class="tb-chip" data-quick-prompt="Review my weight, meals, and activity. What practical changes could improve my trend?"><span>Lose weight faster</span></button>
-          <button type="button" class="tb-chip" data-quick-prompt="Compare my AM/PM blood pressure against sodium, activity, alcohol, sleep, and meds. What stands out?"><span>BP drivers</span></button>
-        </div>
+        <div id="advisor-prompts" class="advisor-prompts"></div>
 
         <form id="advisor-form" class="chat-composer advisor-composer" autocomplete="off" aria-label="Ask AI Health Advisor">
           <label for="advisor-input" class="visually-hidden">Ask the AI Health Advisor</label>
@@ -482,7 +477,7 @@
                 <span class="label-short">+ Add Med</span>
               </button>
             </div>
-            <div class="tb-chip-bar h-scroll-fade" id="meds-kind-filters" role="group" aria-label="Filter regimen">
+            <div class="tb-chip-bar" id="meds-kind-filters" role="group" aria-label="Filter regimen">
               <button type="button" class="tb-chip" data-med-filter="all" aria-pressed="true"><span>Active</span></button>
               <button type="button" class="tb-chip" data-med-filter="supplement" aria-pressed="false"><span>Supplements</span></button>
               <button type="button" class="tb-chip" data-med-filter="medication" aria-pressed="false"><span>Medications</span></button>
@@ -902,7 +897,7 @@
             <label for="if-lag">Outcome Timing</label>
             <select id="if-lag" name="outcome_lag_days" autocomplete="off" data-1p-ignore="true">
               <option value="0">Same-day (0d)</option>
-              <option value="1">Next-morning / overnight (+1d lag)</option>
+              <option value="1">Next morning (+1d lag)</option>
             </select>
           </div>
           <div class="field" id="if-days-wrap">
@@ -1137,8 +1132,8 @@
               <input id="lf-date" name="test_date" type="date" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             </div>
             <div class="field">
-              <label for="lf-panel">Panel</label>
-              <input id="lf-panel" name="panel_name" type="text" value="Lipid Panel" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <label id="lf-panel-label" for="lf-panel">Panel</label>
+              <input id="lf-panel" name="panel_name" type="text" value="Lipid Panel" aria-labelledby="lf-panel-label" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             </div>
             <div class="field field-full">
               <label for="lf-bio">Biomarker</label>

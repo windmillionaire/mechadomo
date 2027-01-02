@@ -247,9 +247,36 @@ export function renderEventsTimeline() {
     () => {
       wrap.replaceChildren();
       if (!state.events.length) {
+        const f = state.eventFilters || {};
+        const hasFilter = Boolean(
+          f.month ||
+            f.city ||
+            f.area ||
+            f.neighborhood ||
+            f.category ||
+            (f.status && f.status !== "all") ||
+            f.rating ||
+            f.tag ||
+            f.recommended_by ||
+            String(f.q || "").trim(),
+        );
         const empty = document.createElement("div");
         empty.className = "empty-state";
-        empty.textContent = "No matching events in this window.";
+        const msg = document.createElement("p");
+        if (hasFilter || (f.window && f.window !== "active")) {
+          msg.textContent = "No matching events in this window.";
+          empty.append(msg);
+        } else {
+          msg.textContent = "No upcoming events saved yet.";
+          const addBtn = document.createElement("button");
+          addBtn.type = "button";
+          addBtn.className = "btn btn-primary btn-sm";
+          const sp = document.createElement("span");
+          sp.textContent = "Add Event";
+          addBtn.append(tbIcon("plus", "sm"), sp);
+          addBtn.addEventListener("click", () => appHooks.openAddDialog({ kindHint: "event" }));
+          empty.append(msg, addBtn);
+        }
         wrap.append(empty);
         return;
       }

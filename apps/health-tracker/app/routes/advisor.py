@@ -36,6 +36,7 @@ from app.routes.deps import (
     get_push,
     get_settings,
     get_suite_prefs_db,
+    sanitize_user_ai_error,
     user_tz,
 )
 from app.routes.schemas import DailyCheckinRequest, ThreadCreateRequest
@@ -70,6 +71,7 @@ class _HealthRunnerProxy(ToolboxAgentRunner):
         return False
 
     async def stream_turn(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        error_context = str(kwargs.pop("error_context", "advisor") or "advisor")
         target = self._target()
         has_stream = hasattr(target, "stream_turn") and callable(target.stream_turn)
         patched_run_turn = "run_turn" in getattr(target, "__dict__", {})
@@ -78,28 +80,40 @@ class _HealthRunnerProxy(ToolboxAgentRunner):
             if not isinstance(target, ToolboxAgentRunner):
                 stream_kwargs.pop("fallback_prompt", None)
             acc_clean = ""
-            async for ev in target.stream_turn(**stream_kwargs):
-                etype = ev.get("type")
-                if etype == "text_delta":
-                    chunk = str(ev.get("text") or "")
-                    if chunk:
-                        acc_clean += chunk
-                        yield {"type": "delta", "text": chunk, "content": acc_clean}
-                elif etype in {"tool_start", "tool_end"}:
-                    yield {"type": "step", "step": ev.get("step") or ev}
-                elif etype == "done":
-                    raw_props = [
-                        p
-                        for p in (ev.get("proposals") or [])
-                        if isinstance(p, dict) and p.get("action") in ALLOWED_HEALTH_PROPOSAL_ACTIONS
-                    ]
-                    yield {
-                        **ev,
-                        "clean_text": str(ev.get("clean_text") if ev.get("clean_text") is not None else acc_clean),
-                        "proposals": raw_props,
-                    }
-                else:
-                    yield ev
+            try:
+                async for ev in target.stream_turn(**stream_kwargs):
+                    etype = ev.get("type")
+                    if etype == "text_delta":
+                        chunk = str(ev.get("text") or "")
+                        if chunk:
+                            acc_clean += chunk
+                            yield {"type": "delta", "text": chunk, "content": acc_clean}
+                    elif etype in {"tool_start", "tool_end"}:
+                        yield {"type": "step", "step": ev.get("step") or ev}
+                    elif etype == "error":
+                        safe_msg = sanitize_user_ai_error(
+                            ev.get("error") or ev.get("message") or "",
+                            context=error_context,
+                        )
+                        yield {"type": "error", "error": safe_msg, "message": safe_msg}
+                    elif etype == "done":
+                        raw_props = [
+                            p
+                            for p in (ev.get("proposals") or [])
+                            if isinstance(p, dict) and p.get("action") in ALLOWED_HEALTH_PROPOSAL_ACTIONS
+                        ]
+                        yield {
+                            **ev,
+                            "clean_text": str(ev.get("clean_text") if ev.get("clean_text") is not None else acc_clean),
+                            "proposals": raw_props,
+                        }
+                    else:
+                        yield ev
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                safe_msg = sanitize_user_ai_error(exc, context=error_context)
+                yield {"type": "error", "error": safe_msg, "message": safe_msg}
             return
 
         # Backwards-compatible adapter for unit-test FakeRunner classes implementing run_turn()
@@ -120,18 +134,30 @@ class _HealthRunnerProxy(ToolboxAgentRunner):
             "effort": kwargs.get("effort", "high"),
             "active_tab": kwargs.get("active_tab", ""),
         }
-        async for ev in target.run_turn(**run_kwargs):
-            etype = ev.get("type")
-            if etype == "delta":
-                safe_content, prop_ev = sanitizer.feed_snapshot(ev.get("content") or "")
-                yield {"type": "delta", "content": safe_content}
-                if prop_ev:
-                    yield {"type": "proposal_building", **prop_ev}
-            elif etype == "done":
-                clean_md, raw_props = extract_proposals_from_response(ev.get("content") or "")
-                yield {**ev, "clean_text": clean_md, "proposals": raw_props}
-            else:
-                yield ev
+        try:
+            async for ev in target.run_turn(**run_kwargs):
+                etype = ev.get("type")
+                if etype == "delta":
+                    safe_content, prop_ev = sanitizer.feed_snapshot(ev.get("content") or "")
+                    yield {"type": "delta", "content": safe_content}
+                    if prop_ev:
+                        yield {"type": "proposal_building", **prop_ev}
+                elif etype == "error":
+                    safe_msg = sanitize_user_ai_error(
+                        ev.get("error") or ev.get("message") or "",
+                        context=error_context,
+                    )
+                    yield {"type": "error", "error": safe_msg, "message": safe_msg}
+                elif etype == "done":
+                    clean_md, raw_props = extract_proposals_from_response(ev.get("content") or "")
+                    yield {**ev, "clean_text": clean_md, "proposals": raw_props}
+                else:
+                    yield ev
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            safe_msg = sanitize_user_ai_error(exc, context=error_context)
+            yield {"type": "error", "error": safe_msg, "message": safe_msg}
 
 
 def _make_proposal_ctx(request: Request, user: dict[str, Any]) -> HealthProposalContext:
@@ -375,32 +401,39 @@ async def generate_weekly_review(
         return review, saved_props, proposal_thread_id, used_model
 
     async def _stream() -> AsyncIterator[str]:
-        async for ev in proxy.stream_turn(
-            scope_id=f"{uid}:review",
-            turn_id=turn_id,
-            user_id=uid,
-            user_role=user["role"],
-            workspace_dir=ws,
-            prompt=prompt,
-            model=model,
-            effort=effort,
-            active_tab="trends",
-            user_suite_notes=suite_notes,
-        ):
-            if ev["type"] == "done":
-                review, saved_props, proposal_thread_id, used_model = await asyncio.to_thread(_persist_done, ev)
-                yield format_sse_event(
-                    {
-                        "type": "done",
-                        "review": review,
-                        "proposals": saved_props,
-                        "proposal_thread_id": proposal_thread_id,
-                        "model": used_model,
-                        "duration_seconds": ev.get("duration_seconds", 0),
-                    }
-                )
-            else:
-                yield format_sse_event(ev)
+        try:
+            async for ev in proxy.stream_turn(
+                scope_id=f"{uid}:review",
+                turn_id=turn_id,
+                user_id=uid,
+                user_role=user["role"],
+                workspace_dir=ws,
+                prompt=prompt,
+                model=model,
+                effort=effort,
+                active_tab="trends",
+                user_suite_notes=suite_notes,
+                error_context="weekly_review",
+            ):
+                if ev["type"] == "done":
+                    review, saved_props, proposal_thread_id, used_model = await asyncio.to_thread(_persist_done, ev)
+                    yield format_sse_event(
+                        {
+                            "type": "done",
+                            "review": review,
+                            "proposals": saved_props,
+                            "proposal_thread_id": proposal_thread_id,
+                            "model": used_model,
+                            "duration_seconds": ev.get("duration_seconds", 0),
+                        }
+                    )
+                else:
+                    yield format_sse_event(ev)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            safe_msg = sanitize_user_ai_error(exc, context="weekly_review")
+            yield format_sse_event({"type": "error", "error": safe_msg, "message": safe_msg})
 
     return StreamingResponse(
         _stream(),

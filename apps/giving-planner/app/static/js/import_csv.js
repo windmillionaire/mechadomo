@@ -386,7 +386,7 @@ export function renderImportHistory() {
 
     const th = document.createElement("th");
     th.scope = "row";
-    th.className = "num";
+    th.className = "tnum";
     th.textContent = _formatImportedAt(b.imported_at);
 
     const tdFile = document.createElement("td");

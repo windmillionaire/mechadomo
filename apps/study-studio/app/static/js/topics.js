@@ -3,6 +3,7 @@ import {
   closeActionMenu,
   closeDialog,
   confirmDialog,
+  createCardActions,
   createQueryEpoch,
   flushPendingUndoCommits,
   showToast,
@@ -25,10 +26,11 @@ import {
   closePopover,
   els,
   getActiveTutorMode,
-  setArtifactPaneCollapsed,
-  setDrawerOpen,
+  openTutorChat,
   setMobileView,
+  setWorkspaceTab,
   syncComposerBusyControls,
+  syncTutorForTopicEntry,
   syncTutorModeControls,
   updateComposerPlaceholder,
 } from "./dom.js";
@@ -259,8 +261,16 @@ function renderTopicFilterBar() {
 }
 
 export function renderTopicList() {
+  closeActionMenu();
   renderTopicFilterBar();
+  const hasAnyTopics = state.topics.length > 0;
+  if (els.hubToolbar) els.hubToolbar.hidden = !hasAnyTopics;
+  if (els.emptyState) els.emptyState.hidden = hasAnyTopics;
+  if (els.topicList) els.topicList.hidden = !hasAnyTopics;
+
   els.topicList.replaceChildren();
+  if (!hasAnyTopics) return;
+
   const query = String(state.topicSearchQuery || "").trim().toLowerCase();
   const hasFacetFilter = Boolean(state.topicLevelFilter || state.topicCourseFilter);
   const filtered = filterTopicsList(state.topics, {
@@ -279,8 +289,9 @@ export function renderTopicList() {
     );
     if (!hasRemoteHits) {
       const emptyLi = document.createElement("li");
-      emptyLi.className = "sidebar-empty-hint topic-filter-empty";
+      emptyLi.className = "card topic-filter-empty-card";
       const txt = document.createElement("span");
+      txt.className = "muted";
       txt.textContent = state.searchResults?.loading ? "Searching…" : "No matching topics";
       emptyLi.append(txt);
       if (hasFacetFilter) {
@@ -301,75 +312,162 @@ export function renderTopicList() {
   }
 
   const total = filtered.length;
-  let visible = (query || hasFacetFilter || state.showAllTopics)
+  const visible = (query || hasFacetFilter || state.showAllTopics)
     ? filtered
     : filtered.slice(0, VISIBLE_TOPICS_LIMIT);
-  if (!query && !hasFacetFilter && !state.showAllTopics && state.activeTopicId && !visible.some((t) => t.id === state.activeTopicId)) {
-    const active = filtered.find((t) => t.id === state.activeTopicId);
-    if (active) visible = [...visible, active];
-  }
 
   for (const t of visible) {
     const li = document.createElement("li");
-    li.className = "topic-row" + (t.id === state.activeTopicId ? " active" : "");
+    li.className = "topic-card" + (t.id === state.activeTopicId ? " active" : "");
 
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "topic-item";
+    const body = document.createElement("div");
+    body.className = "topic-card-body";
+
+    const metaRow = document.createElement("div");
+    metaRow.className = "topic-card-meta";
+
+    const badgesWrap = document.createElement("div");
+    badgesWrap.className = "topic-card-badges";
+
     const levelShort = formatShortStudyLevelLabel(t.level);
-    const countsLabel = formatTopicCountsLabel(t.turn_count, t.upload_count);
-    btn.title = [t.title, levelShort, countsLabel, t.description].filter(Boolean).join(" — ");
+    if (levelShort) {
+      const lvlTag = document.createElement("span");
+      lvlTag.className = "badge topic-level-tag";
+      lvlTag.textContent = levelShort;
+      badgesWrap.append(lvlTag);
+    }
 
-    const topRow = document.createElement("span");
-    topRow.className = "topic-item-top";
+    const gradedCount = Number(t.graded_test_count || 0);
+    if (gradedCount > 0 && t.practice_test_avg !== null && t.practice_test_avg !== undefined) {
+      const avg = Math.max(0, Math.min(100, Number(t.practice_test_avg)));
+      const masteryBadge = document.createElement("span");
+      const toneCls = avg >= 80 ? "badge-ok" : avg >= 60 ? "badge-warm" : "badge-danger";
+      masteryBadge.className = `badge ${toneCls} num`;
+      masteryBadge.textContent = gradedCount === 1 ? `Score ${avg}%` : `Avg ${avg}%`;
+      badgesWrap.append(masteryBadge);
+    }
 
-    const titleSpan = document.createElement("span");
-    titleSpan.className = "topic-title";
-    titleSpan.textContent = t.title;
-    topRow.append(titleSpan);
+    const openMistakes = Number(t.open_mistakes_count || 0);
+    if (openMistakes > 0) {
+      const errBadge = document.createElement("span");
+      errBadge.className = "badge badge-warm num";
+      errBadge.textContent = `${openMistakes} open`;
+      errBadge.title = `${openMistakes} open Error Log item${openMistakes === 1 ? "" : "s"}`;
+      badgesWrap.append(errBadge);
+    }
+
+    const pinnedCount = Number(t.pinned_count || 0);
+    if (pinnedCount > 0) {
+      const pinBadge = document.createElement("span");
+      pinBadge.className = "badge num";
+      const pinTxt = document.createElement("span");
+      pinTxt.textContent = `${pinnedCount} pinned`;
+      pinBadge.append(tbIcon("pin", "sm"), pinTxt);
+      badgesWrap.append(pinBadge);
+    }
+
+    metaRow.append(badgesWrap);
 
     const timeText = formatRelativeTime(t.updated_at || t.created_at);
     if (timeText) {
       const timeSpan = document.createElement("span");
       timeSpan.className = "topic-time num";
       timeSpan.textContent = timeText;
-      topRow.append(timeSpan);
+      metaRow.append(timeSpan);
     }
 
-    const metaRow = document.createElement("span");
-    metaRow.className = "topic-item-meta";
-    if (levelShort) {
-      const lvlTag = document.createElement("span");
-      lvlTag.className = "topic-level-tag";
-      lvlTag.textContent = levelShort;
-      metaRow.append(lvlTag);
+    // Keep the open-topic button as the FIRST <button> inside the card so keyboard & smoke flows click it cleanly
+    const heading = document.createElement("h3");
+    heading.className = "topic-card-title-wrap";
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.className = "topic-card-open";
+    openBtn.dataset.topicId = t.id;
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "topic-title";
+    titleSpan.textContent = t.title;
+    openBtn.append(titleSpan);
+    openBtn.addEventListener("click", () => {
+      void selectTopic(t.id, { pushHistory: true });
+    });
+    heading.append(openBtn);
+
+    body.append(metaRow, heading);
+
+    const descText = String(t.description || "").trim();
+    if (descText) {
+      const descP = document.createElement("p");
+      descP.className = "topic-card-desc";
+      descP.textContent = descText;
+      body.append(descP);
     }
-    const countsSpan = document.createElement("span");
-    countsSpan.className = "topic-counts num";
-    countsSpan.textContent = countsLabel;
-    metaRow.append(countsSpan);
 
-    btn.append(topRow, metaRow);
+    const countsParts = [formatTopicCountsLabel(t.turn_count, t.upload_count)];
+    const testCount = Number(t.practice_test_count || 0);
+    const otherArtCount = Math.max(0, Number(t.artifact_count || 0) - testCount);
+    if (testCount > 0) {
+      countsParts.push(`${testCount} test${testCount === 1 ? "" : "s"}`);
+    }
+    if (otherArtCount > 0) {
+      countsParts.push(`${otherArtCount} tool${otherArtCount === 1 ? "" : "s"}`);
+    }
+    const countsEl = document.createElement("div");
+    countsEl.className = "topic-counts num";
+    countsEl.textContent = countsParts.join(" · ");
+    body.append(countsEl);
 
-    btn.addEventListener("click", async () => {
-      const switched = await selectTopic(t.id, { pushHistory: true });
-      if (switched) {
-        setDrawerOpen(false);
-        setMobileView("chat");
-      }
+    /** @type {import("toolbox-ui").ActionMenuItem[]} */
+    const overflowItems = [
+      {
+        label: "Edit / Rename",
+        icon: "edit",
+        onSelect: () => openTopicDialog("rename", t),
+      },
+      {
+        label: "Export transcript (.md)",
+        icon: "download",
+        href: `/api/topics/${encodeURIComponent(t.id)}/export?format=md`,
+      },
+      { divider: true },
+      {
+        label: "Delete",
+        icon: "trash",
+        tone: "danger",
+        onSelect: () => {
+          void deleteTopicById(t.id, t.title);
+        },
+      },
+    ];
+
+    const actionsBar = createCardActions({
+      ariaLabel: `Actions for ${t.title}`,
+      moreLabel: `More actions for ${t.title}`,
+      primary: [
+        {
+          label: "Open",
+          icon: "arrow-right",
+          onClick: () => {
+            void selectTopic(t.id, { pushHistory: true });
+          },
+        },
+      ],
+      overflow: overflowItems,
     });
 
-    li.append(btn);
+    li.append(body, actionsBar);
     els.topicList.append(li);
   }
 
   const hiddenCount = total - visible.length;
   if (!query && !hasFacetFilter && (hiddenCount > 0 || (state.showAllTopics && total > VISIBLE_TOPICS_LIMIT))) {
     const toggleLi = document.createElement("li");
+    toggleLi.className = "topics-toggle-row";
     const toggleBtn = document.createElement("button");
     toggleBtn.type = "button";
-    toggleBtn.className = "topics-toggle-btn";
-    toggleBtn.textContent = state.showAllTopics ? "Show less" : `Show ${hiddenCount} More`;
+    toggleBtn.className = "btn btn-secondary btn-sm";
+    const sp = document.createElement("span");
+    sp.textContent = state.showAllTopics ? "Show less" : `Show ${hiddenCount} More`;
+    toggleBtn.append(sp);
     toggleBtn.addEventListener("click", () => {
       state.showAllTopics = !state.showAllTopics;
       renderTopicList();
@@ -456,7 +554,6 @@ async function saveActiveTopicNotes(nextNotes, { cleared = false } = {}) {
     els.topicNotesInput.value = saved;
     syncTopicNotesBadge(Boolean(saved.trim()));
     if (els.topicNotesStatus) els.topicNotesStatus.textContent = cleared ? "Cleared" : "Saved";
-    showToast(cleared ? "Cleared topic rules" : "Saved topic rules", { tone: "ok", durationMs: 2400 });
   } catch (err) {
     if (!token.isCurrent() || state.activeTopicId !== topicId) return;
     const msg = err?.message || "Could not save rules.";
@@ -565,8 +662,7 @@ export function renderSearchResults() {
           if (!switched) return;
         }
         if (state.activeTopic?.id !== hit.topic_id) return;
-        setDrawerOpen(false);
-        setMobileView("chat");
+        openTutorChat();
         scrollToAndHighlightTurn(hit.id);
       });
       group.append(btn);
@@ -602,7 +698,6 @@ export function renderSearchResults() {
           if (!opened) return;
         }
         if (state.activeTopic?.id !== hit.topic_id) return;
-        setDrawerOpen(false);
         setMobileView("artifact");
       });
       group.append(btn);
@@ -653,6 +748,69 @@ export function scheduleFullTextSearch(rawQuery) {
   }, 220);
 }
 
+export function enterTopicsHub({ pushHistory = false, refresh = false } = {}) {
+  stopRunningTopicPoll();
+  hideSelectionPopover();
+  closePopover(els.newArtifactPopover);
+  closePopover(els.practicePrintPopover);
+  closeActionMenu();
+  resetMistakesViewState();
+  resetTopicNotesEditor({ hasNotes: false });
+
+  state.activeTopicId = null;
+  state.activeTopic = null;
+  state.turns = [];
+  state.uploads = [];
+  state.artifacts = [];
+  state.mistakesSummary = null;
+  state.activePreviewPath = "";
+  state.pendingJumpQid = "";
+  state.artifactContext = "";
+  state.activeTestDraft = null;
+  state.pendingAttachments = [];
+  clearStagedFiles();
+
+  if (els.topicsHubView) els.topicsHubView.hidden = false;
+  if (els.topicWorkspaceView) els.topicWorkspaceView.hidden = true;
+  if (els.activeTopicTitle) els.activeTopicTitle.textContent = "";
+  if (els.topicOverviewDesc) {
+    els.topicOverviewDesc.textContent = "";
+    els.topicOverviewDesc.hidden = true;
+  }
+  document.title = "Study Studio";
+  els.appShell.classList.remove("has-active-topic");
+  syncTutorForTopicEntry();
+  setWorkspaceTab("overview", { animate: false });
+  syncTutorModeControls();
+  renderPendingAttachments();
+  renderPinnedTrigger();
+  renderTopicList();
+  renderSearchResults();
+  syncUrlHash({ replace: !pushHistory });
+
+  if (refresh && state.user) {
+    const seq = selectTopicSeq;
+    api("/api/topics")
+      .then((res) => {
+        if (seq !== selectTopicSeq || !state.user || state.activeTopicId) return;
+        state.topics = Array.isArray(res.topics) ? res.topics : state.topics;
+        renderTopicList();
+      })
+      .catch(() => {});
+  }
+}
+
+export async function leaveTopicToHub({ force = false, pushHistory = true } = {}) {
+  if (!force && state.activeTopicId) {
+    const ok = await confirmLeavePracticeTestIfNeeded("");
+    if (!ok) return false;
+  }
+  bumpSelectTopicSeq();
+  flushPendingUndoCommits({ keepalive: true });
+  enterTopicsHub({ pushHistory, refresh: true });
+  return true;
+}
+
 export async function selectTopic(topicId, { force = false, initialPreview = "", pushHistory = false } = {}) {
   if (!force && topicId !== state.activeTopicId) {
     const ok = await confirmLeavePracticeTestIfNeeded("");
@@ -688,22 +846,20 @@ export async function selectTopic(topicId, { force = false, initialPreview = "",
   state.artifactOrigin = data.artifact_origin;
   resetTopicNotesEditor({ hasNotes: Boolean(data.has_user_notes) });
 
-  els.emptyState.hidden = true;
-  els.topicBar.hidden = false;
-  els.chatScroll.hidden = false;
-  els.composer.hidden = false;
-  els.activeTopicTitle.textContent = data.topic.title;
-  document.title = `${data.topic.title} — Study Studio`;
-  els.sidebarActiveTopicName.textContent = data.topic.title;
-  els.sidebarActiveTopicName.title = data.topic.title;
-  const descText = String(data.topic.description || "").trim();
-  if (els.sidebarActiveTopicDesc) {
-    els.sidebarActiveTopicDesc.textContent = descText;
-    els.sidebarActiveTopicDesc.title = descText;
-    els.sidebarActiveTopicDesc.hidden = !descText;
+  if (els.topicsHubView) els.topicsHubView.hidden = true;
+  if (els.topicWorkspaceView) els.topicWorkspaceView.hidden = false;
+  if (els.activeTopicTitle) {
+    els.activeTopicTitle.textContent = data.topic.title;
+    els.activeTopicTitle.title = data.topic.title;
   }
-  els.sidebarActiveTopicGroup.hidden = false;
+  document.title = `${data.topic.title} — Study Studio`;
+  const descText = String(data.topic.description || "").trim();
+  if (els.topicOverviewDesc) {
+    els.topicOverviewDesc.textContent = descText;
+    els.topicOverviewDesc.hidden = !descText;
+  }
   els.appShell.classList.add("has-active-topic");
+  syncTutorForTopicEntry();
   updateComposerPlaceholder();
   const topicLevel = data.topic.level || state.defaultLevel || "college";
   if (Array.from(els.levelSelect.options).some((o) => o.value === topicLevel)) {
@@ -716,21 +872,26 @@ export async function selectTopic(topicId, { force = false, initialPreview = "",
   renderPendingAttachments();
   renderTurns();
 
+  let openedInitial = false;
   if (initialPreview) {
     if (initialPreview === ERROR_LOG_PATH) {
-      await openPreview(ERROR_LOG_PATH, "Error Log", "", { force: true, skipHash: true });
+      openedInitial = await openPreview(ERROR_LOG_PATH, "Error Log", "", { force: true, skipHash: true });
     } else if (initialPreview === STUDY_SHEET_PATH) {
-      await openPreview(STUDY_SHEET_PATH, "Study Sheet", "", { force: true, skipHash: true });
+      openedInitial = await openPreview(STUDY_SHEET_PATH, "Study Sheet", "", { force: true, skipHash: true });
     } else {
       const matchedArt = state.artifacts.find((a) => a.path === initialPreview);
       const matchedUpload = state.uploads.find((u) => `uploads/${u.filename}` === initialPreview);
       if (matchedArt) {
-        await openPreview(matchedArt.path, matchedArt.title, matchedArt.updated_at, { force: true, skipHash: true });
+        openedInitial = await openPreview(matchedArt.path, matchedArt.title, matchedArt.updated_at, { force: true, skipHash: true });
       } else if (matchedUpload) {
-        await openPreview(initialPreview, matchedUpload.filename, "", { force: true, skipHash: true });
+        openedInitial = await openPreview(initialPreview, matchedUpload.filename, "", { force: true, skipHash: true });
       }
     }
     if (reqSeq !== selectTopicSeq || !state.user) return false;
+  }
+
+  if (!openedInitial) {
+    setWorkspaceTab("overview", { animate: false });
   }
 
   renderArtifacts();
@@ -765,42 +926,10 @@ export async function deleteTopicById(topicId, title) {
     }
     const list = await api("/api/topics");
     state.topics = list.topics;
-    renderTopicList();
     if (deletedActive) {
-      if (state.topics.length > 0) {
-        await selectTopic(state.topics[0].id, { force: true });
-      } else {
-        els.emptyState.hidden = false;
-        els.topicBar.hidden = false;
-        els.chatScroll.hidden = true;
-        els.composer.hidden = false;
-        els.sidebarActiveTopicGroup.hidden = true;
-        els.sidebarActiveTopicName.textContent = "";
-        if (els.sidebarActiveTopicDesc) {
-          els.sidebarActiveTopicDesc.textContent = "";
-          els.sidebarActiveTopicDesc.hidden = true;
-        }
-        state.artifacts = [];
-        state.uploads = [];
-        state.turns = [];
-        state.mistakesSummary = null;
-        resetMistakesViewState();
-        resetTopicNotesEditor({ hasNotes: false });
-        state.pendingAttachments = [];
-        clearStagedFiles();
-        state.activePreviewPath = "";
-        state.pendingJumpQid = "";
-        state.artifactContext = "";
-        els.activeTopicTitle.textContent = "";
-        document.title = "Study Studio";
-        els.appShell.classList.remove("has-active-topic");
-        syncUrlHash({ replace: true });
-        syncTutorModeControls();
-        renderPendingAttachments();
-        renderPinnedTrigger();
-        renderArtifacts();
-        renderUploads();
-      }
+      enterTopicsHub({ pushHistory: false, refresh: false });
+    } else {
+      renderTopicList();
     }
   } catch (err) {
     showToast(err.message || "Failed to delete topic.", { tone: "danger" });
@@ -840,7 +969,6 @@ export async function ensureActiveTopicForComposer({ promptText = "", filenames 
     if (stagedBackup.length > 0) {
       await uploadFileList(stagedBackup, { throwOnError: true });
     }
-    showToast(`Created topic "${res.topic.title}"`, { tone: "ok", durationMs: 2600 });
     return res.topic.id;
   })();
 
@@ -853,17 +981,20 @@ export async function ensureActiveTopicForComposer({ promptText = "", filenames 
   }
 }
 
-export function openTopicDialog(mode) {
+export function openTopicDialog(mode, targetTopic = null) {
+  closeActionMenu();
   state.dialogMode = mode;
+  const editing = mode === "rename" ? (targetTopic || state.activeTopic) : null;
+  state.editingTopicId = editing?.id || "";
   els.topicDialogTitle.textContent = mode === "rename" ? "Edit Topic" : "New Topic";
-  els.topicTitleInput.value = mode === "rename" && state.activeTopic ? state.activeTopic.title : "";
-  els.topicDescInput.value = mode === "rename" && state.activeTopic ? state.activeTopic.description : "";
-  const chosenLevel = mode === "rename" && state.activeTopic?.level
-    ? state.activeTopic.level
-    : (state.defaultLevel || "college");
+  els.topicTitleInput.value = editing ? (editing.title || "") : "";
+  els.topicDescInput.value = editing ? (editing.description || "") : "";
+  const chosenLevel = editing?.level ? editing.level : (state.defaultLevel || "college");
   if (Array.from(els.topicLevelSelect.options).some((o) => o.value === chosenLevel)) {
     els.topicLevelSelect.value = chosenLevel;
   }
+  const dialogBody = /** @type {HTMLElement | null} */ (els.topicDialog?.querySelector(".tb-dialog-body"));
+  if (dialogBody) dialogBody.style.minBlockSize = "";
   _topicAutofillCtrl?.reset();
   _topicAutofillCtrl?.open({ mode: mode === "rename" ? "manual" : "autofill" });
 }
@@ -914,6 +1045,11 @@ export function initTopicDialog() {
 
   els.topicDialogClose?.addEventListener("click", () => closeDialog(els.topicDialog, "cancel"));
   els.topicCancelBtn?.addEventListener("click", () => closeDialog(els.topicDialog, "cancel"));
+  els.topicDialog?.addEventListener("close", () => {
+    const dialogBody = /** @type {HTMLElement | null} */ (els.topicDialog.querySelector(".tb-dialog-body"));
+    if (dialogBody) dialogBody.style.minBlockSize = "";
+    _topicAutofillCtrl?.reset();
+  });
 
   els.topicForm?.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -933,27 +1069,30 @@ export function initTopicDialog() {
 
     closeDialog(els.topicDialog, "save");
     try {
-      if (state.dialogMode === "rename" && state.activeTopicId) {
-        const res = await api(`/api/topics/${state.activeTopicId}`, {
+      const targetId = state.editingTopicId || state.activeTopicId;
+      if (state.dialogMode === "rename" && targetId) {
+        const res = await api(`/api/topics/${targetId}`, {
           method: "PATCH",
           body: JSON.stringify({ title, description, level }),
         });
-        state.activeTopic = res.topic;
         state.defaultLevel = res.topic.level || level;
-        els.activeTopicTitle.textContent = res.topic.title;
-        document.title = `${res.topic.title} — Study Studio`;
-        els.sidebarActiveTopicName.textContent = res.topic.title;
-        els.sidebarActiveTopicName.title = res.topic.title;
-        const descText = String(res.topic.description || "").trim();
-        if (els.sidebarActiveTopicDesc) {
-          els.sidebarActiveTopicDesc.textContent = descText;
-          els.sidebarActiveTopicDesc.title = descText;
-          els.sidebarActiveTopicDesc.hidden = !descText;
+        if (targetId === state.activeTopicId) {
+          state.activeTopic = res.topic;
+          if (els.activeTopicTitle) {
+            els.activeTopicTitle.textContent = res.topic.title;
+            els.activeTopicTitle.title = res.topic.title;
+          }
+          document.title = `${res.topic.title} — Study Studio`;
+          const descText = String(res.topic.description || "").trim();
+          if (els.topicOverviewDesc) {
+            els.topicOverviewDesc.textContent = descText;
+            els.topicOverviewDesc.hidden = !descText;
+          }
+          if (Array.from(els.levelSelect.options).some((o) => o.value === res.topic.level)) {
+            els.levelSelect.value = res.topic.level;
+          }
+          updateComposerPlaceholder();
         }
-        if (Array.from(els.levelSelect.options).some((o) => o.value === res.topic.level)) {
-          els.levelSelect.value = res.topic.level;
-        }
-        updateComposerPlaceholder();
         const list = await api("/api/topics");
         state.topics = list.topics;
         renderTopicList();
@@ -967,7 +1106,7 @@ export function initTopicDialog() {
         state.defaultLevel = res.topic.level || level;
         const list = await api("/api/topics");
         state.topics = list.topics;
-        await selectTopic(res.topic.id, { force: true });
+        await selectTopic(res.topic.id, { force: true, pushHistory: true });
       }
     } catch (err) {
       showToast(err.message || "Could not save topic.", { tone: "danger" });
@@ -977,31 +1116,20 @@ export function initTopicDialog() {
 
 export async function loadInitialTopics() {
   const list = await api("/api/topics");
-  state.topics = list.topics;
+  state.topics = Array.isArray(list.topics) ? list.topics : [];
   renderTopicList();
-  if (state.topics.length > 0) {
-    const hash = readHashState();
-    const initialTopic = hash.topic && state.topics.some((t) => t.id === hash.topic)
-      ? hash.topic
-      : state.topics[0].id;
-    const initialPreview = initialTopic === hash.topic ? (hash.preview || "") : "";
-    const initialTurn = initialTopic === hash.topic ? (hash.turn || "") : "";
-    const switched = await selectTopic(initialTopic, { force: true, initialPreview, pushHistory: false });
-    if (switched && initialTurn) {
-      setMobileView("chat");
-      scrollToAndHighlightTurn(initialTurn);
+  const hash = readHashState();
+  if (hash.topic && state.topics.some((t) => t.id === hash.topic)) {
+    const switched = await selectTopic(hash.topic, {
+      force: true,
+      initialPreview: hash.preview || "",
+      pushHistory: false,
+    });
+    if (switched && hash.turn) {
+      openTutorChat();
+      scrollToAndHighlightTurn(hash.turn);
     }
   } else {
-    els.activeTopicTitle.textContent = "";
-    els.appShell.classList.remove("has-active-topic");
-    syncTutorModeControls();
-    els.emptyState.hidden = false;
-    els.topicBar.hidden = false;
-    els.chatScroll.hidden = true;
-    els.composer.hidden = false;
-    renderPendingAttachments();
-    renderPinnedTrigger();
-    setArtifactPaneCollapsed(true);
-    syncUrlHash({ replace: true });
+    enterTopicsHub({ pushHistory: false, refresh: false });
   }
 }

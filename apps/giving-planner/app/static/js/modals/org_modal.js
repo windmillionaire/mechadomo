@@ -320,7 +320,6 @@ export function renderProPublicaPicker(candidates, orgId) {
         $("org-ed-ein").value = c.ein_formatted || c.ein || "";
         flashAutofilled($("org-ed-ein"));
         box.hidden = true;
-        showToast({ message: `Selected EIN ${c.ein_formatted || c.ein} (${c.name}).` });
       }
     });
     row.append(info, pickBtn);
@@ -349,32 +348,32 @@ export function wireOrgModalEvents() {
       $("org-ed-name").focus();
       return;
     }
-    if (!state.activeOrgId) {
-      if (state.pendingOrgNotes) {
-        payload.summary_notes = state.pendingOrgNotes;
+    try {
+      if (!state.activeOrgId) {
+        if (state.pendingOrgNotes) {
+          payload.summary_notes = state.pendingOrgNotes;
+        }
+        const created = await apiFetch("/api/orgs", {
+          method: "POST",
+          body: payload,
+        });
+        state.pendingOrgNotes = "";
+        closeDialog($("org-modal"));
+        if (created.created === false) {
+          showToast({ message: `Updated existing organization "${created.name}".` });
+        }
+        await appHooks.refreshAll();
+        return;
       }
-      const created = await apiFetch("/api/orgs", {
-        method: "POST",
+      await apiFetch(`/api/orgs/${state.activeOrgId}`, {
+        method: "PATCH",
         body: payload,
       });
-      state.pendingOrgNotes = "";
       closeDialog($("org-modal"));
-      showToast({
-        message:
-          created.created === false
-            ? `Updated existing organization "${created.name}".`
-            : `Added organization "${created.name}".`,
-      });
       await appHooks.refreshAll();
-      return;
+    } catch (err) {
+      showToast({ message: err.message, tone: "danger" });
     }
-    await apiFetch(`/api/orgs/${state.activeOrgId}`, {
-      method: "PATCH",
-      body: payload,
-    });
-    closeDialog($("org-modal"));
-    showToast({ message: "Saved organization profile." });
-    await appHooks.refreshAll();
   });
   $("org-ed-enrich-btn").addEventListener("click", () => {
     if (!state.activeOrgId) return;
@@ -471,23 +470,26 @@ export function wireOrgModalEvents() {
       return v === "" ? null : Number(v);
     };
     const extRatings = collectAuditExternalRatings();
-    await apiFetch(`/api/orgs/${state.activeOrgId}/audits`, {
-      method: "POST",
-      body: {
-        verdict: $("audit-verdict").value,
-        reviewed_at: $("audit-reviewed-at").value || "",
-        score_evidence: numOrNull("audit-evidence"),
-        score_cost_effectiveness: numOrNull("audit-cost-eff"),
-        score_room_for_funding: numOrNull("audit-room"),
-        score_transparency: numOrNull("audit-transparency"),
-        score_alignment: numOrNull("audit-alignment"),
-        external_ratings: extRatings,
-        rationale_md: $("audit-rationale").value.trim(),
-      },
-    });
-    closeDialog($("org-modal"));
-    showToast({ message: "Saved effectiveness audit scorecard." });
-    await appHooks.refreshAll();
+    try {
+      await apiFetch(`/api/orgs/${state.activeOrgId}/audits`, {
+        method: "POST",
+        body: {
+          verdict: $("audit-verdict").value,
+          reviewed_at: $("audit-reviewed-at").value || "",
+          score_evidence: numOrNull("audit-evidence"),
+          score_cost_effectiveness: numOrNull("audit-cost-eff"),
+          score_room_for_funding: numOrNull("audit-room"),
+          score_transparency: numOrNull("audit-transparency"),
+          score_alignment: numOrNull("audit-alignment"),
+          external_ratings: extRatings,
+          rationale_md: $("audit-rationale").value.trim(),
+        },
+      });
+      closeDialog($("org-modal"));
+      await appHooks.refreshAll();
+    } catch (err) {
+      showToast({ message: err.message, tone: "danger" });
+    }
   });
 
   $("org-modal-delete-btn").addEventListener("click", async () => {
@@ -499,12 +501,15 @@ export function wireOrgModalEvents() {
     });
     if (!ok) return;
     const deletedId = state.activeOrgId;
-    await apiFetch(`/api/orgs/${deletedId}`, { method: "DELETE" });
-    closeDialog($("org-modal"));
-    if (state.selectedOrgId === deletedId) {
-      switchTab("orgs", { pushHistory: true });
+    try {
+      await apiFetch(`/api/orgs/${deletedId}`, { method: "DELETE" });
+      closeDialog($("org-modal"));
+      if (state.selectedOrgId === deletedId) {
+        switchTab("orgs", { pushHistory: true });
+      }
+      await appHooks.refreshAll();
+    } catch (err) {
+      showToast({ message: err.message, tone: "danger" });
     }
-    showToast({ message: "Organization deleted." });
-    await appHooks.refreshAll();
   });
 }

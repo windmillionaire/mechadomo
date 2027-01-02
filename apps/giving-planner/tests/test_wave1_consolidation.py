@@ -559,7 +559,7 @@ vm.runInContext(process.env.ADVISOR_SRC, ctx);
 
   ctx.switchLedgerSubview("contributions", { updateHash: false });
   assert.equal(domById["ledger-search-input"].hidden, false);
-  assert.equal(domById["ledger-search-input"].placeholder, "Filter contributions…");
+  assert.equal(domById["ledger-search-input"].placeholder, "Filter transfers…");
   assert.equal(domById["ledger-channel-segmented"].hidden, true);
   assert.equal(domById["open-csv-import-btn"].hidden, false);
 

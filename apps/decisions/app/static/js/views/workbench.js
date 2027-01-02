@@ -5,6 +5,7 @@ import {
   openSettingsModal,
   prefersReducedMotion,
   preserveViewportState,
+  scrollIntoViewSafe,
   showToast,
   swapPanel,
   tbIcon,
@@ -12,6 +13,7 @@ import {
 import { api, openDecision, patchDecisionQuiet, refreshDecisions, setCurrentBundle } from "../api.js";
 import {
   $,
+  formatShortDate,
   makeChoiceChip,
   makeDisclosureSummary,
   makeInput,
@@ -387,7 +389,7 @@ export async function advanceToNextStep() {
   const curStep = Number(dec.current_step) || 1;
   const gate = getNextStepGate(dec, curStep);
   if (!gate.ready) {
-    if (gate.reason) showToast(gate.reason);
+    if (gate.reason) showToast(gate.reason, { tone: "warm" });
     syncStepFooter();
     return;
   }
@@ -414,7 +416,7 @@ export async function goToStep(
     if (target > curStep + 1) return;
     const gate = getNextStepGate(dec, curStep);
     if (!gate.ready) {
-      if (gate.reason) showToast(gate.reason);
+      if (gate.reason) showToast(gate.reason, { tone: "warm" });
       syncStepFooter();
       return;
     }
@@ -445,11 +447,13 @@ export async function goToStep(
       target > 4
     ) {
       if (state.guideLoading.has(guideKey(dec.id, "rank"))) {
-        showToast("Still finding the trade-offs — give it a moment.");
+        showToast("Still finding the trade-offs — give it a moment.", { tone: "warm" });
         return;
       }
       if (!rankQuestionsComplete(dec)) {
-        showToast("Pick a side for each comparison (or “About equal”) — that sets your priority order.");
+        showToast("Pick a side for each comparison (or “About equal”) — that sets your priority order.", {
+          tone: "warm",
+        });
         return;
       }
     }
@@ -494,10 +498,14 @@ export async function goToStep(
 
 // ── Active Decision Workbench Renderer ───────────────────────────────────────
 
-export function scrollStepRailToPill(rail, pill, { animate = true } = {}) {
+export function scrollStepRailToPill(rail, pill, { animate = false } = {}) {
   if (!rail || !pill) return;
-  const targetLeft = Math.max(0, pill.offsetLeft - (rail.clientWidth - pill.offsetWidth) / 2);
   const behavior = animate && !prefersReducedMotion() ? "smooth" : "instant";
+  if (typeof pill.scrollIntoView === "function") {
+    scrollIntoViewSafe(pill, { inline: "center", block: "nearest", behavior });
+    return;
+  }
+  const targetLeft = Math.max(0, (pill.offsetLeft || 0) - ((rail.clientWidth || 0) - (pill.offsetWidth || 0)) / 2);
   if (typeof rail.scrollTo === "function") {
     rail.scrollTo({ left: targetLeft, behavior });
   } else {
@@ -555,8 +563,12 @@ export function renderWorkbench() {
         statusBadge.className = `badge ${dec.status === "decided" ? "badge-ok" : ""}`;
 
         const deadlineEl = $("dec-deadline-meta");
-        if (dec.deadline) {
-          deadlineEl.textContent = `Due ${dec.deadline}`;
+        const formattedDeadline =
+          dec.deadline && /^\d{4}-\d{2}-\d{2}/.test(dec.deadline)
+            ? formatShortDate(dec.deadline)
+            : dec.deadline;
+        if (formattedDeadline) {
+          deadlineEl.textContent = `Due ${formattedDeadline}`;
           deadlineEl.hidden = false;
         } else {
           deadlineEl.hidden = true;
@@ -569,8 +581,8 @@ export function renderWorkbench() {
           const metaBits = [
             modeLabel(dec.mode),
             revMeta.label,
-            dec.deadline
-              ? `Due ${dec.deadline}`
+            formattedDeadline
+              ? `Due ${formattedDeadline}`
               : dec.status === "decided"
                 ? "Decided"
                 : dec.status === "archived"
@@ -620,12 +632,21 @@ export function renderWorkbench() {
             }
             rail.append(btn);
           }
-          if (stepChanged && currentStepBtn) {
+          if (currentStepBtn) {
+            scrollStepRailToPill(rail, currentStepBtn, { animate: false });
             window.requestAnimationFrame(() => {
-              scrollStepRailToPill(rail, currentStepBtn, { animate: true });
+              scrollStepRailToPill(rail, currentStepBtn, { animate: false });
             });
           } else {
             rail.scrollLeft = prevRailScrollLeft;
+          }
+        } else if (stepChanged) {
+          const activeStepBtn = /** @type {HTMLElement | null} */ (rail.querySelector(".step-tab.active"));
+          if (activeStepBtn) {
+            scrollStepRailToPill(rail, activeStepBtn, { animate: false });
+            window.requestAnimationFrame(() => {
+              scrollStepRailToPill(rail, activeStepBtn, { animate: false });
+            });
           }
         }
 
@@ -745,7 +766,7 @@ export function renderStepFrame(container, dec) {
           await flushFrameStep1Saves(dec);
           await patchDecisionQuiet(state.currentDecision || dec, { reversibility: val }, { rerender: true });
         } catch (err) {
-          showToast(err.message || "Could not save.");
+          showToast(err.message || "Could not save.", { tone: "danger" });
         }
       }),
     );

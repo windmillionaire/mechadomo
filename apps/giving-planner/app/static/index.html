@@ -135,13 +135,13 @@
       <!-- Main Workspace -->
       <main id="workspace-main" class="workspace-main">
         <div class="tabs-bar-wrap">
-          <div class="tabs-bar" role="tablist" aria-label="Giving Planner sections">
+          <div class="tabs-bar" id="tabs-bar" role="tablist" aria-label="Giving Planner sections">
             <button id="tab-btn-overview" type="button" class="tab-btn" role="tab" data-tab="overview" aria-selected="true" aria-controls="panel-overview">
               Overview
             </button>
             <button id="tab-btn-orgs" type="button" class="tab-btn" role="tab" data-tab="orgs" aria-selected="false" aria-controls="panel-orgs">
               Organizations
-              <span id="orgs-attention-badge" class="tb-count tab-badge tab-badge-warn" hidden><span>0</span></span>
+              <span id="orgs-attention-badge" class="tb-count tab-badge is-warn tab-badge-warn" hidden><span>0</span></span>
             </button>
             <button id="tab-btn-ledger" type="button" class="tab-btn" role="tab" data-tab="ledger" aria-selected="false" aria-controls="panel-ledger">
               Grants
@@ -627,6 +627,7 @@
                     <th scope="col">Cause</th>
                     <th scope="col">Channel &amp; Status</th>
                     <th scope="col" class="num">Amount</th>
+                    <th scope="col" class="num">Actions</th>
                   </tr>
                 </thead>
                 <tbody id="grants-tbody"></tbody>

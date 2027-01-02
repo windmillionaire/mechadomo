@@ -11,6 +11,12 @@ import {
 /** @param {string} id @returns {any} */
 export const $ = (id) => document.getElementById(id);
 
+export function resetMainScroll() {
+  const scroller =
+    $("workspace-main") || /** @type {HTMLElement | null} */ (document.querySelector(".workspace-main"));
+  if (scroller) scroller.scrollTop = 0;
+}
+
 export function setCountBadge(el, count) {
   if (!el) return;
   const span = el.querySelector("span");
@@ -135,6 +141,7 @@ const _HOURS_MINS_RE = /(\d+)\s*(?:h|hr|hrs|hour|hours)\s*(?:(\d+)\s*(?:m|min|mi
 const _MINS_ONLY_RE = /(\d+)\s*(?:m|min|mins|minute|minutes)\b/i;
 const _PAGES_RE = /(\d[\d,]*)\s*(?:pp\.?|pages?|p\.?)\b/i;
 const _PLAIN_INT_RE = /^\s*~?\s*(\d[\d,]*)\s*$/;
+const _UNDER_PLAIN_INT_RE = /\b(?:under|below|max|<=?)\s*(\d[\d,]*)\b/i;
 
 /**
  * Parse `runtime_or_pages` into an integer (pages for books, minutes for movies).
@@ -170,6 +177,28 @@ export function parseLengthValue(raw, medium = "book") {
   if (plain) {
     const val = Number(plain[1].replace(/,/g, ""));
     return val > 0 ? val : null;
+  }
+  return null;
+}
+
+/**
+ * Parse an Explore length refiner (e.g. 'Under 2h', 'Under 250 pp.', 'Short & tight') into a numeric cap.
+ */
+export function parseLengthRefinerLimit(raw, medium = "book") {
+  const text = String(raw || "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!text) return null;
+  const direct = parseLengthValue(text, medium);
+  if (direct !== null) return direct;
+  const underMatch = _UNDER_PLAIN_INT_RE.exec(text);
+  if (underMatch) {
+    const val = Number(underMatch[1].replace(/,/g, ""));
+    if (val > 0) return val;
+  }
+  const low = text.toLowerCase();
+  if (low.includes("short") || low.includes("tight") || low.includes("quick") || low.includes("brief")) {
+    return medium === "movie" ? 120 : 250;
   }
   return null;
 }

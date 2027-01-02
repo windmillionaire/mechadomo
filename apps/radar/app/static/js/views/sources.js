@@ -331,7 +331,7 @@ export function renderSourceHitRateIndex() {
     const outWrap = document.createElement("div");
     outWrap.className = "source-outcomes-cell";
     const summary = document.createElement("span");
-    summary.className = "source-outcomes-text num";
+    summary.className = "source-outcomes-text";
     summary.textContent = formatOutcomeSummary(row);
     outWrap.append(summary);
     if (row.rated_count > 0) {

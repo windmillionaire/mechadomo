@@ -100,6 +100,23 @@ export function wireSharedShortcuts({ onTabIndex, focusSearch }) {
   });
 }
 
+export function syncTrendsSubviewUi(nextView = state.trendsSubView || "charts") {
+  const safeView = ["charts", "correlations", "review"].includes(nextView) ? nextView : "charts";
+  state.trendsSubView = safeView;
+  const panel = $("panel-trends");
+  if (panel) panel.dataset.trendsSubview = safeView;
+  const toggle = $("trends-subview-toggle");
+  if (toggle) {
+    for (const b of /** @type {NodeListOf<HTMLElement>} */ (
+      toggle.querySelectorAll("button[data-trends-subview]")
+    )) {
+      const active = b.dataset.trendsSubview === safeView;
+      b.setAttribute("aria-pressed", String(active));
+      b.classList.toggle("active", active);
+    }
+  }
+}
+
 export function switchTab(tabName, { syncHash = true, replaceHash = false } = {}) {
   const jumpToDoctor = tabName === "doctor";
   const mappedTab = jumpToDoctor ? "labs" : tabName === "profile" ? "settings" : tabName;
@@ -113,10 +130,15 @@ export function switchTab(tabName, { syncHash = true, replaceHash = false } = {}
   }
   scrollIntoViewSafe(activeBtn, { block: "nearest", inline: "center" });
   swapPanel(/** @type {HTMLElement | null} */ (document.querySelector(".workspace-main")), () => {
-    for (const panel of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[role="tabpanel"]'))) {
+    for (const panel of /** @type {NodeListOf<HTMLElement>} */ (
+      document.querySelectorAll('#workspace-main > [role="tabpanel"]')
+    )) {
       panel.hidden = panel.id !== `panel-${safeTab}`;
     }
   });
+  if (safeTab === "trends") {
+    syncTrendsSubviewUi(state.trendsSubView);
+  }
   if (syncHash) {
     writeHashState({ tab: state.activeTab, days: state.days }, { replace: replaceHash });
   }
@@ -269,7 +291,6 @@ export function wireEvents() {
     setButtonBusy(seedBtn, true, "Loading sample data…");
     try {
       await apiJson("/api/sample/seed", { method: "POST" });
-      showToast("Loaded 35-day sample dataset", { tone: "ok" });
       await loadAllData();
     } catch (err) {
       showToast(`Could not load sample data: ${err.message}`, { tone: "danger" });
@@ -290,7 +311,6 @@ export function wireEvents() {
     if (!confirmed) return;
     try {
       await apiJson("/api/sample/clear", { method: "POST" });
-      showToast("Sample data cleared", { tone: "ok" });
       await loadAllData();
     } catch (err) {
       showToast(`Could not clear sample data: ${err.message}`, { tone: "danger" });
@@ -437,15 +457,9 @@ export function wireEvents() {
 
   // Trends & Labs mobile sub-view segmented toggles
   $("trends-subview-toggle")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("button[data-trends-subview]");
-    if (!btn) return;
-    const nextView = btn.dataset.trendsSubview || "charts";
-    state.trendsSubView = nextView;
-    const panel = $("panel-trends");
-    if (panel) panel.dataset.trendsSubview = nextView;
-    for (const b of $("trends-subview-toggle").querySelectorAll("button[data-trends-subview]")) {
-      b.setAttribute("aria-pressed", String(b === btn));
-    }
+    const btn = e.target instanceof Element ? e.target.closest("button[data-trends-subview]") : null;
+    if (!(btn instanceof HTMLElement)) return;
+    syncTrendsSubviewUi(btn.dataset.trendsSubview || "charts");
   });
   $("labs-subview-toggle")?.addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-labs-subview]");
@@ -562,7 +576,6 @@ export function wireEvents() {
       });
       setProfileDirty(false);
       setText("profile-save-status", "Saved.");
-      showToast("Health profile saved", { tone: "ok" });
       await loadAllData();
     } catch (err) {
       showToast(`Could not save profile: ${err.message}`, { tone: "danger" });

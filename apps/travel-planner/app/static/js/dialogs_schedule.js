@@ -1,17 +1,19 @@
 import { closeDialog, flashAutofilled, openDialog } from "toolbox-ui";
 import { diffPlainDays, formatPlainDate, parsePlainDate } from "../dates.js";
 import { apiJson } from "./api.js";
-import { $, confirmAction, fillAttachmentSelect, showToast } from "./dom.js";
+import { $, clearFormValidation, confirmAction, fillAttachmentSelect, showToast, wireFormValidation } from "./dom.js";
 import { createScreenshotExtractor } from "./extractor.js";
 import { getDefaultCurrency, setCurrencySelectValue, state } from "./state.js";
 import { applyScheduleBundle, renderUploads } from "./workspace.js";
 
 const legDialog = $("leg-dialog");
+const legForm = $("leg-form");
 const legStartInput = $("leg-start-input");
 const legEndInput = $("leg-end-input");
 const legNightsInput = $("leg-nights-input");
 const legDeleteBtn = $("leg-delete-btn");
 const scheduleDialog = $("schedule-dialog");
+const scheduleForm = $("schedule-form");
 
 let editingLeg = null;
 let editingScheduleItem = null;
@@ -64,6 +66,7 @@ export function openLegDialog(leg) {
   legNightsInput.value = leg?.nights ?? 3;
   $("leg-notes-input").value = leg?.notes || "";
   legDeleteBtn.hidden = !leg;
+  clearFormValidation(legForm);
   openDialog(legDialog, { initialFocus: "#leg-name-input" });
 }
 
@@ -115,6 +118,7 @@ export function openScheduleDialog(itemOrDefaults = null) {
   fillAttachmentSelect($("sched-attach-select"), scheduleSeedMeta.attachment_filename || "");
 
   schedExtractor?.reset();
+  clearFormValidation(scheduleForm);
   const initialSchedMode = (isExisting || Boolean(scheduleSeedMeta.title)) ? "manual" : "autofill";
   schedExtractor?.setMode(initialSchedMode);
   openDialog(scheduleDialog, {
@@ -136,6 +140,18 @@ export function openScheduleDialog(itemOrDefaults = null) {
 // ── Event Binding ───────────────────────────────────────────────────────
 
 export function initScheduleDialogs() {
+  wireFormValidation(legForm, {
+    customValidate: () => {
+      const start = legStartInput.value;
+      const end = legEndInput.value;
+      if (start && end && end < start) {
+        return [{ el: legEndInput, message: "End date must be on or after start date." }];
+      }
+      return [];
+    },
+  });
+  wireFormValidation(scheduleForm);
+
   legStartInput.addEventListener("change", () => {
     const start = legStartInput.value;
     if (!parsePlainDate(start)) return;
@@ -190,15 +206,15 @@ export function initScheduleDialogs() {
         { method: "DELETE" },
       );
       applyScheduleBundle(bundle);
-      showToast(`Removed stop "${leg.name}".`);
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   });
 
   legDialog.addEventListener("close", async () => {
     const rv = legDialog.returnValue;
     legDialog.returnValue = "";
+    clearFormValidation(legForm);
     if (rv !== "save" || !state.activeTripId) return;
     const payload = {
       name: $("leg-name-input").value.trim(),
@@ -215,9 +231,8 @@ export function initScheduleDialogs() {
         ? await apiJson(`/api/trips/${encodeURIComponent(state.activeTripId)}/legs/${encodeURIComponent(editingLeg.id)}`, { method: "PATCH", body: JSON.stringify(payload) })
         : await apiJson(`/api/trips/${encodeURIComponent(state.activeTripId)}/legs`, { method: "POST", body: JSON.stringify(payload) });
       applyScheduleBundle(bundle);
-      showToast("Stop saved.");
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   });
 
@@ -391,12 +406,8 @@ export function initScheduleDialogs() {
             body: JSON.stringify(payload),
           });
       applyScheduleBundle(bundle);
-      const verb = payload.booking_status === "booked" ? "Booked" : "Scheduled";
-      if (day_date) showToast(`${verb} "${payload.title}" on ${formatPlainDate(day_date)}.`);
-      else if (day_index !== null) showToast(`${verb} "${payload.title}" on Day ${day_index}.`);
-      else showToast(`Saved "${payload.title}" to Ideas Pool.`);
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   });
 }

@@ -73,18 +73,20 @@
       <button id="offline-sync-btn" type="button" class="btn btn-sm"><span>Sync Now</span></button>
     </div>
 
-    <div id="workspace-layout" class="workspace-layout">
+    <div id="workspace-layout" class="workspace-layout advisor-collapsed">
       <!-- Collapsible & Resizable Left AI Finance Advisor Split-Pane -->
       <aside id="advisor-pane" class="advisor-pane no-print" aria-label="AI Finance Advisor">
-        <div class="advisor-header">
+        <div class="advisor-header advisor-head">
           <div class="advisor-header-title">
-            <strong class="advisor-title-text">AI Finance Advisor</strong>
+            <div class="advisor-head-title">
+              <tb-icon name="robot" size="md" class="robot-icon"></tb-icon>
+              <strong class="advisor-title-text">AI Finance Advisor</strong>
+            </div>
             <div id="advisor-subhead" class="muted advisor-subhead-text">Spending + Portfolio context</div>
           </div>
           <div class="advisor-header-actions">
             <button type="button" id="chat-reset-btn" class="btn btn-sm">
-              <tb-icon name="plus" size="sm"></tb-icon>
-              <span>New</span>
+              <span>+ New</span>
             </button>
             <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Advisor panel" aria-label="Close AI Advisor panel">
               <tb-icon name="close"></tb-icon>
@@ -92,7 +94,7 @@
           </div>
         </div>
 
-        <div class="advisor-thread-bar">
+        <div id="advisor-thread-bar" class="advisor-thread-bar">
           <select id="chat-thread-select" aria-label="Switch saved advisor thread"></select>
           <button type="button" id="chat-delete-thread-btn" class="btn btn-danger-ghost btn-sm" hidden><span>Delete</span></button>
         </div>
@@ -100,12 +102,7 @@
         <div id="advisor-messages" class="advisor-messages" aria-live="polite"></div>
         <div id="advisor-live-activity" class="chat-live-activity" hidden></div>
 
-        <div class="advisor-prompts tb-chip-bar">
-          <button type="button" id="quick-prompt-baseline" class="tb-chip" data-quick-prompt="Break down my true baseline annual living spend (Personal vs. LLC) excluding one-offs and taxes, and highlight the biggest drivers.">Baseline spend</button>
-          <button type="button" id="quick-prompt-runway" class="tb-chip" data-quick-prompt="Using my Portfolio Planner net worth and fixed-income runway, compare my implied withdrawal rate and runway with vs. without LLC spend.">Runway &amp; LLC impact</button>
-          <button type="button" class="tb-chip" data-quick-prompt="Scan my transactions for recurring subscriptions, creeping categories, or unusual spikes over the last few months.">Spot spikes &amp; subs</button>
-          <button type="button" class="tb-chip" data-quick-prompt="Check for any miscategorized, uncategorized, or suspiciously large items that should be flagged as one-offs or turned into merchant rules.">Cleanup check</button>
-        </div>
+        <div id="advisor-prompts" class="advisor-prompts" hidden></div>
 
         <form id="advisor-form" class="advisor-composer" autocomplete="off">
           <label for="advisor-input" class="visually-hidden">Message AI Finance Advisor</label>
@@ -145,7 +142,7 @@
 
       <main id="workspace-main" class="workspace-main main-pane">
         <div class="tabs-bar-wrap no-print">
-          <nav class="tabs-bar" role="tablist" aria-label="Spending Tracker sections">
+          <nav class="tabs-bar" id="tabs-bar" role="tablist" aria-label="Spending Tracker sections">
             <button type="button" class="tab-btn" role="tab" id="tab-overview" data-tab="overview" aria-selected="true">
               <span>Overview</span>
             </button>
@@ -759,7 +756,7 @@
   </div>
 
   <!-- MODAL: Inspect Exact Matching Rows -->
-  <dialog id="inspect-rows-dialog" class="tb-dialog tb-dialog-lg" closedby="any" aria-labelledby="inspect-rows-title">
+  <dialog id="inspect-rows-dialog" class="tb-dialog tb-dialog-xl" closedby="any" aria-labelledby="inspect-rows-title">
     <div class="tb-dialog-shell">
       <div class="tb-dialog-head">
         <div>
@@ -775,16 +772,15 @@
       </div>
       <div class="tb-dialog-body">
         <div id="inspect-merchant-stats" class="inspect-stats-strip" hidden></div>
-        <div tabindex="0" role="region" aria-label="Exact matching transactions" class="table-wrapper stackable cat-review-wrapper">
-          <table class="tx-table">
+        <div tabindex="0" role="region" aria-label="Exact matching transactions" class="table-wrapper stackable cat-review-wrapper inspect-table-wrapper">
+          <table class="tx-table inspect-rows-table">
             <thead>
               <tr>
-                <th scope="col">Date</th>
-                <th scope="col">Account</th>
-                <th scope="col">Description &amp; Memo</th>
-                <th scope="col">Category</th>
-                <th scope="col">Flow &amp; One-off</th>
-                <th scope="col" class="num">Amount</th>
+                <th scope="col" class="inspect-col-date">Date</th>
+                <th scope="col" class="inspect-col-desc">Description &amp; Memo</th>
+                <th scope="col" class="inspect-col-cat">Category</th>
+                <th scope="col" class="inspect-col-flow">Flow &amp; One-off</th>
+                <th scope="col" class="num inspect-col-amt">Amount</th>
               </tr>
             </thead>
             <tbody id="inspect-rows-tbody"></tbody>
@@ -804,7 +800,7 @@
 
   <!-- MODAL: Add / Edit Account -->
   <dialog id="account-dialog" class="tb-dialog" closedby="any" aria-labelledby="account-dialog-title">
-    <form id="account-form" class="tb-dialog-shell" method="dialog" autocomplete="off">
+    <form id="account-form" class="tb-dialog-shell" method="dialog" autocomplete="off" novalidate>
       <input id="acc-id-input" type="hidden" value="">
       <div class="tb-dialog-head">
         <h2 id="account-dialog-title" class="tb-dialog-title">Add Account</h2>
@@ -816,7 +812,8 @@
         <div class="stack-form">
           <label class="field">
             <span>Account Name</span>
-            <input id="acc-name-input" required placeholder="e.g. Chase Personal Checking" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <input id="acc-name-input" required data-error="acc-name-error" placeholder="e.g. Chase Personal Checking" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <span id="acc-name-error" class="field-error" hidden></span>
           </label>
           <div class="two-col-grid">
             <label class="field">
@@ -875,7 +872,7 @@
 
   <!-- MODAL: Add / Edit Category -->
   <dialog id="category-dialog" class="tb-dialog tb-dialog-sm" closedby="any" aria-labelledby="category-dialog-title">
-    <form id="category-form" class="tb-dialog-shell" method="dialog" autocomplete="off">
+    <form id="category-form" class="tb-dialog-shell" method="dialog" autocomplete="off" novalidate>
       <input id="cat-id-input" type="hidden" value="">
       <div class="tb-dialog-head">
         <h2 id="category-dialog-title" class="tb-dialog-title">Add Category</h2>
@@ -887,7 +884,8 @@
         <div class="stack-form">
           <label class="field">
             <span>Category Name</span>
-            <input id="cat-name-input" required placeholder="e.g. Kids &amp; Education" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <input id="cat-name-input" required data-error="cat-name-error" placeholder="e.g. Kids &amp; Education" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <span id="cat-name-error" class="field-error" hidden></span>
           </label>
           <div class="two-col-grid">
             <label class="field">
@@ -939,7 +937,7 @@
 
   <!-- MODAL: Add / Edit Rule Workbench (with Live Dry-Run Preview) -->
   <dialog id="rule-dialog" class="tb-dialog tb-dialog-xl" closedby="any" aria-labelledby="rule-dialog-title">
-    <form id="rule-form" class="tb-dialog-shell" method="dialog" autocomplete="off">
+    <form id="rule-form" class="tb-dialog-shell" method="dialog" autocomplete="off" novalidate>
       <input id="rule-id-input" type="hidden" value="">
       <div class="tb-dialog-head">
         <div>
@@ -962,7 +960,8 @@
                   <button type="button" data-rule-match-type="regex" aria-pressed="false"><span>Regex</span></button>
                 </div>
               </div>
-              <input id="rule-pattern-input" required placeholder="e.g. WHOLEFDS or ANTHROPIC" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <input id="rule-pattern-input" required data-error="rule-pattern-error" placeholder="e.g. WHOLEFDS or ANTHROPIC" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <span id="rule-pattern-error" class="field-error" hidden></span>
               <span id="rule-pattern-help" class="muted rule-field-hint">Case-insensitive substring match against bank description or merchant.</span>
             </div>
 
@@ -1024,7 +1023,8 @@
                 </div>
                 <label class="field">
                   <span>Priority (1–999)</span>
-                  <input id="rule-priority-input" type="number" min="1" max="999" step="1" value="100" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                  <input id="rule-priority-input" type="number" min="1" max="999" step="1" value="100" data-error="rule-priority-error" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                  <span id="rule-priority-error" class="field-error" hidden></span>
                   <span class="muted rule-field-hint">Higher priority rules run first on match ties. Default is 100.</span>
                 </label>
               </div>
@@ -1057,7 +1057,7 @@
 
   <!-- MODAL: Zero-Sum Split Transaction -->
   <dialog id="split-dialog" class="tb-dialog tb-dialog-lg" closedby="any" aria-labelledby="split-dialog-title">
-    <form id="split-form" class="tb-dialog-shell" method="dialog" autocomplete="off">
+    <form id="split-form" class="tb-dialog-shell" method="dialog" autocomplete="off" novalidate>
       <div class="tb-dialog-head">
         <h2 id="split-dialog-title" class="tb-dialog-title">Split Transaction</h2>
         <button type="button" class="btn-icon dialog-close-btn" commandfor="split-dialog" command="close" aria-label="Close dialog">
@@ -1225,7 +1225,7 @@
 
   <!-- MODAL: Manual & AI Autofill Transaction Entry -->
   <dialog id="transaction-dialog" class="tb-dialog" closedby="any" aria-labelledby="tx-dialog-title">
-    <form id="transaction-form" class="tb-dialog-shell" method="dialog" autocomplete="off">
+    <form id="transaction-form" class="tb-dialog-shell" method="dialog" autocomplete="off" novalidate>
       <div class="tb-dialog-head">
         <h2 id="tx-dialog-title" class="tb-dialog-title">Add Transaction</h2>
         <button type="button" class="btn-icon dialog-close-btn" commandfor="transaction-dialog" command="close" aria-label="Close dialog">
@@ -1272,21 +1272,25 @@
           <div class="two-col-grid">
             <label class="field">
               <span>Date</span>
-              <input id="tx-add-date" type="date" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <input id="tx-add-date" type="date" required data-error="tx-add-date-error" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <span id="tx-add-date-error" class="field-error" hidden></span>
             </label>
             <label class="field">
               <span>Account</span>
-              <select id="tx-add-account" required></select>
+              <select id="tx-add-account" required data-error="tx-add-account-error"></select>
+              <span id="tx-add-account-error" class="field-error" hidden></span>
             </label>
           </div>
           <div class="two-col-grid">
             <label class="field">
               <span>Merchant / Payee</span>
-              <input id="tx-add-merchant" required placeholder="e.g. Local Handyman (Cash)" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <input id="tx-add-merchant" required data-error="tx-add-merchant-error" placeholder="e.g. Local Handyman (Cash)" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <span id="tx-add-merchant-error" class="field-error" hidden></span>
             </label>
             <label class="field">
               <span>Amount (USD)</span>
-              <input id="tx-add-amount" type="number" step="0.01" min="0.01" required placeholder="85.00" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <input id="tx-add-amount" type="number" step="0.01" min="0.01" required data-error="tx-add-amount-error" placeholder="85.00" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <span id="tx-add-amount-error" class="field-error" hidden></span>
             </label>
           </div>
           <div class="two-col-grid">
@@ -1336,6 +1340,7 @@
     </form>
   </dialog>
 
+  <dialog id="shortcuts-dialog" class="tb-dialog tb-dialog-sm" closedby="any" aria-labelledby="shortcuts-dialog-title"></dialog>
   <tb-settings-modal id="settings-modal"></tb-settings-modal>
   <tb-toast-host id="toast-host"></tb-toast-host>
 

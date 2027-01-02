@@ -31,7 +31,9 @@ export function renderTaxBucketSection(ov) {
   if (!barsHost || !matrixHost) return;
 
   const isMatrix = state.taxView === "matrix";
-  $("overview-tax-card")?.classList.toggle("card-span-full", isMatrix);
+  const taxCard = $("overview-tax-card");
+  taxCard?.classList.toggle("card-span-full", isMatrix);
+  taxCard?.parentElement?.classList.toggle("grid-2-stacked", isMatrix);
   summaryBtn?.setAttribute("aria-pressed", isMatrix ? "false" : "true");
   matrixBtn?.setAttribute("aria-pressed", isMatrix ? "true" : "false");
 

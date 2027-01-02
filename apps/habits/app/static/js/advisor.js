@@ -315,7 +315,6 @@ export async function openAdvisorWithPrompt(
     return;
   }
   _advisorCtrl.prefill(clean, { focus: true, flash: true });
-  showToast("Prompt ready in AI Advisor", { tone: "accent", durationMs: 2800 });
 }
 
 export function buildTagSignalsPrompt(metricLabel = "") {
@@ -345,6 +344,7 @@ export function wireAdvisorEvents() {
     closeBtn: $("chat-close-btn"),
     appShell: $("app-shell"),
     storageKeyOpen: "habits.advisorOpen",
+    defaultOpen: false,
     breakpointPx: 960,
     onOpen: () => {
       state.advisorOpen = true;

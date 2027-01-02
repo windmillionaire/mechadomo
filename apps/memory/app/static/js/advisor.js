@@ -30,9 +30,13 @@ function renderMemoryEmptyState() {
   wrap.className = "coach-empty-state";
 
   const dueCount = Number(state.dueTotal || 0);
-  const needsCare = Number(state.insights?.counts?.needs_care || 0);
-  const deckCount = Array.isArray(state.decks) ? state.decks.length : 0;
-  const activeCount = Number(state.insights?.counts?.active || state.totalCards || 0);
+  const deckList = Array.isArray(state.decks) ? state.decks : [];
+  const deckCount = deckList.length;
+  const needsCare =
+    deckCount > 0
+      ? deckList.reduce((acc, d) => acc + Number(d.leech_count || 0), 0)
+      : Number(state.insights?.counts?.needs_care || 0);
+  const activeCount = Number(state.totalCards || state.insights?.counts?.active || 0);
 
   const welcome = document.createElement("div");
   welcome.className = "coach-welcome-card";
@@ -72,7 +76,10 @@ function renderMemoryEmptyState() {
   const starters = document.createElement("div");
   starters.className = "coach-starters";
 
-  const leechDeck = (state.allCards || []).find((c) => c.is_leech)?.deck || "";
+  const leechDeck =
+    deckList.find((d) => Number(d.leech_count || 0) > 0)?.name ||
+    (state.allCards || []).find((c) => c.is_leech)?.deck ||
+    "";
   const leechSub =
     needsCare > 0
       ? leechDeck
@@ -150,6 +157,7 @@ export function initMemoryAdvisor() {
     closeBtn: $("chat-close-btn"),
     appShell: $("app-view"),
     storageKeyOpen: "memory_advisor_open_v1",
+    defaultOpen: false,
     onOpen: () => {
       void _controller?.loadThreads?.();
     },
@@ -174,7 +182,7 @@ export function initMemoryAdvisor() {
     fenceTag: "memory-proposal",
     useThreads: true,
     defaultThreadTitle: "Memory Coach",
-    hideThreadBarWhenSingle: true,
+    hideThreadBarWhenSingle: false,
     renderMarkdownFn: renderMemoryMarkdown,
     streamUrl: "/api/advisor/stream",
     cancelUrl: "/api/advisor/cancel",

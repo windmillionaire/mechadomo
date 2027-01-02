@@ -15,7 +15,7 @@
 </head>
 <body>
   <!-- Auth Gate -->
-  <main id="auth-view" class="auth-gate" hidden>
+  <section id="auth-view" class="auth-gate" hidden>
     <div class="auth-card">
       <div class="brand-mark-lg" aria-hidden="true">
         <img src="/static/icon.svg" alt="" width="48" height="48">
@@ -30,7 +30,7 @@
       </div>
       <p id="auth-error" class="error-banner" role="alert" hidden></p>
     </div>
-  </main>
+  </section>
 
   <!-- Authenticated App Shell -->
   <div id="app-shell" class="app-shell" hidden>
@@ -61,13 +61,13 @@
         <div class="advisor-head">
           <div class="advisor-head-copy">
             <span class="advisor-head-title">
-              <tb-icon name="robot" size="md"></tb-icon>
+              <tb-icon name="robot" size="md" class="robot-icon"></tb-icon>
               <span>AI Advisor</span>
             </span>
             <div id="advisor-context-subtitle" class="muted tiny">Estimates time, splits big tasks &amp; rebalances days</div>
           </div>
           <div class="advisor-header-actions">
-            <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh chat thread"><span>New Chat</span></button>
+            <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh chat thread"><span>+ New</span></button>
             <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Advisor" aria-label="Close AI Advisor">
               <tb-icon name="close"></tb-icon>
             </button>
@@ -82,7 +82,7 @@
 
         <div id="advisor-messages" class="chat-messages" aria-live="polite"></div>
 
-        <div id="advisor-prompts" class="advisor-prompts tb-chip-bar"></div>
+        <div id="advisor-prompts" class="advisor-prompts"></div>
 
         <form id="advisor-form" class="chat-composer" autocomplete="off" aria-label="Message AI Advisor">
           <label for="advisor-input" class="visually-hidden">Message AI Advisor</label>
@@ -204,20 +204,20 @@
                   <div id="today-anchors-row" class="muted tiny today-anchors-row"></div>
                 </div>
                 <div class="today-hero-actions">
-                  <button type="button" id="today-adjust-btn" class="btn btn-secondary btn-sm">
+                  <button type="button" id="today-adjust-btn" class="btn btn-secondary btn-sm" aria-label="Adjust Day">
                     <tb-icon name="settings" size="sm"></tb-icon>
                     <span class="lbl-full">Adjust Day</span>
                     <span class="lbl-short" aria-hidden="true">Adjust</span>
                   </button>
-                  <button type="button" id="today-print-btn" class="btn btn-secondary btn-sm" title="Print 3x5 or half-page Daily Focus Card">
+                  <button type="button" id="today-print-btn" class="btn btn-secondary btn-sm" aria-label="Focus Card" title="Print 3x5 or half-page Daily Focus Card">
                     <span class="lbl-full">Focus Card</span>
                     <span class="lbl-short" aria-hidden="true">Card</span>
                   </button>
-                  <button type="button" id="today-wrapup-btn" class="btn btn-secondary btn-sm">
+                  <button type="button" id="today-wrapup-btn" class="btn btn-secondary btn-sm" aria-label="Wrap Up Day">
                     <tb-icon name="check" size="sm"></tb-icon>
                     <span id="today-wrapup-label">Wrap Up Day</span>
                   </button>
-                  <button type="button" id="today-rebalance-btn" class="btn btn-ai btn-sm" hidden>
+                  <button type="button" id="today-rebalance-btn" class="btn btn-ai btn-sm" aria-label="Rebalance with AI" hidden>
                     <tb-icon name="robot"></tb-icon>
                     <span class="lbl-full">Rebalance with AI</span>
                     <span class="lbl-short" aria-hidden="true">Rebalance</span>
@@ -417,7 +417,7 @@
                 <h2>Guided Multi-Day Plan</h2>
                 <p class="muted tiny plan-header-sub">Turn a task list into realistic daily plans.</p>
               </div>
-              <button type="button" id="plan-reset-btn" class="btn btn-ghost btn-sm"><span class="lbl-full">Start Fresh</span><span class="lbl-short" aria-hidden="true">Reset</span></button>
+              <button type="button" id="plan-reset-btn" class="btn btn-ghost btn-sm" aria-label="Start Fresh"><span class="lbl-full">Start Fresh</span><span class="lbl-short" aria-hidden="true">Reset</span></button>
             </div>
 
             <nav class="step-rail no-print" aria-label="Planning steps">
@@ -459,7 +459,7 @@
 
               <div class="plan-step-foot">
                 <span id="plan-step1-total" class="muted tiny num"></span>
-                <button type="button" id="plan-to-step2-btn" class="btn btn-primary">
+                <button type="button" id="plan-to-step2-btn" class="btn btn-primary" aria-label="Next: What's on your plate">
                   <span class="lbl-full">Next: What's on your plate</span>
                   <span class="lbl-short" aria-hidden="true">Next: Dump</span>
                   <tb-icon name="arrow-right"></tb-icon>
@@ -657,6 +657,7 @@
                   <span class="tiny muted">Tap any weekday to inspect averages</span>
                   <div class="rhythm-chart-keys tiny muted">
                     <span class="rhythm-key-item"><span class="rhythm-key-box rhythm-key-done" aria-hidden="true"></span><span>Completed</span></span>
+                    <span class="rhythm-key-item" title="Planned exceeded completed by 35m or more"><span class="rhythm-key-box rhythm-key-strain" aria-hidden="true"></span><span>Overplanned</span></span>
                     <span class="rhythm-key-item"><span class="rhythm-key-box rhythm-key-planned" aria-hidden="true"></span><span>Planned</span></span>
                     <span class="rhythm-key-item"><span class="rhythm-key-dash" aria-hidden="true"></span><span>Preset target</span></span>
                   </div>
@@ -667,7 +668,7 @@
 
               <div id="rhythm-calib-bar" class="rhythm-calib-bar">
                 <span id="rhythm-calib-text">Loading recent rhythm...</span>
-                <button type="button" id="rhythm-apply-btn" class="btn btn-primary btn-sm" hidden><span class="lbl-full">Apply Suggested Minutes</span><span class="lbl-short" aria-hidden="true">Calibrate</span></button>
+                <button type="button" id="rhythm-apply-btn" class="btn btn-primary btn-sm" aria-label="Apply Suggested Minutes" hidden><span class="lbl-full">Apply Suggested Minutes</span><span class="lbl-short" aria-hidden="true">Calibrate</span></button>
               </div>
 
               <details id="rhythm-dropped-details" class="tb-disclosure dropped-details" hidden>
@@ -682,7 +683,7 @@
                   <h3>Routine Presets</h3>
                   <p class="muted tiny">Switch between weekly capacity templates.</p>
                 </div>
-                <button type="button" id="preset-new-btn" class="btn btn-secondary btn-sm">
+                <button type="button" id="preset-new-btn" class="btn btn-secondary btn-sm" aria-label="New Routine">
                   <tb-icon name="plus" size="sm"></tb-icon>
                   <span class="lbl-full">New Routine</span>
                   <span class="lbl-short" aria-hidden="true">New</span>
@@ -731,7 +732,7 @@
                   </div>
                 </div>
                 <div class="form-actions">
-                  <button type="submit" class="btn btn-primary btn-sm"><span>Save Tags</span></button>
+                  <button type="submit" id="prof-tags-save-btn" class="btn btn-primary btn-sm"><span>Save Tags</span></button>
                 </div>
               </form>
             </section>
@@ -1245,7 +1246,7 @@
             </button>
           </div>
           <div id="pd-anchor-rows" class="anchor-rows"></div>
-          <div id="pd-anchor-preview" class="anchor-preview"></div>
+          <div id="pd-anchor-preview" class="anchor-preview" hidden></div>
         </div>
       </div>
       <div class="tb-dialog-foot tb-dialog-foot-split">
@@ -1304,18 +1305,18 @@
           </div>
           <div class="wrapup-tmrw-note-row">
             <label for="wrapup-tmrw-note" class="tiny muted">Tomorrow note</label>
-            <input
-              type="text"
+            <textarea
               id="wrapup-tmrw-note"
-              class="tb-input"
+              class="tb-textarea wrapup-tmrw-note"
+              rows="2"
               maxlength="300"
-              placeholder="e.g. Focus before 2pm"
+              placeholder="Focus before 2pm"
               autocomplete="off"
               data-1p-ignore="true"
               data-lpignore="true"
               data-bwignore="true"
               data-form-type="other"
-            >
+            ></textarea>
           </div>
         </section>
 

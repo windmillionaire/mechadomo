@@ -7,13 +7,14 @@ import {
   createQueryEpoch,
   openDialog,
   showToast,
+  tbIcon,
 } from "toolbox-ui";
 import { refreshAdvisorContext } from "../advisor.js";
 import { apiJson } from "../api.js";
 import { renderMemoryInlineMarkdown } from "../math.js";
 import { $, actions, setCountBadge, state } from "../state.js";
 import { renderInsightsCard } from "./insights.js";
-import { renderClozeFront } from "./review.js";
+import { renderClozeFront, syncDueBadges } from "./review.js";
 
 const _decksEpoch = createQueryEpoch();
 let _editingDeckId = "";
@@ -76,10 +77,24 @@ export async function loadDecksAndCards() {
       apiJson(`/api/review/insights?${insParams.toString()}`, { signal: token.signal }).catch(() => null),
     ]);
     if (!token.isCurrent()) return;
-    state.decks = decksRes.decks || [];
+    const decks = decksRes.decks || [];
+    if (state.reviewDeckFilter && !decks.some((d) => d.id === state.reviewDeckFilter)) {
+      state.reviewDeckFilter = "";
+      actions.syncUrlHash?.();
+    }
+    if (state.cardsDeckFilter && !decks.some((d) => d.id === state.cardsDeckFilter)) {
+      state.cardsDeckFilter = "";
+      if (decks.length > 0) {
+        await loadDecksAndCards();
+        return;
+      }
+    }
+    state.decks = decks;
     state.allCards = cardsRes.cards || [];
+    state.dueTotal = state.decks.reduce((acc, d) => acc + Number(d.due_total || 0), 0);
+    state.totalCards = state.decks.reduce((acc, d) => acc + Number(d.active_cards || 0), 0);
     if (insRes) state.insights = insRes;
-    setCountBadge($("tab-decks-badge"), state.decks.length);
+    syncDueBadges();
     setCountBadge($("cards-leech-count"), Number(state.insights?.counts?.needs_care || 0));
     syncDeckSelects();
     renderDecksGrid();
@@ -190,7 +205,13 @@ export function renderDecksGrid() {
             if (!ok) return;
             try {
               await apiJson(`/api/decks/${encodeURIComponent(d.id)}`, { method: "DELETE" });
-              showToast("Deck deleted.", { durationMs: 2200 });
+              if (state.reviewDeckFilter === d.id) {
+                state.reviewDeckFilter = "";
+                actions.syncUrlHash?.();
+              }
+              if (state.cardsDeckFilter === d.id) {
+                state.cardsDeckFilter = "";
+              }
               await loadDecksAndCards();
             } catch (err) {
               showToast(err?.message || "Could not delete deck.", { tone: "danger" });
@@ -213,12 +234,27 @@ export function renderCardsList() {
   }
   host.replaceChildren();
   if (!state.allCards.length) {
+    const hasFilter = Boolean(state.cardsSearch.trim() || state.cardsLeechOnly);
     const empty = document.createElement("div");
     empty.className = "empty-state card";
     const p = document.createElement("p");
     p.className = "muted";
-    p.textContent = "No cards match this filter.";
+    p.textContent = hasFilter ? "No cards match this filter." : "No cards in this deck yet.";
     empty.append(p);
+    if (!hasFilter) {
+      const selectedDeckName =
+        (state.decks || []).find((d) => d.id === state.cardsDeckFilter)?.name || "";
+      const addBtn = document.createElement("button");
+      addBtn.type = "button";
+      addBtn.className = "btn btn-primary btn-sm";
+      const sp = document.createElement("span");
+      sp.textContent = "Add card";
+      addBtn.append(tbIcon("plus", "sm"), sp);
+      addBtn.addEventListener("click", () =>
+        actions.openCardDialog?.(selectedDeckName ? { defaultDeck: selectedDeckName } : {}),
+      );
+      empty.append(addBtn);
+    }
     host.append(empty);
     return;
   }
@@ -291,12 +327,15 @@ export function renderCardsList() {
     /** @type {import("toolbox-ui").CardPrimaryAction[]} */
     const primaryActions = [];
     if (c.is_leech) {
+      const canRewrite = state.geminiConfigured;
       primaryActions.push({
         label: "Rewrite",
         icon: "robot",
         variant: "ai",
+        disabled: !canRewrite,
+        title: canRewrite ? "Rewrite leech card with AI" : "Requires Gemini API key",
         ariaLabel: `Rewrite card: ${cardSnippet}`,
-        onClick: () => void openLeechRewriteDialog(c),
+        onClick: canRewrite ? () => void openLeechRewriteDialog(c) : null,
       });
     }
     primaryActions.push({
@@ -343,7 +382,6 @@ export function renderCardsList() {
             if (!ok) return;
             try {
               await apiJson(`/api/cards/${encodeURIComponent(c.id)}`, { method: "DELETE" });
-              showToast("Card deleted.", { durationMs: 2200 });
               await loadDecksAndCards();
             } catch (err) {
               showToast(err?.message || "Could not delete card.", { tone: "danger" });
@@ -373,6 +411,7 @@ export function openDeckDialog(deck = null) {
 }
 
 export async function openLeechRewriteDialog(card) {
+  if (!state.geminiConfigured) return;
   const dlg = $("leech-dialog");
   const body = $("leech-dialog-body");
   const applyBtn = $("leech-apply-btn");
@@ -456,10 +495,8 @@ export function initDecksEvents() {
     try {
       if (_editingDeckId) {
         await apiJson(`/api/decks/${encodeURIComponent(_editingDeckId)}`, { method: "PATCH", body });
-        showToast(`Updated deck “${name}”.`, { durationMs: 2200 });
       } else {
         await apiJson("/api/decks", { method: "POST", body });
-        showToast(`Created deck “${name}”.`, { durationMs: 2200 });
       }
       closeDialog($("deck-dialog"));
       await loadDecksAndCards();
@@ -479,9 +516,16 @@ export function initDecksEvents() {
     });
     if (!ok) return;
     try {
-      await apiJson(`/api/decks/${encodeURIComponent(_editingDeckId)}`, { method: "DELETE" });
+      const deletedId = _editingDeckId;
+      await apiJson(`/api/decks/${encodeURIComponent(deletedId)}`, { method: "DELETE" });
+      if (state.reviewDeckFilter === deletedId) {
+        state.reviewDeckFilter = "";
+        actions.syncUrlHash?.();
+      }
+      if (state.cardsDeckFilter === deletedId) {
+        state.cardsDeckFilter = "";
+      }
       closeDialog($("deck-dialog"));
-      showToast("Deck deleted.", { durationMs: 2200 });
       await loadDecksAndCards();
     } catch (err) {
       showToast(err?.message || "Could not delete deck.", { tone: "danger" });
@@ -521,7 +565,6 @@ export function initDecksEvents() {
         },
       });
       closeDialog($("leech-dialog"));
-      showToast("Card updated.", { tone: "ok", durationMs: 2200 });
       await loadDecksAndCards();
     } catch (err) {
       showToast(err?.message || "Could not apply rewrite.", { tone: "danger" });

@@ -83,6 +83,7 @@ function updateSavedCountBadge() {
       ? counts.events_active || 0
       : (counts.places_want || 0) + (counts.places_visited || 0);
   setCountBadge($("count-saved"), savedTotal);
+  setCountBadge($("mobile-saved-count"), savedTotal);
 }
 
 function applyModeUi({ clearDiscover = true } = {}) {
@@ -332,8 +333,7 @@ async function init() {
   _shortcutsCtrl = initShortcutsDialog({
     appShell: $("app-shell"),
     shortcuts: [
-      { keys: ["A"], label: "Toggle AI Scout drawer" },
-      { keys: ["Ctrl/Cmd", "."], label: "Toggle AI Scout drawer" },
+      { keys: ["Ctrl/Cmd + .", "A"], label: "Toggle AI Scout drawer" },
       { keys: ["N"], label: "Add Place or Event" },
       { keys: [","], label: "Open Settings" },
       { keys: ["?"], label: "Show keyboard shortcuts" },

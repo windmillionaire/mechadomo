@@ -105,7 +105,7 @@ function renderOrg990Table(container, filings) {
     const tr = document.createElement("tr");
     const th = document.createElement("th");
     th.scope = "row";
-    th.className = "num";
+    th.className = "tnum";
     th.textContent = `FY${f.tax_year}`;
     const fSub = document.createElement("div");
     fSub.className = "meta-inline";
@@ -225,7 +225,7 @@ function renderOrgGrantsTable(container, org) {
     const tr = document.createElement("tr");
     const th = document.createElement("th");
     th.scope = "row";
-    th.className = "num";
+    th.className = "tnum";
     const dtDiv = document.createElement("div");
     dtDiv.textContent = g.grant_date;
     th.append(dtDiv);

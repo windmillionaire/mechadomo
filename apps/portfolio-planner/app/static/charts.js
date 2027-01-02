@@ -258,6 +258,7 @@ export function renderAllocationBars(container, allocations, opts = {}) {
   }
 
   const onAskAdvisor = typeof opts.onAskAdvisor === "function" ? opts.onAskAdvisor : null;
+  const isEmpty = Boolean(opts.isEmpty);
   const tooltip = createChartTooltip(container);
 
   const hasNested = allocations.some((b) => Boolean(b.parent_id));
@@ -330,16 +331,23 @@ export function renderAllocationBars(container, allocations, opts = {}) {
     const targetSpan = document.createElement("span");
     targetSpan.className = "muted alloc-target-label";
     targetSpan.textContent = `Target ${fmtPct(b.target_pct)}`;
+    const rowEmpty = isEmpty || b.status === "empty";
     const driftPill = document.createElement("span");
     driftPill.className = `pill num alloc-drift-pill ${
-      b.status === "overweight" ? "pill-warm" : b.status === "underweight" ? "pill-info" : "pill-ok"
-    }`;
+      rowEmpty
+        ? ""
+        : b.status === "overweight"
+          ? "pill-warm"
+          : b.status === "underweight"
+            ? "pill-info"
+            : "pill-ok"
+    }`.trim();
     const driftFull = document.createElement("span");
     driftFull.className = "alloc-drift-full";
-    driftFull.textContent = `${fmtPct(b.drift_pct, true)} (${fmtUsd(b.drift_usd, true)})`;
+    driftFull.textContent = rowEmpty ? "—" : `${fmtPct(b.drift_pct, true)} (${fmtUsd(b.drift_usd, true)})`;
     const driftShort = document.createElement("span");
     driftShort.className = "alloc-drift-short";
-    driftShort.textContent = fmtPct(b.drift_pct, true);
+    driftShort.textContent = rowEmpty ? "—" : fmtPct(b.drift_pct, true);
     driftPill.append(driftFull, driftShort);
     right.append(actualSpan, actualShort, targetSpan, driftPill);
 
@@ -365,7 +373,9 @@ export function renderAllocationBars(container, allocations, opts = {}) {
     track.setAttribute("role", "button");
     track.setAttribute(
       "aria-label",
-      `${b.name}: actual ${fmtPct(b.actual_pct)} versus target ${fmtPct(b.target_pct)}, drift ${fmtPct(b.drift_pct, true)}`,
+      rowEmpty
+        ? `${b.name}: no holdings yet, target ${fmtPct(b.target_pct)}`
+        : `${b.name}: actual ${fmtPct(b.actual_pct)} versus target ${fmtPct(b.target_pct)}, drift ${fmtPct(b.drift_pct, true)}`,
     );
 
     const rail = document.createElement("div");
@@ -385,11 +395,18 @@ export function renderAllocationBars(container, allocations, opts = {}) {
     track.append(rail);
     tooltip.bind(
       track,
-      () => [
-        `${b.name} (${b.status === "overweight" ? "Overweight" : b.status === "underweight" ? "Underweight" : "On Target"})`,
-        `Actual: ${fmtPct(b.actual_pct)} (${fmtUsd(b.actual_usd)})`,
-        `Target: ${fmtPct(b.target_pct)} · Drift: ${fmtPct(b.drift_pct, true)} (${fmtUsd(b.drift_usd, true)})`,
-      ],
+      () =>
+        rowEmpty
+          ? [
+              `${b.name} (No holdings yet)`,
+              `Actual: ${fmtPct(b.actual_pct)} (${fmtUsd(b.actual_usd)})`,
+              `Target: ${fmtPct(b.target_pct)}`,
+            ]
+          : [
+              `${b.name} (${b.status === "overweight" ? "Overweight" : b.status === "underweight" ? "Underweight" : "On Target"})`,
+              `Actual: ${fmtPct(b.actual_pct)} (${fmtUsd(b.actual_usd)})`,
+              `Target: ${fmtPct(b.target_pct)} · Drift: ${fmtPct(b.drift_pct, true)} (${fmtUsd(b.drift_usd, true)})`,
+            ],
       { onActivate: (e) => e.stopPropagation() },
     );
 

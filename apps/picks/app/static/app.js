@@ -16,7 +16,7 @@ import {
 } from "./js/advisor.js";
 import { apiJson, refreshAllData } from "./js/api.js";
 import { onSignedIn, showAuthGate, signOut, wireAuthEvents } from "./js/auth.js";
-import { $ } from "./js/dom.js";
+import { $, resetMainScroll } from "./js/dom.js";
 import {
   clearEnrichCache,
   initAddItemDialog,
@@ -105,17 +105,19 @@ function applyHashState({ resetDefaults = true, force = false } = {}) {
     state.finishingNote = "";
     applyMediumUi();
     renderAdvisorPrompts();
+    resetMainScroll();
   }
   setActiveTab(["explore", "shelf"].includes(tab) ? tab : "explore", { updateHash: false });
   const trailId = params.get("trail");
-  if (trailId && state.tab === "explore") {
-    openTrail(trailId, params.get("step") || "", { updateHash: false });
+  const restoringTrail = Boolean(trailId && state.tab === "explore");
+  if (restoringTrail) {
+    openTrail(trailId, params.get("step") || "", { updateHash: false, silentNotFound: true });
   } else if (resetDefaults) {
     state.activeTrail = null;
     state.activeStepId = "";
     renderExploreView();
   }
-  if (!resetDefaults) {
+  if (!resetDefaults && !restoringTrail) {
     syncHash({ push: false });
   } else if (mediumChanged) {
     refreshAllData();
@@ -141,24 +143,37 @@ function applyMediumUi() {
   if (stackHeading) stackHeading.textContent = isBook ? "On the Nightstand" : "Up Next Queue";
   const shortLabel = $("draw-short-label");
   if (shortLabel) shortLabel.textContent = isBook ? "Under 250 pp." : "Under 1h 50m";
+  const lenChip = $("refiner-length-chip");
+  if (lenChip) {
+    const nextVal = isBook ? "Short & tight" : "Under 2h";
+    const nextLabel = isBook ? "Short" : "Under 2h";
+    lenChip.dataset.value = nextVal;
+    const sp = lenChip.querySelector("span");
+    if (sp) sp.textContent = nextLabel;
+    if (state.refiners.length) {
+      state.refiners.length = nextVal;
+    }
+  }
 }
 
 function setActiveTab(tab, { updateHash = true } = {}) {
+  if (tab !== "explore" && tab !== "shelf") return;
   const sameTab = state.tab === tab;
   if (sameTab && tab === "explore" && state.activeTrail && updateHash) {
     state.activeTrail = null;
     state.activeStepId = "";
     renderExploreView();
+    resetMainScroll();
     syncHash({ push: true });
     return;
   }
   state.tab = tab;
-  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".tab-btn")).forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#tabs-bar .tab-btn[data-tab]")).forEach((btn) => {
     const active = btn.dataset.tab === tab;
     btn.classList.toggle("active", active);
     btn.setAttribute("aria-selected", String(active));
   });
-  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".mobile-nav-btn")).forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#mobile-bottom-nav .mobile-nav-btn[data-tab]")).forEach((btn) => {
     const active = btn.dataset.tab === tab;
     btn.classList.toggle("active", active);
     if (active) btn.setAttribute("aria-current", "page");
@@ -174,8 +189,7 @@ function setActiveTab(tab, { updateHash = true } = {}) {
     { revealSelector: ".tab-panel" },
   );
   if (!sameTab) {
-    const scroller = /** @type {HTMLElement | null} */ (document.querySelector(".workspace-main"));
-    if (scroller) scroller.scrollTop = 0;
+    resetMainScroll();
   }
   if (updateHash) syncHash({ push: true });
   if (tab === "shelf") loadShelf();
@@ -198,8 +212,10 @@ async function setMedium(medium) {
   state.finishingNote = "";
   applyMediumUi();
   renderAdvisorPrompts();
+  resetMainScroll();
   syncHash();
   await refreshAllData();
+  resetMainScroll();
 }
 
 // ── Cross-Module Hook Wiring ─────────────────────────────────────────────────
@@ -287,8 +303,13 @@ function wireEvents() {
   wireSettingsEvents();
   wireAdvisorEvents();
 
-  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".tab-btn, .mobile-nav-btn")).forEach((btn) => {
-    btn.addEventListener("click", () => setActiveTab(btn.dataset.tab));
+  /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("#tabs-bar .tab-btn[data-tab], #mobile-bottom-nav .mobile-nav-btn[data-tab]")
+  ).forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!btn.dataset.tab) return;
+      setActiveTab(btn.dataset.tab);
+    });
   });
   /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".medium-btn")).forEach((btn) => {
     btn.addEventListener("click", () => setMedium(btn.dataset.medium));

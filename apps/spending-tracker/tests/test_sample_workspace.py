@@ -112,6 +112,9 @@ def test_spending_sample_workspace_launch_scenarios_role_switch_and_isolation(tm
     threads = client.get("/api/advisor/threads").json()["threads"]
     assert len(threads) == 1
     thread_detail = client.get(f"/api/advisor/threads/{threads[0]['id']}").json()
+    asst_msgs = [m for m in thread_detail["messages"] if m["role"] == "assistant"]
+    assert len(asst_msgs) == 1
+    assert asst_msgs[0]["model"] == "gemini-4-neon-medium"
     proposals = thread_detail["proposals"]
     assert len(proposals) == 1
     assert proposals[0]["status"] == "pending"

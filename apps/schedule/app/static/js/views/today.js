@@ -288,20 +288,23 @@ export function renderTodayView() {
 
   const wrapupBtn = $("today-wrapup-btn");
   const wrapupLabel = $("today-wrapup-label");
+  const wrapupFullText =
+    openTasks.length > 0 ? `Wrap Up Day (${openTasks.length} open)` : "Wrap Up Day";
+  const wrapupShortText =
+    openTasks.length > 0 ? `Wrap Up (${openTasks.length})` : "Wrap Up";
   if (wrapupLabel) {
     wrapupLabel.replaceChildren();
     const fullSp = document.createElement("span");
     fullSp.className = "lbl-full";
-    fullSp.textContent =
-      openTasks.length > 0 ? `Wrap Up Day (${openTasks.length} open)` : "Wrap Up Day";
+    fullSp.textContent = wrapupFullText;
     const shortSp = document.createElement("span");
     shortSp.className = "lbl-short";
     shortSp.setAttribute("aria-hidden", "true");
-    shortSp.textContent =
-      openTasks.length > 0 ? `Wrap Up (${openTasks.length})` : "Wrap Up";
+    shortSp.textContent = wrapupShortText;
     wrapupLabel.append(fullSp, shortSp);
   }
   if (wrapupBtn) {
+    wrapupBtn.setAttribute("aria-label", wrapupFullText);
     wrapupBtn.classList.toggle("btn-accent-soft", openTasks.length > 0);
   }
 
@@ -547,7 +550,7 @@ export function buildTodayTaskCard(task, idx, siblings, dateIso) {
         icon: "arrow-right",
         title: "Move to tomorrow",
         className: "today-tmrw-btn",
-        onClick: () => moveTaskToDate(task, addDaysIso(state.today, 1)),
+        onClick: () => moveTaskToDate(task, addDaysIso(state.today, 1), null, { undo: true }),
       },
     ];
     /** @type {() => import("toolbox-ui").ActionMenuItem[]} */
@@ -559,13 +562,13 @@ export function buildTodayTaskCard(task, idx, siblings, dateIso) {
       },
       {
         label: "Move up",
-        icon: "arrow-left",
+        icon: "arrow-up",
         disabled: idx === 0,
         onSelect: () => moveTaskInOrder(dateIso, siblings, idx, -1, currentSlot),
       },
       {
         label: "Move down",
-        icon: "arrow-right",
+        icon: "arrow-down",
         disabled: idx >= siblings.length - 1,
         onSelect: () => moveTaskInOrder(dateIso, siblings, idx, 1, currentSlot),
       },

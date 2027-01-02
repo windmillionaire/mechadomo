@@ -366,23 +366,31 @@ export function wireTablePaste(textarea, { label = "composer" } = {}) {
   });
 }
 
-export function wireScrollFadeFallbacks() {
-  if (CSS.supports("animation-timeline", "scroll()") || typeof IntersectionObserver === "undefined") {
-    return;
+const _scrollFadeWired = new WeakSet();
+
+export function syncScrollFadeElement(scroller) {
+  if (!scroller) return;
+  const update = () => {
+    const maxScroll = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+    scroller.classList.toggle("more-start", scroller.scrollLeft > 2);
+    scroller.classList.toggle("more-end", maxScroll > 2 && scroller.scrollLeft < maxScroll - 2);
+  };
+  if (!_scrollFadeWired.has(scroller)) {
+    _scrollFadeWired.add(scroller);
+    scroller.addEventListener("scroll", update, { passive: true });
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(update);
+      ro.observe(scroller);
+    }
   }
+  update();
+  if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+    window.requestAnimationFrame(update);
+  }
+}
+
+export function wireScrollFadeFallbacks() {
   for (const scroller of document.querySelectorAll(".tabs-bar, .h-scroll-fade")) {
-    const first = scroller.firstElementChild;
-    const last = scroller.lastElementChild;
-    if (!first || !last || first === last) continue;
-    const obs = new IntersectionObserver(
-      (entries) => {
-        for (const { target, intersectionRatio } of entries) {
-          scroller.classList.toggle(target === first ? "more-start" : "more-end", intersectionRatio < 1);
-        }
-      },
-      { root: scroller, threshold: 1, rootMargin: "1px" },
-    );
-    obs.observe(first);
-    obs.observe(last);
+    syncScrollFadeElement(scroller);
   }
 }

@@ -1290,7 +1290,8 @@ def test_wave4_card_actions_overflow_menu_and_hairline_cohesion(tmp_path: Path) 
     assert ".artifact-more-popover" not in css
     assert ".study-menu-item" not in css
     assert "border-inline-start: 3px" not in css
-    assert '.workspace[data-mobile-view="files"]:not(.drawer-open) .sidebar-topic-group {' in css
+    assert ".topic-card {" in css
+    assert ".overview-grid {" in css
 
     # 5. Runtime check in Node: 4-action split (Memory ON) vs 3-action zero-overflow (Memory OFF)
     node_script = f"""
@@ -1300,7 +1301,10 @@ import fs from "node:fs";
 const src = fs.readFileSync({json.dumps(str((static_dir / "js" / "mistakes.js").resolve()))}, "utf8");
 const cardActionCalls = [];
 
+const createdTags = [];
+const autofillTargets = [];
 function makeEl(tag) {{
+  createdTags.push(tag.toLowerCase());
   const el = {{
     tagName: tag.toUpperCase(),
     className: "",
@@ -1309,6 +1313,7 @@ function makeEl(tag) {{
     htmlFor: "",
     id: "",
     type: "",
+    rows: 0,
     maxLength: 0,
     placeholder: "",
     disabled: false,
@@ -1381,7 +1386,7 @@ const renderErrorLogView = new Function(
     return bar;
   }},
   () => ({{ next: () => ({{ isCurrent: () => true }}) }}),
-  () => {{}},
+  (el) => {{ autofillTargets.push(el); }},
   async () => ({{ configured: false, cards: [] }}),
   async () => {{}},
   () => true,
@@ -1447,6 +1452,13 @@ renderErrorLogView();
 assert.equal(cardActionCalls.length, 1);
 assert.deepEqual(cardActionCalls[0].primary.map((a) => a.label), ["Ask Tutor", "Mark Cleared", "Remember"]);
 assert.equal(cardActionCalls[0].overflow.length, 0);
+
+// Finding #24: Next-time rule renders a wrapping <textarea> with disableAutofill applied
+assert.ok(createdTags.includes("textarea"), "Expected wrapping <textarea> for Error Log Next-time rule");
+assert.ok(
+  autofillTargets.some((el) => el.tagName === "TEXTAREA" && el.className === "mistake-prevention-input" && el.rows === 2),
+  "Expected disableAutofill on Next-time rule <textarea rows=2>",
+);
 
 console.log("OK");
 """

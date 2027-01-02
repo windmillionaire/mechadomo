@@ -305,7 +305,7 @@ export function renderQuizPanel(quiz, { expandCompleted = false, expandActive = 
       } catch (err) {
         submitBtn.disabled = false;
         submitBtn.textContent = "Check Answers";
-        showToast(err.message);
+        showToast(err.message, { tone: "danger" });
       }
     });
     targetContainer.append(submitBtn);
@@ -482,7 +482,7 @@ export async function generateLessonCardsPanel() {
         hint: e.hint,
       }));
     if (!selected.length) {
-      showToast("Select at least one card to save.");
+      showToast("Select at least one card to save.", { tone: "warm" });
       return;
     }
     const targetDeck =

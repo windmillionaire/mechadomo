@@ -8,7 +8,14 @@ import {
   scrollIntoViewSafe,
   swapPanel,
 } from "toolbox-ui";
-import { loadAdvisorThread, openAdvisorWithPrefill, renderAdvisorSidebar, wireAdvisorEvents } from "./js/advisor.js";
+import {
+  loadAdvisorThread,
+  onAdvisorOpened,
+  openAdvisorWithPrefill,
+  refreshAdvisorPrompts,
+  renderAdvisorSidebar,
+  wireAdvisorEvents,
+} from "./js/advisor.js";
 import { api, buildOverviewParams, buildTransactionFilterParams, syncTimezoneCookie } from "./js/api.js";
 import { bootAuthenticated, showAuthGate, wireAuthEvents } from "./js/auth.js";
 import { $, isTypingTarget, syncEntityLabels } from "./js/dom.js";
@@ -118,9 +125,10 @@ async function refreshPortfolioContext() {
 }
 
 function switchTab(tabName, { updateHash = true } = {}) {
+  if (!tabName || !TAB_ORDER.includes(tabName)) return;
   closeActionMenu();
   state.activeTab = tabName;
-  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[role="tab"]'))) {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#tabs-bar .tab-btn[data-tab]"))) {
     const selected = btn.dataset.tab === tabName;
     btn.setAttribute("aria-selected", String(selected));
     if (selected) {
@@ -128,7 +136,7 @@ function switchTab(tabName, { updateHash = true } = {}) {
     }
   }
   swapPanel($("workspace-main"), () => {
-    for (const panel of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[role="tabpanel"]'))) {
+    for (const panel of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('#workspace-main > section[role="tabpanel"]'))) {
       panel.hidden = panel.id !== `panel-${tabName}`;
     }
   });
@@ -158,6 +166,8 @@ Object.assign(actions, {
   clearDupScanPoll,
   loadAdvisorThread,
   renderAdvisorSidebar,
+  refreshAdvisorPrompts,
+  onAdvisorOpened,
   openAdvisorWithPrefill,
   launchInlineCategorizer,
   openAccountDialog,
@@ -212,19 +222,28 @@ function wireEvents() {
     appShell: $("app-shell"),
     storageKeyOpen: "spending.advisorOpen",
     breakpointPx: 960,
+    onOpen: () => actions.onAdvisorOpened(),
   });
 
   controllers.shortcutsCtrl = initShortcutsDialog({
+    dialog: $("shortcuts-dialog"),
     appShell: $("app-shell"),
     title: "Keyboard Shortcuts",
     shortcuts: [
-      { keys: ["Cmd/Ctrl", ".", "a"], description: "Toggle AI Advisor" },
+      { keys: ["Cmd/Ctrl + .", "a"], description: "Toggle AI Advisor" },
       { keys: ["/"], description: "Focus search" },
       { keys: ["1–4"], description: "Switch sections" },
       { keys: [","], description: "Open Settings" },
       { keys: ["Esc"], description: "Close drawer / modal" },
       { keys: ["?"], description: "Toggle this cheatsheet" },
     ],
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && controllers.shortcutsCtrl?.dialog?.open) {
+      e.preventDefault();
+      controllers.shortcutsCtrl.close();
+    }
   });
 
   controllers.settingsModalCtrl = initSettingsModal({
@@ -319,14 +338,18 @@ function wireEvents() {
     }
   });
 
-  // Tabs (with keyboard Left/Right arrow navigation)
-  const tabs = /** @type {HTMLElement[]} */ ([...document.querySelectorAll('[role="tab"]')]);
+  // Tabs (with keyboard Left/Right arrow navigation, strictly scoped to Spending's tab bar)
+  const tabs = /** @type {HTMLElement[]} */ ([...document.querySelectorAll("#tabs-bar .tab-btn[data-tab]")]);
   tabs.forEach((btn, idx) => {
-    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    btn.addEventListener("click", () => {
+      if (!btn.dataset.tab) return;
+      switchTab(btn.dataset.tab);
+    });
     btn.addEventListener("keydown", (e) => {
       if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
         e.preventDefault();
         const next = tabs[(idx + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
+        if (!next?.dataset.tab) return;
         next.focus();
         switchTab(next.dataset.tab);
       }

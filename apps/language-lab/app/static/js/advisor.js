@@ -15,6 +15,37 @@ import { PROPOSAL_FENCE, actions, refs, state } from "./state.js";
 let _tutorCtrl = null;
 let _initialized = false;
 
+const TUTOR_STARTER_PROMPTS = [
+  {
+    label: "Drill trouble spots",
+    prompt:
+      "Look at my Accent Trouble Log and recent speaking attempts. Propose a targeted 4-phrase minimal-pair or scenario speaking drill plus 5 flashcards to fix my #1 recurring sound issue.",
+  },
+  {
+    label: "Café & dining deck",
+    prompt:
+      "Create 6 practical café, dining, and shopping flashcards tailored to my active language profile, level, and spoken/listening dialect.",
+  },
+  {
+    label: "Live roleplay",
+    prompt:
+      "Run a short café or restaurant roleplay in my target language using natural local speech. Start with one brief line and wait for my reply.",
+  },
+  {
+    label: "Everyday vocab quiz",
+    prompt:
+      "Quiz me on 5 high-frequency everyday expressions, polite requests, and local signs/menu words for my active language profile, one question at a time.",
+  },
+];
+
+/** @param {boolean} open */
+function syncAdvisorToggleBtn(open) {
+  const btn = $("toggle-advisor-btn");
+  if (!btn) return;
+  btn.setAttribute("aria-label", open ? "Close AI Tutor" : "Open AI Tutor");
+  btn.title = open ? "Close AI Tutor (Ctrl/Cmd+. or A)" : "AI Tutor (Ctrl/Cmd+. or A)";
+}
+
 /** @param {string} action */
 async function refreshAfterProposalMutation(action) {
   const jobs = [
@@ -72,8 +103,16 @@ export function initAdvisorControllers() {
     closeBtn: $("chat-close-btn"),
     appShell: $("app-shell"),
     storageKeyOpen: "language.advisorOpen",
-    onOpen: () => loadTutorThreads(),
+    defaultOpen: false,
+    onOpen: () => {
+      syncAdvisorToggleBtn(true);
+      loadTutorThreads();
+    },
+    onClose: () => {
+      syncAdvisorToggleBtn(false);
+    },
   });
+  syncAdvisorToggleBtn(refs.advisorDrawer.isOpen());
 
   _tutorCtrl = createAdvisorController({
     messagesEl: $("advisor-messages"),
@@ -86,6 +125,8 @@ export function initAdvisorControllers() {
     threadBarEl: $("advisor-thread-bar"),
     newThreadBtn: $("chat-reset-btn"),
     deleteThreadBtn: $("chat-delete-thread-btn"),
+    starterPromptsEl: $("advisor-prompts"),
+    starterPrompts: TUTOR_STARTER_PROMPTS,
     drawerCtrl: refs.advisorDrawer,
     fenceTag: PROPOSAL_FENCE,
     useThreads: true,
@@ -113,7 +154,6 @@ export function initAdvisorControllers() {
       ...(state.profile?.id ? { profile_id: state.profile.id } : {}),
     }),
     getHeaders: () => getTimezoneHeaders(state.suitePrefs ?? undefined),
-    quickPromptSelector: "[data-quick-prompt]",
     confirmDeleteThread: () =>
       confirmDialog({
         title: "Delete Tutor Thread?",

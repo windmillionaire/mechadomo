@@ -566,3 +566,350 @@ assert.equal(auditedOrg?.id, "org_1");
         check=False,
     )
     assert proc.returncode == 0, f"Wave 5 DOM runtime test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+
+
+def test_playtest_fixes_and_toast_audit_regressions() -> None:
+    """Verify playtest regression fixes (X1, X6, 6.36–6.40, X8) across HTML/CSS/JS and Node DOM runtime."""
+    import json
+    import shutil
+    import subprocess
+
+    from toolbox_core.ui import UI_STATIC_DIR
+
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    css = (STATIC_DIR / "styles.css").read_text(encoding="utf-8")
+    app_js = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    routing_js = (STATIC_DIR / "js" / "routing.js").read_text(encoding="utf-8")
+    advisor_js = (STATIC_DIR / "js" / "advisor.js").read_text(encoding="utf-8")
+    all_js = read_all_static_js()
+
+    # X1 / 6.34: Primary tab bar strictly scoped to #tabs-bar .tab-btn[data-tab]
+    assert 'id="tabs-bar"' in html
+    assert '#tabs-bar .tab-btn[data-tab]' in app_js
+    assert '#tabs-bar .tab-btn[data-tab]' in routing_js
+
+    # X6: Advisor boots closed with stacked .tb-starter-card prompts and robot/+ New header
+    assert 'id="workspace-layout" class="workspace-layout advisor-collapsed"' in html
+    assert 'aria-expanded="false"' in html
+    assert "defaultOpen: false" in advisor_js
+    assert "tb-starter-card" in advisor_js
+
+    # 6.36: app.js keydown guard avoids cancelling ? after initShortcutsDialog opens #shortcuts-dialog
+    assert "if (e.defaultPrevented) return;" in app_js
+
+    # 6.37 / 6.38: Mobile compare selectors, sub-nav without static right fade, Thesis & Overview grid fixes
+    assert ".compare-page-matrix .tb-compare-pair-bar > select" in css
+    assert ".ledger-subview-wrap::after" not in css
+    assert "align-items: start;" in css
+    assert ".cause-edit-foot" in css
+
+    # X8: Redundant save/narration toasts removed while keeping errors, undo, and CSV import summary
+    for removed_toast in (
+        "Loaded synthetic sample giving portfolio.",
+        "Cleared sample data.",
+        "Updated grant.",
+        "Recorded grant.",
+        "Updated DAF contribution.",
+        "Logged DAF contribution.",
+        "Saved DAF balance checkpoint.",
+        "Saved Grant Slate.",
+        "Saved organization profile.",
+        "Saved effectiveness audit scorecard.",
+        "Organization deleted.",
+        "Saved Giving Policy & targets.",
+        "Rebalanced remaining docket lines toward underweight causes.",
+    ):
+        assert removed_toast not in all_js, f"Redundant toast still present: {removed_toast}"
+    assert "showUndoToast(" in all_js
+    assert "Imported ${parts.join(" in all_js
+
+    node_bin = shutil.which("node")
+    assert node_bin is not None
+    ui_entry_uri = (UI_STATIC_DIR / "ui.js").as_uri()
+    charts_uri = (STATIC_DIR / "charts.js").as_uri()
+    state_uri = (STATIC_DIR / "js" / "state.js").as_uri()
+    routing_uri = (STATIC_DIR / "js" / "routing.js").as_uri()
+    ledger_uri = (STATIC_DIR / "js" / "views" / "ledger.js").as_uri()
+    overview_uri = (STATIC_DIR / "js" / "views" / "overview.js").as_uri()
+
+    loader_src = (
+        "export async function resolve(specifier, context, nextResolve) {"
+        f'  if (specifier === "toolbox-ui") return {{ shortCircuit: true, url: {json.dumps(ui_entry_uri)} }};'
+        "  return nextResolve(specifier, context);"
+        "}"
+    )
+    loader_url = "data:text/javascript," + loader_src.replace("%", "%25").replace("#", "%23")
+
+    script = f"""
+import assert from "node:assert/strict";
+import {{ register }} from "node:module";
+register({json.dumps(loader_url)});
+
+class MiniEl {{
+  constructor(tag) {{
+    this.nodeType = 1;
+    this.tagName = String(tag).toUpperCase();
+    this.children = [];
+    this.parentNode = null;
+    this.attrs = new Map();
+    this.dataset = {{}};
+    this.style = {{ setProperty(k, v) {{ this[k] = String(v); }} }};
+    this.listeners = new Map();
+    this._cls = new Set();
+    this._text = "";
+    this.disabled = false;
+    this.hidden = false;
+    this.type = "";
+    this.title = "";
+    this.value = "";
+    this.placeholder = "";
+    this.isConnected = true;
+    this.classList = {{
+      add: (...xs) => xs.forEach((x) => this._cls.add(x)),
+      remove: (...xs) => xs.forEach((x) => this._cls.delete(x)),
+      contains: (x) => this._cls.has(x),
+      toggle: (x, f) => {{
+        const on = f === undefined ? !this._cls.has(x) : Boolean(f);
+        if (on) this._cls.add(x); else this._cls.delete(x);
+        return on;
+      }},
+    }};
+  }}
+  get className() {{ return [...this._cls].join(" "); }}
+  set className(v) {{ this._cls = new Set(String(v || "").split(/\\s+/).filter(Boolean)); }}
+  get textContent() {{ return this._text; }}
+  set textContent(v) {{ this._text = String(v ?? ""); this.children = []; }}
+  append(...nodes) {{
+    for (const n of nodes) {{
+      if (typeof n === "string") {{
+        const t = new MiniEl("#text");
+        t._text = n;
+        t.parentNode = this;
+        this.children.push(t);
+      }} else if (n && typeof n === "object") {{
+        n.parentNode = this;
+        this.children.push(n);
+      }}
+    }}
+  }}
+  replaceChildren(...nodes) {{ this.children = []; this.append(...nodes); }}
+  remove() {{
+    if (!this.parentNode) return;
+    this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+    this.parentNode = null;
+  }}
+  setAttribute(k, v) {{ this.attrs.set(k, String(v)); if (k === "id") this.id = String(v); }}
+  getAttribute(k) {{ return this.attrs.has(k) ? this.attrs.get(k) : null; }}
+  removeAttribute(k) {{ this.attrs.delete(k); }}
+  hasAttribute(k) {{ return this.attrs.has(k); }}
+  addEventListener(type, fn) {{
+    if (!this.listeners.has(type)) this.listeners.set(type, []);
+    this.listeners.get(type).push(fn);
+  }}
+  dispatchClick(detail = 1) {{
+    const ev = {{ detail, stopPropagation() {{}}, preventDefault() {{}} }};
+    for (const fn of this.listeners.get("click") || []) fn(ev);
+  }}
+  closest() {{ return null; }}
+  contains(node) {{ return node === this || this.children.some((c) => c.contains?.(node)); }}
+  getBoundingClientRect() {{ return {{ left: 100, right: 140, top: 100, bottom: 136, width: 40, height: 36 }}; }}
+  focus() {{}}
+  querySelector(sel) {{ return this.querySelectorAll(sel)[0] || null; }}
+  querySelectorAll(sel) {{
+    const out = [];
+    const parts = sel.split(",").map((s) => s.trim());
+    const matchesOne = (el, p) => {{
+      if (p.startsWith(".")) return el._cls.has(p.slice(1));
+      return el.tagName === p.toUpperCase();
+    }};
+    const walk = (node) => {{
+      for (const ch of node.children) {{
+        if (parts.some((p) => matchesOne(ch, p))) out.push(ch);
+        walk(ch);
+      }}
+    }};
+    walk(this);
+    return out;
+  }}
+  allText() {{
+    let s = this._text || "";
+    for (const ch of this.children) s += " " + ch.allText();
+    return s.replace(/\\s+/g, " ").trim();
+  }}
+}}
+
+class MiniOption extends MiniEl {{
+  constructor(text, value) {{ super("option"); this._text = text; this.value = value; }}
+}}
+
+const body = new MiniEl("body");
+const domById = {{}};
+const ensure = (id, tag = "div") => (domById[id] ||= Object.assign(new MiniEl(tag), {{ id }}));
+for (const id of [
+  "scope-filter-bar", "panel-overview", "panel-orgs", "panel-ledger", "panel-thesis",
+  "panel-org-detail", "panel-org-compare",
+  "subview-grants", "subview-contributions", "subview-slates", "subview-checkpoints", "subview-tax",
+  "add-grant-btn", "add-contrib-btn", "add-checkpoint-btn", "new-slate-btn",
+  "ledger-channel-segmented", "open-csv-import-btn", "scan-receipt-btn",
+  "ledger-search-input", "ledger-scope-note",
+  "grants-tbody", "contributions-tbody", "checkpoints-tbody",
+  "tax-year-select", "tax-export-csv-btn", "tax-print-heading", "tax-print-meta", "tax-sponsor-sub",
+  "tax-k-deductible", "tax-k-deductible-sub", "tax-k-stock-fmv", "tax-k-stock-sub",
+  "tax-k-avoided-gain", "tax-k-ltcg-saved", "tax-k-daf-grants", "tax-k-daf-grants-sub",
+  "tax-noncash-badge", "tax-readiness-pill", "tax-checklist-rows", "tax-lots-tbody", "tax-direct-tbody",
+  "empty-state-card", "kpi-grid", "pacing-disclosure", "pacing-summary-text", "pacing-summary-badge",
+  "pacing-runway-strip", "overview-proforma-toggle", "overview-proforma-label", "cause-proforma-summary",
+  "cause-alloc-sub", "cause-bars-host", "overview-cards-grid", "overview-cause-card",
+  "daf-holdings-section", "daf-holdings-sub", "daf-holdings-list", "overview-monthly-card",
+  "monthly-flow-title", "monthly-flow-host", "overview-radar-card", "attention-list",
+]) ensure(id);
+
+globalThis.HTMLElement = MiniEl;
+globalThis.Element = MiniEl;
+globalThis.Node = MiniEl;
+globalThis.Option = MiniOption;
+globalThis.window = {{
+  innerWidth: 1280,
+  innerHeight: 800,
+  location: {{ pathname: "/", hash: "" }},
+  history: {{ pushState() {{}}, replaceState() {{}} }},
+  localStorage: {{ getItem: () => null, setItem() {{}} }},
+  matchMedia: () => ({{ matches: false, addEventListener() {{}} }}),
+  addEventListener() {{}},
+  setTimeout: () => 1,
+  clearTimeout() {{}},
+  requestAnimationFrame: (fn) => (fn(), 1),
+  cancelAnimationFrame() {{}},
+}};
+globalThis.document = {{
+  title: "Giving Planner",
+  body,
+  documentElement: new MiniEl("html"),
+  getElementById: (id) => domById[id] || null,
+  createElement: (tag) => new MiniEl(tag),
+  createElementNS: (_ns, tag) => new MiniEl(tag),
+  querySelector: (sel) => (sel.startsWith("#") ? body.children.find((c) => c.id === sel.slice(1)) || null : null),
+  querySelectorAll: () => [],
+  addEventListener() {{}},
+}};
+
+const {{ fmtUsd }} = await import({json.dumps(charts_uri)});
+const {{ state, appHooks }} = await import({json.dumps(state_uri)});
+const {{ switchTab, switchLedgerSubview }} = await import({json.dumps(routing_uri)});
+const {{ renderLedgerScopeNote, renderLedgerTables, renderTaxSheet }} = await import({json.dumps(ledger_uri)});
+const {{ renderOverview }} = await import({json.dumps(overview_uri)});
+
+appHooks.renderLedgerScopeNote = renderLedgerScopeNote;
+let editedGrant = null;
+appHooks.openGrantModal = (g) => {{ editedGrant = g; }};
+
+// 1. Currency precision consistency (6.40): never mix $21,000 and $0.00
+assert.equal(fmtUsd(21000), "$21,000");
+assert.equal(fmtUsd(0), "$0");
+assert.equal(fmtUsd(500), "$500");
+
+// 2. X1: switchTab ignores invalid/undefined tab keys (cannot blank <main> or corrupt state)
+switchTab("overview", {{ updateHash: false }});
+assert.equal(state.activeTab, "overview");
+assert.equal(domById["panel-overview"].hidden, false);
+switchTab(undefined, {{ updateHash: false }});
+switchTab("settings", {{ updateHash: false }});
+assert.equal(state.activeTab, "overview");
+assert.equal(domById["panel-overview"].hidden, false);
+
+// 3. 6.39 & 6.40: Grants Ledger has .tnum date header + Edit/Delete overflow, and Contributions swaps summary note
+state.overview = {{
+  timeframe_label: "Trailing 12M",
+  date_from: "2026-01-01",
+  date_to: "2026-12-31",
+  active_months: 12,
+  available_years: [2027, 2026],
+  has_daf_activity: true,
+  can_seed_sample: false,
+  settings: {{ daf_provider: "Schwab Charitable", ltcg_rate_pct: 23.8 }},
+  kpis: {{ total_active_orgs: 0, reviewed_active_count: 0, overdue_orgs_count: 0, unreviewed_active_count: 0 }},
+  organizations: [],
+  causes: [],
+  cause_allocation: [],
+  monthly_trend: [],
+  attention_items: [],
+  checkpoints: [{{ id: "ck1", as_of_date: "2026-12-01", source: "manual", balance_usd: 15000, holdings: [] }}],
+  slates: [],
+}};
+state.grants = [
+  {{ id: "gr_10", org_id: "o1", org_name: "GiveDirectly", cause_name: "Global Health", grant_date: "2026-05-01", amount_usd: 1200, channel: "daf", status: "paid" }},
+];
+state.contributions = [
+  {{ id: "cn_1", contrib_date: "2026-03-01", asset_kind: "stock", symbol: "VTI", shares: 10, fmv_usd: 3000, cost_basis_usd: 1000, avoided_gain_usd: 2000 }},
+  {{ id: "cn_2", contrib_date: "2026-04-01", asset_kind: "cash", symbol: "", shares: null, fmv_usd: 500, cost_basis_usd: null, avoided_gain_usd: null }},
+];
+
+switchTab("ledger", {{ updateHash: false }});
+switchLedgerSubview("grants", {{ updateHash: false }});
+renderLedgerTables();
+assert.match(domById["ledger-scope-note"].textContent, /1 grant$/);
+const gRow = domById["grants-tbody"].children[0];
+assert.equal(gRow.children[0].className, "tnum", "Grants Date cell must use .tnum (left-aligned)");
+const gMore = gRow.querySelector(".table-row-more-desktop");
+const gCardActs = gRow.querySelector(".table-row-actions-mobile");
+assert.ok(gMore && gMore.classList.contains("tb-row-more-btn"));
+assert.ok(gCardActs && gCardActs.classList.contains("tb-card-actions"));
+gMore.dispatchClick(1);
+const menu = body.children.find((c) => c.id === "tb-action-menu");
+const gMenuItems = menu.querySelectorAll(".tb-action-menu-item");
+assert.deepEqual(gMenuItems.map((m) => m.allText()), ["Edit", "Delete"]);
+gMenuItems[0].dispatchClick(1);
+assert.equal(editedGrant?.id, "gr_10");
+
+// Switching to Contributions immediately swaps summary note from grants -> DAF contributions
+switchLedgerSubview("contributions", {{ updateHash: false }});
+assert.equal(domById["ledger-scope-note"].hidden, false);
+assert.match(domById["ledger-scope-note"].textContent, /2 DAF contributions/);
+assert.doesNotMatch(domById["ledger-scope-note"].textContent, /grant/);
+assert.equal(domById["ledger-search-input"].placeholder, "Filter transfers…");
+assert.ok(domById["ledger-search-input"].placeholder.length <= 30);
+
+// Switching to Balances / Tax Sheet hides the Grants/Contributions scope note
+switchLedgerSubview("checkpoints", {{ updateHash: false }});
+assert.equal(domById["ledger-scope-note"].hidden, true);
+assert.equal(domById["checkpoints-tbody"].children[0].children[0].className, "tnum");
+switchLedgerSubview("tax", {{ updateHash: false }});
+assert.equal(domById["ledger-scope-note"].hidden, true);
+
+// 4. 6.40: Empty state Overview (0 orgs) must not claim recipients are freshly audited
+renderOverview();
+assert.doesNotMatch(domById["attention-list"].allText(), /freshly audited/i);
+assert.doesNotMatch(domById["kpi-grid"].allText(), /All active recipients up to date/i);
+
+// 5. 6.40: Empty Tax Year 2027 must NOT show CPA-Ready or green Ready checks
+state.taxYear = "2027";
+state.taxSheetGrants = [];
+state.taxSheetContribs = [];
+renderTaxSheet();
+assert.equal(domById["tax-readiness-pill"].textContent, "No activity");
+assert.equal(domById["tax-readiness-pill"].className, "tb-badge");
+assert.doesNotMatch(domById["tax-checklist-rows"].allText(), /Ready/);
+assert.equal(domById["tax-k-deductible"].textContent, "$0");
+assert.equal(domById["tax-k-deductible-sub"].textContent, "$0 DAF inflow + $0 direct");
+"""
+
+    proc = subprocess.run(
+        [node_bin, "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Playtest regression test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+
+
+def test_round2_mobile_dossier_header_and_cadence_tile() -> None:
+    """Round 2 #12: Mobile Dossier selector spans full width cleanly and CADENCE KPI tile uses compact responsive typography."""
+    css = (STATIC_DIR / "styles.css").read_text(encoding="utf-8")
+    m = re.search(r"@media\s*\(max-width:\s*640px\)\s*\{\s*\.dossier-stepper\s*\{([^}]*)\}", css)
+    assert m is not None, "Expected @media (max-width: 640px) .dossier-stepper layout rule"
+    assert "display: grid;" in m.group(1)
+    assert "grid-template-columns: repeat(2, minmax(0, 1fr));" in m.group(1)
+    assert "grid-column: 1 / -1;" in css
+    assert "#dossier-kpi-grid .kpi-value" in css
+    assert "clamp(0.92rem," in css
+

@@ -300,6 +300,7 @@ def _seed_sample_advisor_thread(db: Database, uid: str, taxable_account_id: str)
             "sits underweight relative to your target band. Buying $14,000 of VXUS directly with cash narrows the "
             "drift without realizing any capital gains on VTI. I drafted the checklist item below."
         ),
+        model="gemini-4-neon-medium",
         auto_title=False,
     )
     db.create_chat_proposal(

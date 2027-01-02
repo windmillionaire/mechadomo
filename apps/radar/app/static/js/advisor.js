@@ -113,7 +113,7 @@ export function initAdvisor() {
     fenceTag: PROPOSAL_FENCE,
     useThreads: true,
     defaultThreadTitle: "AI Scout",
-    hideThreadBarWhenSingle: true,
+    hideThreadBarWhenSingle: false,
     streamUrl: "/api/advisor/stream",
     cancelUrl: "/api/advisor/cancel",
     applyProposalUrl: "/api/advisor/proposals/apply",

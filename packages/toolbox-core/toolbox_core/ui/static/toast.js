@@ -20,6 +20,7 @@ import { animateExit } from "./motion.js";
  * @property {((info: { undone: boolean, manual: boolean }) => void) | null} [onDismiss]
  * @property {string} [keepaliveUrl]
  * @property {string} [keepaliveMethod]
+ * @property {string} [dedupeKey]
  * @property {HTMLElement | null} [host]
  */
 
@@ -32,6 +33,7 @@ import { animateExit } from "./motion.js";
  * @property {ToastTone | string} [tone]
  * @property {string} [keepaliveUrl]
  * @property {string} [keepaliveMethod]
+ * @property {string} [dedupeKey]
  * @property {HTMLElement | null} [host]
  */
 
@@ -72,6 +74,9 @@ const TONE_ICONS = {
 
 /** @type {Map<symbol, PendingUndoCommit>} */
 const _pendingCommits = new Map();
+/** @type {WeakMap<Element, () => void>} */
+const _toastEvictors = new WeakMap();
+const MAX_VISIBLE_TOASTS = 2;
 /** @type {HTMLDivElement | null} */
 let _liveRegion = null;
 let _lastAnnouncement = "";
@@ -252,6 +257,7 @@ export function showToast(
     onDismiss = null,
     keepaliveUrl = "",
     keepaliveMethod = "DELETE",
+    dedupeKey = "",
     host = null,
   } = {},
 ) {
@@ -260,6 +266,39 @@ export function showToast(
   const safeTone = /** @type {ToastTone} */ (tone in TONE_ICONS ? tone : "accent");
   const isPersistent = Boolean(persistent) || durationMs === 0 || durationMs === Infinity;
   const effectiveDuration = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 4500;
+  const effectiveKey = dedupeKey
+    ? String(dedupeKey)
+    : `${safeTone}|${String(message || "").trim()}|${String(actionLabel || "")}|${String(undoLabel || "")}`;
+
+  // Deduplicate identical visible toasts and cap stack height to MAX_VISIBLE_TOASTS
+  const activeChildren = Array.from(hostEl.children || []).filter(
+    (child) => !child.hasAttribute?.("data-closing"),
+  );
+  for (const existing of activeChildren) {
+    if (/** @type {HTMLElement} */ (existing).dataset?.tbToastKey === effectiveKey) {
+      const evict = _toastEvictors.get(existing);
+      if (evict) evict();
+      else existing.remove?.();
+    }
+  }
+  const remaining = Array.from(hostEl.children || []).filter(
+    (child) => !child.hasAttribute?.("data-closing"),
+  );
+  while (remaining.length >= MAX_VISIBLE_TOASTS) {
+    const candidate =
+      remaining.find(
+        (el) =>
+          /** @type {HTMLElement} */ (el).dataset?.hasUndo !== "true" &&
+          /** @type {HTMLElement} */ (el).dataset?.persistent !== "true",
+      ) || remaining[0];
+    if (!candidate) break;
+    const idx = remaining.indexOf(candidate);
+    if (idx >= 0) remaining.splice(idx, 1);
+    const evict = _toastEvictors.get(candidate);
+    if (evict) evict();
+    else candidate.remove?.();
+  }
+
   const priorFocus =
     typeof document !== "undefined" &&
     typeof HTMLElement !== "undefined" &&
@@ -270,6 +309,10 @@ export function showToast(
   const toast = document.createElement("div");
   toast.className = "tb-toast";
   toast.dataset.tone = safeTone;
+  toast.dataset.tbToastKey = effectiveKey;
+  if (undoLabel && typeof onUndo === "function") {
+    toast.dataset.hasUndo = "true";
+  }
   if (isPersistent) {
     toast.dataset.persistent = "true";
   } else {
@@ -502,6 +545,23 @@ export function showToast(
       }
     });
   }
+
+  _toastEvictors.set(toast, () => {
+    if (finished) return;
+    finished = true;
+    cancelTimer();
+    _pendingCommits.delete(commitKey);
+    removeEl({ immediate: true });
+    if (keepaliveUrl) {
+      fetch(keepaliveUrl, {
+        method: keepaliveMethod || "DELETE",
+        credentials: "same-origin",
+        keepalive: true,
+      }).catch(() => undefined);
+    } else if (typeof onCommit === "function") {
+      onCommit({ manual: false });
+    }
+  });
 
   hostEl.append(toast);
   showHost(hostEl);

@@ -18,7 +18,7 @@
 </head>
 <body>
   <!-- Auth Gate -->
-  <main id="auth-view" class="auth-gate auth-view" hidden>
+  <section id="auth-view" class="auth-gate auth-view" hidden>
     <div class="auth-card">
       <div class="brand-mark-lg" aria-hidden="true">
         <img src="/static/icon.svg" alt="" width="48" height="48">
@@ -35,7 +35,7 @@
       </div>
       <p id="auth-error" class="error-banner" role="alert" hidden></p>
     </div>
-  </main>
+  </section>
 
   <!-- Authenticated App Shell -->
   <div id="app-shell" class="app-shell" hidden>
@@ -85,10 +85,7 @@
             <div class="muted tiny">Cards, drills, and profile updates</div>
           </div>
           <div class="advisor-header-actions">
-            <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh tutor thread">
-              <tb-icon name="plus" size="sm"></tb-icon>
-              <span>New</span>
-            </button>
+            <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh tutor thread"><span>+ New</span></button>
             <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Tutor" aria-label="Close AI Tutor">
               <tb-icon name="close"></tb-icon>
             </button>
@@ -105,12 +102,7 @@
 
         <div id="advisor-messages" class="chat-messages" aria-live="polite"></div>
 
-        <div id="advisor-prompts" class="advisor-prompts tb-chip-bar">
-          <button type="button" class="tb-chip" data-quick-prompt="Look at my Accent Trouble Log and recent speaking attempts. Propose a targeted 4-phrase minimal-pair or scenario speaking drill plus 5 flashcards to fix my #1 recurring sound issue."><span>Drill trouble spots</span></button>
-          <button type="button" class="tb-chip" data-quick-prompt="Create 6 practical café, dining, and shopping flashcards tailored to my active language profile, level, and spoken/listening dialect."><span>Café &amp; dining deck</span></button>
-          <button type="button" class="tb-chip" data-quick-prompt="Run a short café or restaurant roleplay in my target language using natural local speech. Start with one brief line and wait for my reply."><span>Live roleplay</span></button>
-          <button type="button" class="tb-chip" data-quick-prompt="Quiz me on 5 high-frequency everyday expressions, polite requests, and local signs/menu words for my active language profile, one question at a time."><span>Everyday vocab quiz</span></button>
-        </div>
+        <div id="advisor-prompts" class="advisor-prompts"></div>
 
         <form id="advisor-form" class="chat-composer" autocomplete="off" aria-label="Ask AI Language Tutor">
           <label for="advisor-input" class="visually-hidden">Ask the AI Language Tutor</label>
@@ -261,7 +253,7 @@
               </div>
             </div>
             <p id="watch-curate-hint" class="muted tiny watch-curate-hint" hidden>
-              Configure <code>YOUTUBE_API_KEY</code> to enable topic search.
+              Paste any YouTube URL to save clips; topic search requires a YouTube API key in server setup.
             </p>
 
             <!-- Active Video Theater & Timestamped Study Sheet -->
@@ -383,7 +375,18 @@
 
           <!-- TAB 1: SPEAK (Accent & Pronunciation Lab) -->
           <section id="panel-speak" role="tabpanel" aria-labelledby="tab-speak" class="tab-panel">
-            <div class="card speak-stage">
+            <div id="speak-empty-profile-card" class="card empty-state" hidden>
+              <h3>No language profile yet</h3>
+              <p class="muted">Create a language profile to start speaking checks and drills.</p>
+              <div>
+                <button type="button" id="speak-create-profile-btn" class="btn btn-primary btn-sm">
+                  <tb-icon name="plus" size="sm"></tb-icon>
+                  <span>Create Language Profile</span>
+                </button>
+              </div>
+            </div>
+
+            <div id="speak-stage-card" class="card speak-stage">
               <div class="speak-stage-body">
                 <div class="section-head speak-stage-head">
                   <div class="min-w-0 speak-stage-heading-copy">
@@ -453,7 +456,7 @@
               <div id="speak-result-host" class="speak-result-host tb-card-drawer" hidden></div>
             </div>
 
-            <div class="two-col-grid">
+            <div id="speak-columns-grid" class="two-col-grid">
               <div class="card speak-drills-card">
                 <div class="section-head">
                   <div class="row-inline wrap">
@@ -761,17 +764,19 @@
       </div>
       <div class="tb-dialog-foot">
         <button type="button" class="btn btn-ghost" commandfor="drill-dialog" command="close"><span>Cancel</span></button>
-        <button type="button" id="drill-extract-btn" class="btn btn-primary btn-loadable" data-pane-action="autofill" data-autofill-submit="true" data-loading="false">
-          <span class="btn-content">
-            <tb-icon name="robot"></tb-icon>
-            <span>Autofill Drill</span>
-          </span>
-          <progress class="tb-spinner tb-spinner-sm" aria-label="Extracting drill"></progress>
-        </button>
-        <button type="submit" id="drill-save-btn" class="btn btn-primary btn-loadable" data-pane-action="manual" data-loading="false" hidden>
-          <span class="btn-content"><span>Create Drill</span></span>
-          <progress class="tb-spinner tb-spinner-sm" aria-label="Creating drill"></progress>
-        </button>
+        <span class="drill-dialog-primary-slot">
+          <button type="button" id="drill-extract-btn" class="btn btn-primary btn-loadable" data-pane-action="autofill" data-autofill-submit="true" data-loading="false">
+            <span class="btn-content">
+              <tb-icon name="robot"></tb-icon>
+              <span>Autofill Drill</span>
+            </span>
+            <progress class="tb-spinner tb-spinner-sm" aria-label="Extracting drill"></progress>
+          </button>
+          <button type="submit" id="drill-save-btn" class="btn btn-primary btn-loadable" data-pane-action="manual" data-loading="false" hidden>
+            <span class="btn-content"><span>Create Drill</span></span>
+            <progress class="tb-spinner tb-spinner-sm" aria-label="Creating drill"></progress>
+          </button>
+        </span>
       </div>
     </form>
   </dialog>

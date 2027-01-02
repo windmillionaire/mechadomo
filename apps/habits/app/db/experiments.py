@@ -498,10 +498,10 @@ class ExperimentsMixin(FocusDBBase):
         hlp = str(helpful or "").strip().lower()
         if hlp not in VALID_HELPFUL_RATINGS:
             hlp = ""
-        if st == "skipped":
+        if st in {"skipped", "health_note"}:
             hlp = ""
-        ltime = _clean_logged_time(logged_time) if st != "skipped" else ""
-        vnum = None if (st == "skipped" or variable_num is None) else float(variable_num)
+        ltime = _clean_logged_time(logged_time) if st not in {"skipped", "health_note"} else ""
+        vnum = None if (st in {"skipped", "health_note"} or variable_num is None) else float(variable_num)
         day = str(local_date)[:10]
         now = utc_now_iso()
         with self._connect() as conn:

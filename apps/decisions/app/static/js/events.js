@@ -1,6 +1,6 @@
 /* Decisions — Global Event Wiring, Shell Controls & Keyboard Shortcuts */
 
-import { closeDialog, initShortcutsDialog, showToast } from "toolbox-ui";
+import { ariaNotify, closeActionMenu, closeDialog, initShortcutsDialog, showToast } from "toolbox-ui";
 import { initAdvisorControllers, renderAdvisorQuickChips } from "./advisor.js";
 import { api, refreshDecisions, setCurrentBundle } from "./api.js";
 import { onAuthenticated, signOut } from "./auth.js";
@@ -12,7 +12,7 @@ import {
   openNewDecisionDialog,
   renderPairwiseStep,
 } from "./modals/dialogs.js";
-import { state } from "./state.js";
+import { runtime, state } from "./state.js";
 import { renderCalibrationTab, renderDecisionsList } from "./views/list_calibration.js";
 import {
   advanceToNextStep,
@@ -24,6 +24,28 @@ import {
 import { initWorriesJarDialog, openWorriesJarDialog } from "./views/worries_jar.js";
 
 let _shortcutsCtrl = null;
+
+function isActionMenuOpen() {
+  const pop = document.querySelector(".tb-action-menu");
+  if (!pop) return false;
+  try {
+    if (pop.matches(":popover-open")) return true;
+  } catch {
+    // ignore unsupported selector
+  }
+  return pop.classList.contains(":popover-open");
+}
+
+function isSuitePopoverOpen() {
+  const pop = document.querySelector(".suite-popover");
+  if (!pop) return false;
+  try {
+    if (pop.matches(":popover-open")) return true;
+  } catch {
+    // ignore unsupported selector
+  }
+  return pop.classList.contains(":popover-open");
+}
 
 function handlePrimaryNav(tab) {
   if (tab === "list") {
@@ -42,7 +64,7 @@ export function bindEvents() {
   _shortcutsCtrl = initShortcutsDialog({
     appShell: $("app-shell"),
     shortcuts: [
-      { description: "Toggle AI Adviser", keys: ["Ctrl/Cmd", ".", "or", "a"] },
+      { description: "Toggle AI Advisor", keys: ["Ctrl/Cmd", ".", "or", "a"] },
       { description: "Switch sections (Decisions / Calibration)", keys: ["1", "2"] },
       { description: "New Decision", keys: ["n"] },
       { description: "Open Settings", keys: [","] },
@@ -50,6 +72,19 @@ export function bindEvents() {
       { description: "Close dialog / drawer", keys: ["Esc"] },
     ],
   });
+
+  // Dismiss shared card overflow menus on Esc even when focus stays on the trigger button
+  document.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.key === "Escape" && isActionMenuOpen()) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeActionMenu({ restoreFocus: true });
+      }
+    },
+    true,
+  );
 
   const suiteMenu = $("suite-menu");
   if (suiteMenu) {
@@ -111,7 +146,7 @@ export function bindEvents() {
       await refreshDecisions();
       renderWorkbench();
     } catch (err) {
-      showToast(err.message || "Could not reopen decision.");
+      showToast(err.message || "Could not reopen decision.", { tone: "danger" });
     } finally {
       btn.disabled = false;
     }
@@ -162,13 +197,12 @@ export function bindEvents() {
       closeDialog($("pairwise-dialog"), "ok");
       if (nextStep) {
         await goToStep(nextStep, { triggerAi: false });
-        showToast("Priorities ranked — now compare options one factor at a time.");
       } else {
         renderWorkbench();
-        showToast("Priorities ranked from your pairwise choices.");
       }
+      ariaNotify("Priorities ranked from your pairwise choices.");
     } catch (err) {
-      showToast(err.message || "Could not apply pairwise weights.");
+      showToast(err.message || "Could not apply pairwise weights.", { tone: "danger" });
     }
   });
 
@@ -216,9 +250,9 @@ export function bindEvents() {
       closeDialog($("outcome-dialog"), "ok");
       await refreshDecisions();
       renderCalibrationTab();
-      showToast("Check-in saved to Calibration Journal.");
+      ariaNotify("Check-in saved to Calibration Journal.");
     } catch (err) {
-      showToast(err.message || "Could not save check-in.");
+      showToast(err.message || "Could not save check-in.", { tone: "danger" });
     }
   });
 
@@ -231,6 +265,16 @@ export function bindEvents() {
     const inEditable =
       tag === "input" || tag === "textarea" || tag === "select" || Boolean(targetEl?.isContentEditable);
     if (document.querySelector("dialog:modal")) return;
+
+    if (e.key === "Escape") {
+      if (isActionMenuOpen() || isSuitePopoverOpen()) return;
+      if (runtime.advisorDrawer?.isOpen() && (!inEditable || Boolean(targetEl?.closest?.("#advisor-pane")))) {
+        e.preventDefault();
+        runtime.advisorDrawer.setOpen(false, { restoreFocus: true });
+      }
+      return;
+    }
+
     if (inEditable || e.metaKey || e.ctrlKey || e.altKey) return;
 
     if (e.key === "1") {

@@ -42,6 +42,7 @@ from toolbox_core.app_routes import (
 )
 from toolbox_core.auth import TokenSigner, install_origin_csrf_middleware
 from toolbox_core.bridges import BridgeHub
+from toolbox_core.config import format_model_tier_label
 from toolbox_core.overrides import get_override_errors
 from toolbox_core.preferences import SuitePrefsDB
 from toolbox_core.sample_workspace import is_sample_user
@@ -127,8 +128,11 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
 
     def _bootstrap_extra(user: dict[str, Any]) -> dict[str, Any]:
         suite = _suite_builder(user)
+        suite_ai_tier = str(suite_prefs_db.get_prefs(str(user["email"])).get("ai_tier") or "auto")
+        resolved_model = cfg.resolve_auto_model(str(user["role"]), workflow="chat", tier=suite_ai_tier)
         return {
             "market_data_provider": market.primary_provider,
+            "default_model": format_model_tier_label(resolved_model),
             "suite_apps": suite["suite_apps"],
             "wake_origin": suite["wake_origin"],
             "is_admin": suite["is_admin"],

@@ -93,6 +93,7 @@ export function prefillHoldingModalFromRow(row) {
 export function wireHoldingsModals() {
   $("open-add-account-btn").addEventListener("click", () => openAccountDialog(null));
   $("open-add-account-empty").addEventListener("click", () => openAccountDialog(null));
+  $("holdings-mobile-add-account-btn")?.addEventListener("click", () => openAccountDialog(null));
 
   // Auto-select sensible tax bucket when account type changes
   $("acc-type").addEventListener("change", () => {
@@ -117,10 +118,8 @@ export function wireHoldingsModals() {
     try {
       if (editId) {
         await api(`/api/accounts/${editId}`, { method: "PATCH", body });
-        showToast("Account updated.");
       } else {
         await api("/api/accounts", { method: "POST", body });
-        showToast("Account added.");
       }
       closeDialog($("account-dialog"), "");
       await actions.refreshOverview();
@@ -315,16 +314,13 @@ export function wireHoldingsModals() {
     try {
       if (editId) {
         await api(`/api/holdings/${editId}`, { method: "PATCH", body });
-        showToast("Holding updated.");
       } else if (snapId) {
         await api(`/api/snapshots/${snapId}/holdings`, { method: "POST", body });
-        showToast("Holding added to latest snapshot.");
       } else {
         await api(`/api/accounts/${accId}/snapshots`, {
           method: "POST",
           body: { holdings: [body] },
         });
-        showToast("Created initial snapshot with holding.");
       }
       closeDialog($("holding-dialog"), "");
       await actions.refreshOverview();
@@ -400,7 +396,6 @@ export function wireHoldingsModals() {
       });
       closeDialog($("classify-dialog"), "");
       await actions.refreshOverview();
-      showToast("Saved look-through classification.");
     } catch (err) {
       showToast(err.message, true);
     }
@@ -796,7 +791,6 @@ export async function openSnapshotsDialog(acc) {
                       snapDetailCache.delete(s.id);
                       await actions.refreshOverview();
                       await loadList();
-                      showToast(`Deleted snapshot from ${s.as_of_date}.`);
                     } catch (err) {
                       showToast(err.message, true);
                     }

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import random
+import re
 from pathlib import Path
 from typing import Any
 
@@ -15,8 +16,19 @@ from toolbox_core.gemini_extract import ExtractionError, extract_structured_json
 from toolbox_core.overrides import load_custom_prompt
 
 from app.config import Settings
-from app.db import DEFAULT_GENRES, PicksDB, normalize_key
-from app.media_verify import persisted_trailer_url, verify_candidates_parallel
+from app.db import (
+    DEFAULT_GENRES,
+    PicksDB,
+    normalize_key,
+    parse_length_refiner_limit,
+    parse_length_value,
+)
+from app.media_verify import (
+    persisted_trailer_url,
+    truncate_clean,
+    verify_candidate,
+    verify_candidates_parallel,
+)
 
 logger = logging.getLogger("picks.ai")
 
@@ -363,6 +375,30 @@ def _fallback_deal(medium: str, genre: str, query: str) -> dict[str, Any]:
                 "vibe_tags": ["Atmospheric", "Puzzle-box", "Short"],
                 "runtime_or_pages": "~245 pp.",
             },
+            {
+                "title": "Annihilation",
+                "creator": "Jeff VanderMeer",
+                "translator": "",
+                "release_year": 2014,
+                "genres": ["Sci-Fi", "Horror"],
+                "subgenre": "Ecological weird fiction",
+                "description": "A biologist joins the twelfth expedition into a quarantined coastal zone rewriting local nature.",
+                "why_it_fits": "Razor-sharp, eerie, and easily finished in one sitting.",
+                "vibe_tags": ["Compact", "Uncanny", "Hypnotic"],
+                "runtime_or_pages": "~195 pp.",
+            },
+            {
+                "title": "Rogue Male",
+                "creator": "Geoffrey Household",
+                "translator": "",
+                "release_year": 1939,
+                "genres": ["Thriller"],
+                "subgenre": "Pre-war manhunt thriller",
+                "description": "A British sportsman stalks a European dictator for sport, is caught, and flees home to Dorset with assassins on his trail.",
+                "why_it_fits": "Taut, stripped-down survival suspense under 200 pages.",
+                "vibe_tags": ["Lean", "Tense", "Classic"],
+                "runtime_or_pages": "~190 pp.",
+            },
         ]
     else:
         picks = [
@@ -413,6 +449,30 @@ def _fallback_deal(medium: str, genre: str, query: str) -> dict[str, Any]:
                 "why_it_fits": "Crackling 1970s New York banter paired with ticking-clock procedural suspense.",
                 "vibe_tags": ["1970s NYC", "Witty", "Ticking clock"],
                 "runtime_or_pages": "1h 44m",
+            },
+            {
+                "title": "Blood Simple",
+                "creator": "Joel Coen",
+                "translator": "",
+                "release_year": 1984,
+                "genres": ["Thriller", "Drama"],
+                "subgenre": "Texas neo-noir",
+                "description": "A jealous bar owner hires a sleazy private detective, setting off a chain of dark comic miscalculations.",
+                "why_it_fits": "Tight under-100-minute clockwork suspense with dry wit.",
+                "vibe_tags": ["Clockwork plot", "99 min", "Neo-noir"],
+                "runtime_or_pages": "1h 39m",
+            },
+            {
+                "title": "The Limey",
+                "creator": "Steven Soderbergh",
+                "translator": "",
+                "release_year": 1999,
+                "genres": ["Thriller", "Drama"],
+                "subgenre": "Lean revenge noir",
+                "description": "An ex-convict flies from London to Los Angeles to investigate his daughter's suspicious death.",
+                "why_it_fits": "Crisp 89-minute structure and sharp fractured editing.",
+                "vibe_tags": ["89 min", "Spare", "LA noir"],
+                "runtime_or_pages": "1h 29m",
             },
         ]
     label = genre or (query[:36] if query else f"{medium.title()} Picks")
@@ -505,9 +565,14 @@ def deal_recommendations(
             + " | ".join(recent_trail_titles)
         )
 
+    max_length = parse_length_refiner_limit(refiners.get("length"), medium)
     refiner_notes = []
     if refiners.get("length"):
-        refiner_notes.append(f"Length/Runtime: {refiners['length']}")
+        if max_length is not None:
+            unit = "minutes" if medium == "movie" else "pages"
+            refiner_notes.append(f"Length/Runtime: {refiners['length']} (STRICTLY <= {max_length} {unit})")
+        else:
+            refiner_notes.append(f"Length/Runtime: {refiners['length']}")
     if refiners.get("era"):
         refiner_notes.append(f"Era: {refiners['era']}")
     if refiners.get("familiarity"):
@@ -591,17 +656,18 @@ def deal_recommendations(
 
     logger.info("Picks deal generated via %s (%s)", auth_mode, model_used)
 
-    # Deterministic deduplication against FULL local library + session exclusions
+    # Deterministic deduplication & length-cap enforcement against FULL local library + session exclusions
     dedupe_idx = db.build_dedupe_index(user_email, medium)
     session_excl_norm = {normalize_key(t, strip_article=True) for t in session_excluded}
     seen_round: set[str] = set()
     filtered: list[dict[str, Any]] = []
+    backup_pool: list[dict[str, Any]] = []
     rejected_titles: list[str] = []
+    rejected_length: list[str] = []
 
-    def _collect_candidates(raw_picks: list[Any]) -> None:
+    def _collect_candidates(raw_picks: list[Any], *, target_list: list[dict[str, Any]] | None = None, limit: int = 4) -> None:
+        dest = filtered if target_list is None else target_list
         for raw in raw_picks or []:
-            if len(filtered) >= 4:
-                break
             if not isinstance(raw, dict):
                 continue
             title = " ".join(str(raw.get("title") or "").split())[:220]
@@ -614,6 +680,12 @@ def deal_recommendations(
             if t_norm in session_excl_norm:
                 rejected_titles.append(title)
                 continue
+            raw_len_str = str(raw.get("runtime_or_pages") or "").strip()[:40]
+            if max_length is not None:
+                parsed_len = parse_length_value(raw_len_str, medium)
+                if parsed_len is not None and parsed_len > max_length:
+                    rejected_length.append(f"{title} ({raw_len_str})")
+                    continue
             existing = _match_in_index(dedupe_idx, title, creator)
             on_shelf = False
             library_id = ""
@@ -633,44 +705,51 @@ def deal_recommendations(
             seen_round.add(t_norm)
             genres_clean = [str(g).strip()[:50] for g in (raw.get("genres") or []) if str(g).strip()][:3]
             vibe_tags = [str(v).strip()[:40] for v in (raw.get("vibe_tags") or []) if str(v).strip()][:4]
-            filtered.append(
-                {
-                    "medium": medium,
-                    "title": title,
-                    "creator": creator,
-                    "translator": str(raw.get("translator") or "").strip()[:140] if medium == "book" else "",
-                    "release_year": raw.get("release_year"),
-                    "genres": genres_clean or ([genre] if genre else []),
-                    "subgenre": str(raw.get("subgenre") or "").strip()[:100],
-                    "description": str(raw.get("description") or "").strip()[:700],
-                    "why_it_fits": str(raw.get("why_it_fits") or "").strip()[:500],
-                    "vibe_tags": vibe_tags,
-                    "runtime_or_pages": str(raw.get("runtime_or_pages") or "").strip()[:40],
-                    "on_shelf": on_shelf,
-                    "library_id": library_id,
-                    "library_status": existing_status,
-                    "cover_url": existing["cover_url"] if existing and existing.get("cover_url") else "",
-                    "trailer_url": (
-                        persisted_trailer_url(existing["trailer_url"])
-                        if existing and existing.get("trailer_url")
-                        else ""
-                    ),
-                }
-            )
+            cand = {
+                "medium": medium,
+                "title": title,
+                "creator": creator,
+                "translator": str(raw.get("translator") or "").strip()[:140] if medium == "book" else "",
+                "release_year": raw.get("release_year"),
+                "genres": genres_clean or ([genre] if genre else []),
+                "subgenre": str(raw.get("subgenre") or "").strip()[:100],
+                "description": truncate_clean(str(raw.get("description") or ""), 700),
+                "why_it_fits": truncate_clean(str(raw.get("why_it_fits") or ""), 500),
+                "vibe_tags": vibe_tags,
+                "runtime_or_pages": raw_len_str,
+                "on_shelf": on_shelf,
+                "library_id": library_id,
+                "library_status": existing_status,
+                "cover_url": existing["cover_url"] if existing and existing.get("cover_url") else "",
+                "trailer_url": (
+                    persisted_trailer_url(existing["trailer_url"])
+                    if existing and existing.get("trailer_url")
+                    else ""
+                ),
+            }
+            if len(dest) < limit:
+                dest.append(cand)
+            else:
+                backup_pool.append(cand)
 
     _collect_candidates(parsed.get("picks") or [])
 
-    # Automatic 1-pass top-up if heavy library deduplication left fewer than 4 picks
+    # Automatic 1-pass top-up if heavy library deduplication or length filtering left fewer than 4 picks
     if len(filtered) < 4 and auth_mode != "fallback":
         needed = 4 - len(filtered)
         topup_note = [
-            f"\nTOP-UP REQUIRED: Your previous batch collided with items already in the user's library. "
-            f"Return {max(6, needed * 2)} MORE distinct, deeper-cut {medium}s NOT in the exclusion list.",
+            f"\nTOP-UP REQUIRED: Your previous batch had fewer than 4 eligible picks. "
+            f"Return {max(6, needed * 2)} MORE distinct, deeper-cut {medium}s matching all active constraints.",
         ]
         if filtered:
             topup_note.append("Already picked (do not repeat): " + ", ".join(p["title"] for p in filtered))
         if rejected_titles:
             topup_note.append("Rejected collisions (already in library — NEVER suggest): " + ", ".join(rejected_titles))
+        if rejected_length and max_length is not None:
+            unit = "minutes" if medium == "movie" else "pages"
+            topup_note.append(
+                f"Rejected for exceeding length limit (<= {max_length} {unit}): " + ", ".join(rejected_length)
+            )
         topup_parsed, topup_usage, topup_model, topup_auth = _invoke_deal_llm(
             base_prompt + "\n" + "\n".join(topup_note)
         )
@@ -686,6 +765,25 @@ def deal_recommendations(
         filtered,
         verify_external=verify_external,
     )
+    if max_length is not None:
+        verified_picks = [
+            p
+            for p in verified_picks
+            if (plen := parse_length_value(p.get("runtime_or_pages"), medium)) is None or plen <= max_length
+        ]
+        if len(verified_picks) < 4 and backup_pool:
+            extra_verified = verify_candidates_parallel(
+                settings,
+                medium,
+                backup_pool[: 4 - len(verified_picks) + 2],
+                verify_external=verify_external,
+            )
+            for p in extra_verified:
+                if len(verified_picks) >= 4:
+                    break
+                plen = parse_length_value(p.get("runtime_or_pages"), medium)
+                if plen is None or plen <= max_length:
+                    verified_picks.append(p)
     pivot_chips = [
         str(c).strip()[:44] for c in (parsed.get("pivot_chips") or []) if str(c).strip()
     ][:6]
@@ -763,10 +861,12 @@ def explain_pick_deep_look(
         )
         auth_mode = "api_key"
 
+    desc_norm = " ".join(str(description or "").split()).casefold()
     if not parsed:
+        byline = f" by {creator}" if creator else ""
         return {
-            "pitch": description or f"Explore {title} for its distinctive voice and craft.",
-            "pacing_and_mood": "Measured, character-driven tension with strong sense of place.",
+            "pitch": f"Explore {title}{byline} for its distinctive craft, voice, and sense of place.",
+            "pacing_and_mood": "Measured, character-driven tension with strong atmosphere.",
             "taste_alignment": "Selected to align with your highest-rated favorites in this genre.",
             "branch_angles": [
                 f"Darker than {title}",
@@ -777,8 +877,11 @@ def explain_pick_deep_look(
             "auth_mode": "fallback",
             "usage": {},
         }
+    pitch = str(parsed.get("pitch") or "").strip()
+    if desc_norm and " ".join(pitch.split()).casefold() == desc_norm:
+        pitch = ""
     return {
-        "pitch": str(parsed.get("pitch") or "").strip(),
+        "pitch": pitch,
         "pacing_and_mood": str(parsed.get("pacing_and_mood") or "").strip(),
         "taste_alignment": str(parsed.get("taste_alignment") or "").strip(),
         "branch_angles": [str(x).strip()[:60] for x in (parsed.get("branch_angles") or []) if str(x).strip()][:4],
@@ -841,6 +944,51 @@ def _clean_release_year(raw: Any) -> int | None:
     except ValueError:
         return None
     return yr if 1400 <= yr <= 2100 else None
+
+
+_QUERY_PAREN_YEAR_RE = re.compile(r"\s*\((18\d{2}|19\d{2}|20\d{2})\)\s*$")
+_QUERY_TRAILING_YEAR_RE = re.compile(r"\s+(18\d{2}|19\d{2}|20\d{2})\s*$")
+_QUERY_BY_CREATOR_RE = re.compile(r"^(.+?)\s+by\s+(.+)$", re.IGNORECASE)
+
+
+def _parse_fallback_query_hints(raw_query: str) -> tuple[str, str, int | None]:
+    """Extract clean title, optional creator, and optional year from freeform quick-add text."""
+    text = " ".join(str(raw_query or "").split()).strip()
+    if not text or text.startswith(("http://", "https://")):
+        return text[:220], "", None
+    year: int | None = None
+    m_yr = _QUERY_PAREN_YEAR_RE.search(text) or _QUERY_TRAILING_YEAR_RE.search(text)
+    if m_yr:
+        candidate_title = text[: m_yr.start()].strip(" ,.-")
+        if candidate_title:
+            year = _clean_release_year(m_yr.group(1))
+            text = candidate_title
+    creator = ""
+    m_by = _QUERY_BY_CREATOR_RE.match(text)
+    if m_by:
+        t_part = m_by.group(1).strip(" ,.-")
+        c_part = m_by.group(2).strip(" ,.-")
+        if t_part and c_part and len(c_part.split()) <= 5:
+            text = t_part
+            creator = c_part[:160]
+    return text[:220], creator, year
+
+
+def _infer_fallback_medium(raw_query: str, medium_hint: str) -> str:
+    if medium_hint in ("book", "movie"):
+        return medium_hint
+    low = str(raw_query or "").casefold()
+    if any(tok in low for tok in ("imdb.com", "letterboxd.com", "themoviedb.org", " movie", " film")):
+        return "movie"
+    return "book"
+
+
+def _coerce_raw_genres(raw: Any) -> list[str]:
+    if isinstance(raw, str):
+        return [g.strip() for g in re.split(r"[,;/|]", raw) if g.strip()]
+    if isinstance(raw, (list, tuple, set)):
+        return [str(g).strip() for g in raw if str(g).strip()]
+    return []
 
 
 def research_library_item_preview(
@@ -960,12 +1108,17 @@ def research_library_item_preview(
         clean_query[:80],
     )
 
-    detected_medium = str((parsed or {}).get("medium") or "").strip().lower()
-    resolved_medium = detected_medium if detected_medium in ("book", "movie") else (medium_hint or "book")
+    parsed_dict = parsed if isinstance(parsed, dict) else {}
+    detected_medium = str(parsed_dict.get("medium") or "").strip().lower()
+    resolved_medium = (
+        detected_medium
+        if detected_medium in ("book", "movie")
+        else _infer_fallback_medium(clean_query, medium_hint)
+    )
 
     allowed_genres = DEFAULT_GENRES.get(resolved_medium, [])
     allowed_map = {g.casefold(): g for g in allowed_genres}
-    raw_genres = [str(g).strip() for g in ((parsed or {}).get("genres") or []) if str(g).strip()]
+    raw_genres = _coerce_raw_genres(parsed_dict.get("genres") or parsed_dict.get("genre"))
     clean_genres: list[str] = []
     for g in raw_genres:
         canon = allowed_map.get(g.casefold(), g)
@@ -974,26 +1127,52 @@ def research_library_item_preview(
         if len(clean_genres) >= 3:
             break
 
-    fallback_title = clean_query[:220] if clean_query else ""
+    fb_title, fb_creator, fb_year = _parse_fallback_query_hints(clean_query)
+    raw_creator = (
+        parsed_dict.get("creator")
+        or parsed_dict.get("author")
+        or parsed_dict.get("director")
+        or fb_creator
+    )
+    raw_year = (
+        parsed_dict.get("release_year")
+        or parsed_dict.get("year")
+        or parsed_dict.get("published_year")
+        or fb_year
+    )
+    raw_subgenre = parsed_dict.get("subgenre") or parsed_dict.get("sub_genre") or ""
+    raw_desc = (
+        parsed_dict.get("description")
+        or parsed_dict.get("overview")
+        or parsed_dict.get("summary")
+        or ""
+    )
+    raw_length = (
+        parsed_dict.get("runtime_or_pages")
+        or parsed_dict.get("runtime")
+        or parsed_dict.get("pages")
+        or ""
+    )
     candidate: dict[str, Any] = {
         "medium": resolved_medium,
-        "title": " ".join(str((parsed or {}).get("title") or fallback_title).split())[:220] or fallback_title,
-        "creator": " ".join(str((parsed or {}).get("creator") or "").split())[:160],
-        "translator": str((parsed or {}).get("translator") or "").strip()[:140] if resolved_medium == "book" else "",
-        "release_year": _clean_release_year((parsed or {}).get("release_year")),
+        "title": " ".join(str(parsed_dict.get("title") or fb_title).split())[:220] or fb_title,
+        "creator": " ".join(str(raw_creator or "").split())[:160],
+        "translator": str(parsed_dict.get("translator") or "").strip()[:140] if resolved_medium == "book" else "",
+        "release_year": _clean_release_year(raw_year),
         "genres": clean_genres,
-        "subgenre": str((parsed or {}).get("subgenre") or "").strip()[:100],
-        "description": str((parsed or {}).get("description") or "").strip()[:700],
-        "runtime_or_pages": str((parsed or {}).get("runtime_or_pages") or "").strip()[:40],
+        "subgenre": str(raw_subgenre).strip()[:100],
+        "description": truncate_clean(str(raw_desc), 700),
+        "runtime_or_pages": str(raw_length).strip()[:40],
         "cover_url": "",
         "trailer_url": "",
     }
-    verified = verify_candidates_parallel(
+    verified = verify_candidate(
         settings,
         resolved_medium,
-        [candidate],
+        candidate,
         verify_external=verify_external,
-    )[0]
+        include_overview=True,
+    )
     verified["medium"] = resolved_medium
     verified["model_used"] = model_used or "fallback"
     verified["auth_mode"] = auth_mode

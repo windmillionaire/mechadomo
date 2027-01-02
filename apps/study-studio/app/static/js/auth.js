@@ -14,9 +14,9 @@ import {
 import { api } from "./api.js";
 import {
   closePopover,
+  closeTutorChat,
   els,
   renderLevelOptions,
-  setDrawerOpen,
 } from "./dom.js";
 import { boot, state } from "./state.js";
 
@@ -39,11 +39,12 @@ export function initShortcuts() {
     dialog: els.shortcutsDialog,
     appShell: els.appShell,
     shortcuts: [
-      { keys: ["Ctrl/Cmd", "B"], description: "Toggle topics sidebar" },
+      { keys: ["Ctrl/Cmd", "."], description: "Toggle AI Tutor" },
+      { keys: ["A"], description: "Toggle AI Tutor" },
       { keys: ["/"], description: "Focus message or topic search" },
       { keys: ["Enter"], description: "Send message" },
       { keys: ["Shift", "Enter"], description: "New line in message" },
-      { keys: ["Esc"], description: "Close drawer or exit full screen" },
+      { keys: ["Esc"], description: "Close AI Tutor sheet or dialog" },
       { keys: [","], description: "Open settings" },
       { keys: ["?"], description: "Show keyboard shortcuts" },
     ],
@@ -58,9 +59,12 @@ export function initShortcuts() {
 }
 
 export function renderMemberQuota() {
-  if (!els.quotaMeter) return;
+  const meters = Array.from(document.querySelectorAll("[data-quota-meter]"));
+  if (!meters.length) return;
   if (!state.user || state.user.role === "admin") {
-    els.quotaMeter.hidden = true;
+    for (const meter of meters) {
+      /** @type {HTMLElement} */ (meter).hidden = true;
+    }
     return;
   }
   const usage = state.usage || {};
@@ -70,31 +74,40 @@ export function renderMemberQuota() {
   const usdLimit = Number(lim.member_monthly_usd_limit || 0);
   const tokLimit = Number(lim.member_monthly_token_limit || state.monthlyLimit || 0);
 
+  let labelText = "This month";
+  let valueText = "";
   let pct = null;
   if (usdLimit > 0) {
     pct = Math.min(100, Math.round((usdUsed / usdLimit) * 100));
-    els.quotaMeterLabel.textContent = "Monthly quota";
-    els.quotaMeterValue.textContent = `$${usdUsed.toFixed(2)} / $${usdLimit.toFixed(2)}`;
+    labelText = "Monthly quota";
+    valueText = `$${usdUsed.toFixed(2)} / $${usdLimit.toFixed(2)}`;
   } else if (tokLimit > 0) {
     pct = Math.min(100, Math.round((tokUsed / tokLimit) * 100));
     const fmtTok = (n) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}K` : String(n));
-    els.quotaMeterLabel.textContent = "Monthly tokens";
-    els.quotaMeterValue.textContent = `${fmtTok(tokUsed)} / ${fmtTok(tokLimit)}`;
+    labelText = "Monthly tokens";
+    valueText = `${fmtTok(tokUsed)} / ${fmtTok(tokLimit)}`;
   } else {
-    els.quotaMeterLabel.textContent = "This month";
     const turns = Number(usage.turns || 0);
-    els.quotaMeterValue.textContent = `${turns} turn${turns === 1 ? "" : "s"}`;
+    valueText = `${turns} turn${turns === 1 ? "" : "s"}`;
   }
 
-  if (pct !== null && els.quotaBarTrack && els.quotaBarFill) {
-    els.quotaBarTrack.hidden = false;
-    els.quotaBarFill.style.setProperty("--progress", String(Math.max(0, Math.min(1, pct / 100))));
-    els.quotaBarFill.classList.toggle("danger", pct >= 95);
-    els.quotaBarFill.classList.toggle("warm", pct >= 75 && pct < 95);
-  } else if (els.quotaBarTrack) {
-    els.quotaBarTrack.hidden = true;
+  for (const meter of meters) {
+    const lblEl = meter.querySelector("[data-quota-label]");
+    const valEl = meter.querySelector("[data-quota-value]");
+    const trackEl = /** @type {HTMLElement | null} */ (meter.querySelector("[data-quota-track]"));
+    const fillEl = /** @type {HTMLElement | null} */ (meter.querySelector("[data-quota-fill]"));
+    if (lblEl) lblEl.textContent = labelText;
+    if (valEl) valEl.textContent = valueText;
+    if (pct !== null && trackEl && fillEl) {
+      trackEl.hidden = false;
+      fillEl.style.setProperty("--progress", String(Math.max(0, Math.min(1, pct / 100))));
+      fillEl.classList.toggle("danger", pct >= 95);
+      fillEl.classList.toggle("warm", pct >= 75 && pct < 95);
+    } else if (trackEl) {
+      trackEl.hidden = true;
+    }
+    /** @type {HTMLElement} */ (meter).hidden = false;
   }
-  els.quotaMeter.hidden = false;
 }
 
 export async function refreshMemberQuota() {
@@ -166,6 +179,8 @@ export function showAuthView(errorMsg = "") {
     els.searchResultsPanel.hidden = true;
   }
   if (els.openStudySheetBtn) els.openStudySheetBtn.hidden = true;
+  if (els.toggleAdvisorBtn) els.toggleAdvisorBtn.hidden = true;
+  closeTutorChat({ persist: false });
   closePopover(els.newArtifactPopover);
   els.appShell.hidden = true;
   els.authView.hidden = false;
@@ -181,7 +196,7 @@ export function showAuthView(errorMsg = "") {
 export async function handleLogout() {
   closeActionMenu();
   els.suiteMenu?.close?.();
-  setDrawerOpen(false);
+  closeTutorChat({ persist: false });
   flushPendingUndoCommits({ keepalive: true });
   authHandlers.onLogoutCleanup();
   state.activeTestDraft = null;

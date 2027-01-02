@@ -25,7 +25,7 @@ export async function logSingleMedTaken(med, slot, btn = null) {
   if (isChip) setChipBusy(btn, true);
   else if (btn) setButtonBusy(btn, true, "Saving…");
   try {
-    const ev = await apiJson("/api/med-events", {
+    await apiJson("/api/med-events", {
       method: "POST",
       body: JSON.stringify({
         regimen_id: med.id,
@@ -38,20 +38,6 @@ export async function logSingleMedTaken(med, slot, btn = null) {
       }),
     });
     await loadAllData();
-    showToast(`Logged ${med.name}${med.dose ? ` ${med.dose}` : ""}`, {
-      tone: "ok",
-      durationMs: 5000,
-      undoLabel: "Undo",
-      onUndo: async () => {
-        try {
-          await apiJson(`/api/med-events/${ev.id}`, { method: "DELETE" });
-          showToast(`Undid ${med.name}`, { tone: "info" });
-          await loadAllData();
-        } catch (err) {
-          showToast(`Could not undo: ${err.message}`, { tone: "danger" });
-        }
-      },
-    });
   } catch (err) {
     showToast(`Could not log ${med.name}: ${err.message}`, { tone: "danger" });
   } finally {
@@ -70,14 +56,6 @@ export async function undoSingleMedTaken(med, slot, eventId, btn = null) {
   try {
     await apiJson(`/api/med-events/${eventId}`, { method: "DELETE" });
     await loadAllData();
-    showToast(`Unchecked ${med.name}`, {
-      tone: "info",
-      durationMs: 5000,
-      undoLabel: "Undo",
-      onUndo: async () => {
-        await logSingleMedTaken(med, slot);
-      },
-    });
   } catch (err) {
     showToast(`Could not undo ${med.name}: ${err.message}`, { tone: "danger" });
   } finally {
@@ -191,9 +169,8 @@ export function renderMedStacks(stacks, prnMeds = []) {
       btn.addEventListener("click", async () => {
         const busyTok = beginAppBusy(`Logging ${schedLabel}`, { immediate: true });
         setButtonBusy(btn, true, "Saving…");
-        const alreadyIds = new Set(meds.map((m) => m.today_event_id).filter(Boolean));
         try {
-          const res = await apiJson("/api/meds/log-stack", {
+          await apiJson("/api/meds/log-stack", {
             method: "POST",
             body: JSON.stringify({
               schedule_slot: st.slot,
@@ -202,24 +179,7 @@ export function renderMedStacks(stacks, prnMeds = []) {
               taken_at: localIsoDatetime(),
             }),
           });
-          const createdIds = (res.events || []).map((ev) => ev.id).filter((id) => id && !alreadyIds.has(id));
           await loadAllData();
-          showToast(`Logged ${schedLabel}`, {
-            tone: "ok",
-            durationMs: 5000,
-            undoLabel: createdIds.length ? "Undo" : undefined,
-            onUndo: createdIds.length
-              ? async () => {
-                  try {
-                    await Promise.all(createdIds.map((eid) => apiJson(`/api/med-events/${eid}`, { method: "DELETE" })));
-                    showToast(`Undid ${schedLabel}`, { tone: "info" });
-                    await loadAllData();
-                  } catch (err) {
-                    showToast(`Could not undo stack: ${err.message}`, { tone: "danger" });
-                  }
-                }
-              : null,
-          });
         } catch (err) {
           setButtonBusy(btn, false);
           showToast(`Could not log medications: ${err.message}`, { tone: "danger" });
@@ -243,28 +203,6 @@ export function renderMedStacks(stacks, prnMeds = []) {
           try {
             await Promise.all(evIds.map((eid) => apiJson(`/api/med-events/${eid}`, { method: "DELETE" })));
             await loadAllData();
-            showToast(`Unchecked ${schedLabel}`, {
-              tone: "info",
-              durationMs: 5000,
-              undoLabel: "Undo",
-              onUndo: async () => {
-                try {
-                  await apiJson("/api/meds/log-stack", {
-                    method: "POST",
-                    body: JSON.stringify({
-                      schedule_slot: st.slot,
-                      schedule_day: st.schedule_day || "",
-                      local_date: localIsoDate(),
-                      taken_at: localIsoDatetime(),
-                    }),
-                  });
-                  showToast(`Restored ${schedLabel}`, { tone: "ok" });
-                  await loadAllData();
-                } catch (err) {
-                  showToast(`Could not restore stack: ${err.message}`, { tone: "danger" });
-                }
-              },
-            });
           } catch (err) {
             setButtonBusy(undoAllBtn, false);
             showToast(`Could not undo stack: ${err.message}`, { tone: "danger" });

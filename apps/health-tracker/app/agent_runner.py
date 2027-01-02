@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import shutil
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -19,6 +20,8 @@ from toolbox_core.sandbox import (
     prepare_isolated_oauth_dir,
     summarize_tool_step,
 )
+
+logger = logging.getLogger("health_tracker.agent_runner")
 
 
 def _load_suite_feedback() -> Any:
@@ -180,6 +183,7 @@ class HealthAgentRunner(ToolboxAgentRunner):
                 cleanup_dir=job_root,
             )
         except Exception as exc:
+            logger.warning("Omni-Log container parse failed (job=%s): %s", job_id, exc)
             await asyncio.to_thread(shutil.rmtree, job_root, True)
             return {
                 "ok": False,

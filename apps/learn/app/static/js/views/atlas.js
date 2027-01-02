@@ -30,7 +30,7 @@ export async function loadAtlasData() {
     hydrateAtlasRecCaches(state.atlas?.recent_recommendations || []);
     renderAtlas();
   } catch (err) {
-    showToast(err.message);
+    showToast(err.message, { tone: "danger" });
   }
 }
 
@@ -206,7 +206,6 @@ export function buildFolgezettelTrails(allLessons) {
 export function syncAtlasShelfToggle() {
   const shelf = Array.isArray(state.atlas?.shelf) ? state.atlas.shelf : [];
   const totalShelf = shelf.length;
-  const savedCount = state.atlas?.stats?.shelf_saved || 0;
   const isShelf = state.atlasView === "shelf";
 
   if (els.atlasPanelHeading) {
@@ -230,7 +229,7 @@ export function syncAtlasShelfToggle() {
     els.atlasShelfToggleBtn.append(makeUiIcon("arrow-left"), lbl);
   } else {
     const lbl = document.createElement("span");
-    lbl.textContent = savedCount > 0 ? `Shelf (${savedCount})` : "Shelf";
+    lbl.textContent = totalShelf > 0 ? `Shelf (${totalShelf})` : "Shelf";
     els.atlasShelfToggleBtn.append(lbl);
   }
 }
@@ -288,7 +287,6 @@ async function deleteLessonFromAtlas(lesson) {
     if (state.continueLesson?.id === lesson.id) state.continueLesson = null;
     if (state.activeLesson?.id === lesson.id) state.activeLesson = null;
     await loadAtlasData();
-    showToast("Lesson deleted.", { durationMs: 2500 });
   } catch (err) {
     showToast(err.message, { tone: "danger" });
   }
@@ -501,9 +499,11 @@ export function renderAtlasDomainFilters() {
 
   if (domains.length < 2 && !state.atlasDomainFilter) {
     els.atlasDomainFilters.hidden = true;
+    if (els.atlasDomainFilterRow) els.atlasDomainFilterRow.hidden = true;
     return;
   }
   els.atlasDomainFilters.hidden = false;
+  if (els.atlasDomainFilterRow) els.atlasDomainFilterRow.hidden = false;
 
   const allBtn = document.createElement("button");
   allBtn.type = "button";
@@ -1278,7 +1278,7 @@ export function renderShelfList() {
                 renderShelfList();
               } catch (err) {
                 btn.disabled = false;
-                showToast(err.message);
+                showToast(err.message, { tone: "danger" });
               }
             },
           },
@@ -1406,7 +1406,6 @@ export function renderShelfList() {
               item.note = res.item.note;
               state.shelfEditingNoteId = "";
               renderShelfList();
-              showToast(nextNote ? "Note saved." : "Note cleared.", { durationMs: 2200 });
             } catch (err) {
               saveBtn.disabled = false;
               saveSpan.textContent = "Save note";
@@ -1591,7 +1590,6 @@ export function wireAtlasEvents() {
         els.shelfAddForm.reset();
         setShelfAddKind("book");
         setShelfAddOpen(false);
-        showToast("Saved to your Shelf.", { tone: "ok", durationMs: 2400 });
       } catch (err) {
         showToast(err.message, { tone: "danger" });
       } finally {

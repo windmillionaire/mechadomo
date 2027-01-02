@@ -5,7 +5,7 @@ import {
   swapPanel,
 } from "toolbox-ui";
 import { apiJson } from "./api.js";
-import { $, fillAttachmentSelect } from "./dom.js";
+import { $, clearFormValidation, fillAttachmentSelect } from "./dom.js";
 import {
   isExtractableFile,
   isExtractableUploadFilename,
@@ -128,6 +128,7 @@ export function createScreenshotExtractor({
       if (snippetBtnEl) snippetBtnEl.hidden = !isAutofill || Boolean(zone?.hidden);
       if (saveBtnEl) saveBtnEl.hidden = isAutofill;
       if (primaryInputEl) primaryInputEl.required = !isAutofill;
+      if (isAutofill) clearFormValidation(dialog?.querySelector("form"));
       if (autofillModeBtn) {
         autofillModeBtn.classList.toggle("active", isAutofill);
         autofillModeBtn.setAttribute("aria-pressed", String(isAutofill));
@@ -164,6 +165,7 @@ export function createScreenshotExtractor({
   }
 
   function reset() {
+    clearFormValidation(dialog?.querySelector("form"));
     if (abortCtrl) {
       abortCtrl.abort();
       abortCtrl = null;

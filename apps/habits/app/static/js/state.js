@@ -18,6 +18,7 @@ export const state = {
   detailMobileTab: "analysis", // "overview" | "analysis" | "log"
   detailChartView: "primary", // "primary" | "secondary"
   detailStatMode: "median", // "median" | "mean"
+  detailEvidenceScope: "trial", // "trial" | "recent" (for graduated habits)
   habitsLayout: "cards", // "cards" | "ledger"
   inspector: {
     mode: "daily", // "daily" | "session"

@@ -359,7 +359,13 @@ async function uploadCsvBatchesByAccount(batches) {
       errNote.textContent = `Some files failed: ${errors.join(" | ")}`;
       banner.append(errNote);
     }
-    showToast(`Imported ${agg.rows_inserted} new transactions.`, { tone: errors.length ? "warm" : "ok" });
+    const dupePart = agg.rows_duplicate > 0
+      ? `, ${agg.rows_duplicate} duplicate${agg.rows_duplicate === 1 ? "" : "s"} skipped`
+      : "";
+    showToast(
+      `Imported ${agg.rows_inserted} transaction${agg.rows_inserted === 1 ? "" : "s"}${dupePart}.`,
+      { tone: errors.length ? "warm" : "ok" },
+    );
     await actions.refreshAll();
   }
 }
@@ -405,12 +411,6 @@ export async function handleCsvUpload(fileList) {
     if (distinctTargets.size > 1 || !allConfident) {
       state.pendingCsvRoutes = routed;
       renderCsvRoutingPanel();
-      showToast(
-        distinctTargets.size > 1
-          ? `Detected ${distinctTargets.size} accounts across ${files.length} files — click Import to upload.`
-          : "Confirm the target account below before importing.",
-        { tone: "ok" },
-      );
       return;
     }
 
@@ -418,10 +418,6 @@ export async function handleCsvUpload(fileList) {
     const targetId = [...distinctTargets][0] || currentAcctId;
     if (targetId && targetId !== currentAcctId) {
       acctSelect.value = targetId;
-      const targetAcc = state.accounts.find((a) => a.id === targetId);
-      if (targetAcc) {
-        showToast(`Auto-selected ${targetAcc.name} (${routed[0].reason || "matched CSV"}).`);
-      }
     }
     state.pendingCsvRoutes = [];
     renderCsvRoutingPanel();
@@ -482,7 +478,6 @@ export async function launchInlineCategorizer({ autoStart = false } = {}) {
   scrollIntoViewSafe(card, { behavior: "smooth", block: "start" });
 
   if (state.swarmRunning) {
-    showToast("AI categorization workers are already running — watch the progress bar above.");
     return;
   }
 
@@ -493,7 +488,6 @@ export async function launchInlineCategorizer({ autoStart = false } = {}) {
       const info = await api("/api/categorize/unknowns");
       if (info.total_groups <= state.swarmSuggestions.length) {
         renderAiCategorizeCard();
-        showToast("Showing your saved AI suggestions — click 'Re-run on Unknowns' to refresh.");
         return;
       }
     } catch {
@@ -739,10 +733,10 @@ export async function applyCategorizeSuggestions() {
     const res = await api("/api/categorize/apply", { method: "POST", body: { items } });
     const remaining = Math.max(0, state.swarmSuggestions.length - items.length);
     const remTxt = remaining > 0 ? ` (${remaining} left saved for later)` : "";
-    showToast(`Applied ${res.transactions_updated} transactions and saved ${res.rules_saved} rules${remTxt}.`);
+    showToast(`Applied ${res.transactions_updated} transactions and saved ${res.rules_saved} rules${remTxt}.`, { tone: "ok" });
     await actions.refreshAll();
   } catch (err) {
-    showToast(err.message);
+    showToast(err.message, { tone: "danger" });
   }
 }
 
@@ -785,17 +779,23 @@ export function wireImportEvents() {
     btn.addEventListener("click", async () => {
       const p = PRESETS[btn.dataset.preset];
       if (!p) return;
-      await api("/api/accounts", { method: "POST", body: p });
-      showToast(`Added ${p.name}.`);
-      await actions.refreshAll();
+      try {
+        await api("/api/accounts", { method: "POST", body: p });
+        await actions.refreshAll();
+      } catch (err) {
+        showToast(err.message, { tone: "danger" });
+      }
     });
   });
 
   // AI Categorizer controls
   $("cat-start-swarm-btn").addEventListener("click", startCategorizeSwarm);
   $("cat-cancel-swarm-btn").addEventListener("click", async () => {
-    await api("/api/categorize/cancel", { method: "POST" });
-    showToast("Stopped categorization workers.");
+    try {
+      await api("/api/categorize/cancel", { method: "POST" });
+    } catch (err) {
+      showToast(err.message, { tone: "danger" });
+    }
   });
   $("cat-clear-all-btn").addEventListener("click", async () => {
     const ok = await confirmAction({
@@ -805,11 +805,14 @@ export function wireImportEvents() {
       danger: true,
     });
     if (!ok) return;
-    await api("/api/categorize/suggestions/clear", { method: "POST" });
-    state.swarmSuggestions = [];
-    $("categorize-progress-box").hidden = true;
-    renderAiCategorizeCard();
-    showToast("Cleared saved AI suggestions.");
+    try {
+      await api("/api/categorize/suggestions/clear", { method: "POST" });
+      state.swarmSuggestions = [];
+      $("categorize-progress-box").hidden = true;
+      renderAiCategorizeCard();
+    } catch (err) {
+      showToast(err.message, { tone: "danger" });
+    }
   });
   $("toggle-ai-cat-body-btn").addEventListener("click", () => {
     state.aiCatExpanded = !state.aiCatExpanded;

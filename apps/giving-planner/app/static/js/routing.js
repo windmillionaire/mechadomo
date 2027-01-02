@@ -74,6 +74,7 @@ function _syncScopeBarVisibility() {
 }
 
 export function switchTab(tabKey, { updateHash = true, clearOrg = true, clearCompare = true, pushHistory = false } = {}) {
+  if (!tabKey || !["overview", "orgs", "ledger", "thesis"].includes(tabKey)) return;
   const wasViewingOrg = Boolean(state.selectedOrgId);
   if (clearOrg && state.selectedOrgId) {
     state.selectedOrgId = "";
@@ -84,7 +85,7 @@ export function switchTab(tabKey, { updateHash = true, clearOrg = true, clearCom
     state.compareViewOpen = false;
   }
   state.activeTab = tabKey;
-  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".tab-btn")).forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#tabs-bar .tab-btn[data-tab]")).forEach((btn) => {
     const active = btn.dataset.tab === tabKey;
     btn.setAttribute("aria-selected", active ? "true" : "false");
     if (active && mobileMedia.matches) {
@@ -137,7 +138,7 @@ export function switchLedgerSubview(subKey, { updateHash = true } = {}) {
   if (searchIn) {
     searchIn.hidden = nextSub === "tax" || nextSub === "slates" || nextSub === "checkpoints";
     if (nextSub === "contributions") {
-      searchIn.placeholder = "Filter contributions…";
+      searchIn.placeholder = "Filter transfers…";
       searchIn.setAttribute("aria-label", "Filter contributions");
     } else {
       searchIn.placeholder = "Filter grants…";
@@ -148,6 +149,7 @@ export function switchLedgerSubview(subKey, { updateHash = true } = {}) {
   if (scopeNote) {
     scopeNote.hidden = !(nextSub === "grants" || nextSub === "contributions");
   }
+  appHooks.renderLedgerScopeNote?.();
   _syncScopeBarVisibility();
   if (updateHash && state.activeTab === "ledger") {
     syncHashState({ push: false });

@@ -14,10 +14,10 @@
   }
 
   /* ── Shared Chassis Domain Extensions ───────────────────────────────────── */
-  .tb-count-warm {
-    background: var(--warm);
-    border-color: var(--warm);
-    color: var(--warm-fg);
+  /* Deduplicate Sample Mode push notice (status pill + summary already explain sample mode) */
+  [data-tb-push-section]:has([data-tb-push-enable][hidden]):has([data-tb-push-disable][hidden])
+    [data-tb-push-unconfigured-hint] {
+    display: none;
   }
 
   /* ── Advisor Pane Domain Extras ─────────────────────────────────────────── */
@@ -32,16 +32,6 @@
     display: flex;
     align-items: center;
     gap: 0.35rem;
-    flex-shrink: 0;
-  }
-
-  .advisor-prompts:not([hidden]) {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.35rem;
-    padding: 0.5rem 0.85rem;
-    border-top: 1px solid var(--border);
-    background: var(--surface-2);
     flex-shrink: 0;
   }
 
@@ -1111,10 +1101,15 @@
 
   /* ── Mobile Native Document Scroll & Narrow Viewport Polish ─────────────── */
   @media (max-width: 960px) {
+    html {
+      scroll-padding-block-start: calc(var(--tb-sample-banner-h, 0px) + var(--topbar-min-h) + 12px);
+    }
+
     html,
     body {
       height: auto;
       min-height: 100%;
+      overflow: visible;
     }
 
     html.advisor-drawer-open,
@@ -1123,15 +1118,15 @@
     }
 
     .app-shell {
+      flex: 1 0 auto;
       height: auto;
-      min-height: 100vh;
-      min-height: 100dvh;
+      min-height: 100svh;
       overflow: visible;
     }
 
     .topbar {
       position: sticky;
-      top: 0;
+      top: var(--tb-sample-banner-h, 0px);
     }
 
     .workspace-layout,
@@ -1153,11 +1148,11 @@
 
   @media (max-width: 680px) {
     html {
-      scroll-padding-bottom: calc(var(--bottom-nav-height, 58px) + env(safe-area-inset-bottom, 0px) + 0.75rem);
+      scroll-padding-bottom: calc(var(--bottom-nav-height, 48px) + env(safe-area-inset-bottom, 0px) + 0.75rem);
     }
 
     .panel-inner {
-      padding: 0.75rem 0.7rem calc(var(--bottom-nav-height, 58px) + env(safe-area-inset-bottom, 0px) + 1.25rem);
+      padding: 0.75rem 0.7rem calc(var(--bottom-nav-height, 48px) + env(safe-area-inset-bottom, 0px) + 1.25rem);
       gap: 0.75rem;
     }
 
@@ -1172,22 +1167,6 @@
 
     .seg-row-4 {
       grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    .advisor-prompts:not([hidden]) {
-      flex-wrap: nowrap;
-      overflow-x: auto;
-      padding: 0.45rem 0.75rem;
-      scrollbar-width: none;
-      -webkit-overflow-scrolling: touch;
-    }
-
-    .advisor-prompts::-webkit-scrollbar {
-      display: none;
-    }
-
-    .advisor-prompts > .tb-chip {
-      flex-shrink: 0;
     }
   }
 
@@ -1453,13 +1432,15 @@
     opacity: 0.85;
   }
 
-  /* ── Decisions-Style Topbar Slider, Mobile Bottom Nav, Inline Experiment Cards, Detail & Wizard ── */
+  /* ── Desktop Topbar Segmented Pill & Compact Single-Row Mobile Bottom Nav ── */
   .nav-switch {
     flex-shrink: 0;
   }
 
-  .nav-switch-icon {
-    display: none;
+  .topbar-switch .tb-bnav-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
   }
 
   .topbar-switch > button {
@@ -1468,35 +1449,25 @@
     gap: 0.35rem;
   }
 
-  .tb-mobile-bottom-nav .nav-switch-icon {
-    display: inline-flex;
-  }
-
-  .tb-mobile-bottom-nav .nav-switch-btn {
-    flex: 1 1 0;
-    appearance: none;
-    border: 1px solid transparent;
-    background: transparent;
-    color: var(--muted);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.4rem;
-    min-block-size: 44px;
-    padding: 0.35rem 0.65rem;
-    border-radius: var(--radius-sm);
-    font-family: inherit;
-    font-size: 0.88rem;
-    font-weight: 600;
-    cursor: pointer;
-    white-space: nowrap;
-    transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease;
-  }
-
-  .tb-mobile-bottom-nav .nav-switch-btn[aria-pressed="true"] {
+  .topbar-switch > button[aria-pressed="true"] .tb-count:not(.is-warn):not([data-tone="warm"]) {
     background: var(--accent-tint);
     border-color: var(--accent-border);
     color: var(--accent);
+  }
+
+  .experiments-filter-select-wrap {
+    display: none;
+  }
+
+  .daily-checkin-btn {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .daily-checkin-btn.is-done {
+    color: var(--ok);
+    border-color: var(--ok-border);
+    background: var(--ok-tint);
   }
 
   .topbar-add-btn {
@@ -1610,6 +1581,7 @@
 
   .design-mode-switch > button {
     flex: 1 1 0;
+    min-inline-size: 0;
     min-block-size: max(36px, var(--target-size));
   }
 
@@ -1938,51 +1910,6 @@
       overflow: visible;
     }
 
-    .list-toolbar {
-      flex-direction: row;
-      align-items: center;
-      flex-wrap: nowrap;
-      gap: 0.45rem;
-    }
-
-    #experiments-filter-chips {
-      flex: 1 1 auto;
-      min-inline-size: 0;
-      flex-wrap: nowrap;
-      overflow-x: auto;
-      scrollbar-width: none;
-      -webkit-overflow-scrolling: touch;
-      gap: 0.35rem;
-    }
-
-    #experiments-filter-chips::-webkit-scrollbar {
-      display: none;
-    }
-
-    #experiments-filter-chips > .tb-chip {
-      flex-shrink: 0;
-      padding-inline: 0.62rem;
-    }
-
-    .list-toolbar .toolbar-actions {
-      flex-shrink: 0;
-    }
-
-    #daily-checkin-btn-label {
-      position: absolute;
-      inline-size: 1px;
-      block-size: 1px;
-      overflow: hidden;
-      clip-path: inset(50%);
-      white-space: nowrap;
-    }
-
-    #open-daily-checkin-btn {
-      min-inline-size: var(--target-size);
-      min-block-size: var(--target-size);
-      padding-inline: 0.55rem;
-    }
-
     .exp-card-rule-desktop {
       display: none;
     }
@@ -1990,6 +1917,34 @@
     .exp-active-card {
       padding: 0.72rem 0.8rem;
       gap: 0.48rem;
+    }
+  }
+
+  @media (max-width: 599px) {
+    .list-toolbar {
+      flex-direction: row;
+      align-items: center;
+      flex-wrap: nowrap;
+      gap: 0.5rem;
+    }
+
+    #experiments-filter-chips {
+      display: none;
+    }
+
+    .experiments-filter-select-wrap {
+      display: flex;
+      flex: 1 1 auto;
+      min-inline-size: 0;
+    }
+
+    .experiments-filter-select {
+      inline-size: 100%;
+      max-inline-size: 100%;
+    }
+
+    .list-toolbar .toolbar-actions {
+      flex-shrink: 0;
     }
   }
 
@@ -2066,6 +2021,61 @@
     flex: none;
     color: var(--warm);
     margin-top: 2px;
+  }
+
+  .sced-proven-compare {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.55rem;
+  }
+
+  .sced-proven-item {
+    appearance: none;
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    padding: 0.52rem 0.72rem;
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    min-inline-size: 0;
+    transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease;
+  }
+
+  @media (hover: hover) {
+    .sced-proven-item:hover {
+      border-color: var(--accent-border);
+    }
+  }
+
+  .sced-proven-item.is-active {
+    background: var(--accent-tint);
+    border-color: var(--accent-border);
+  }
+
+  .sced-proven-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+    font-size: 0.76rem;
+    color: var(--muted);
+    font-weight: 600;
+  }
+
+  .sced-proven-val {
+    font-size: 0.86rem;
+    font-weight: 700;
+    color: var(--text);
+  }
+
+  .sced-proven-sub {
+    font-size: 0.74rem;
+    color: var(--muted);
   }
 
   .sced-replication-strip {
@@ -2576,6 +2586,10 @@
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
+    .sced-proven-compare {
+      grid-template-columns: 1fr;
+    }
+
     /* ── habits-03: Segmented Mobile Detail Workbench ── */
     .detail-desktop-action {
       display: none;
@@ -2618,12 +2632,14 @@
     .detail-mobile-tabs {
       display: flex;
       inline-size: 100%;
+      overflow: hidden;
     }
 
     .detail-mobile-tabs > button {
       flex: 1 1 0;
+      min-inline-size: 0;
       min-block-size: max(38px, var(--target-size));
-      padding-inline: 0.4rem;
+      padding-inline: 0.5rem;
     }
 
     #detail-summary-card > .exp-card-head,

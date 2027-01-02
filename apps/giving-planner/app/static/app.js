@@ -49,7 +49,13 @@ import {
   updateTimeframeInputsVisibility,
 } from "./js/routing.js";
 import { appHooks, state } from "./js/state.js";
-import { renderLedgerTables, renderSlates, renderTaxSheet, wireLedgerEvents } from "./js/views/ledger.js";
+import {
+  renderLedgerScopeNote,
+  renderLedgerTables,
+  renderSlates,
+  renderTaxSheet,
+  wireLedgerEvents,
+} from "./js/views/ledger.js";
 import {
   loadAndRenderOrgDossier,
   openOrgDossier,
@@ -174,6 +180,7 @@ Object.assign(appHooks, {
   refreshAll,
   refreshGrantsOnly,
   refreshTaxSheet,
+  renderLedgerScopeNote,
   clearPendingImport,
   openCsvImportModal,
   restoreAdvisorState,
@@ -289,9 +296,12 @@ function wireEvents() {
   $("custom-from-input").addEventListener("change", onCustomDateChange);
   $("custom-to-input").addEventListener("change", onCustomDateChange);
 
-  // Tabs & Ledger subviews
-  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".tab-btn")).forEach((btn) => {
-    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  // Tabs & Ledger subviews (strictly scoped to Giving's own tab bar so external tabs like Settings never collide)
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#tabs-bar .tab-btn[data-tab]")).forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!btn.dataset.tab) return;
+      switchTab(btn.dataset.tab);
+    });
   });
   /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#ledger-subview-segmented button")).forEach((btn) => {
     btn.addEventListener("click", () => switchLedgerSubview(btn.dataset.subview));
@@ -307,9 +317,12 @@ function wireEvents() {
     openCsvImportModal();
   });
   $("empty-seed-sample-btn").addEventListener("click", async () => {
-    await apiFetch("/api/sample/seed", { method: "POST" });
-    showToast({ message: "Loaded synthetic sample giving portfolio." });
-    await refreshAll();
+    try {
+      await apiFetch("/api/sample/seed", { method: "POST" });
+      await refreshAll();
+    } catch (err) {
+      showToast({ message: err.message, tone: "danger" });
+    }
   });
   $("clear-sample-btn").addEventListener("click", async () => {
     const ok = await confirmAction({
@@ -324,7 +337,6 @@ function wireEvents() {
       showToast({ message: err.message, tone: "danger" });
       return;
     }
-    showToast({ message: "Cleared sample data." });
     await refreshAll();
   });
   $("rebalance-advisor-btn").addEventListener("click", () => {
@@ -343,6 +355,7 @@ function wireEvents() {
 
   // App-specific keyboard shortcuts (Advisor toggle & ? shortcuts handled by toolbox-ui)
   document.addEventListener("keydown", (e) => {
+    if (e.defaultPrevented) return;
     const shell = $("app-shell");
     if (!shell || shell.hidden) return;
     const target = /** @type {HTMLElement | null} */ (e.target);

@@ -1,4 +1,4 @@
-import { disableAutofill, initSettingsModal, initToolboxTimezone, showToast } from "toolbox-ui";
+import { disableAutofill, initSettingsModal, initToolboxTimezone } from "toolbox-ui";
 import { configureArtifactsHandlers, openPreview, renderArtifacts } from "./js/artifacts.js";
 import {
   bootAuthenticated,
@@ -17,7 +17,7 @@ import {
   els,
   setMobileView,
   wireAnchoredPopover,
-  wireStudioSplitPane,
+  wireStudyTutorShell,
 } from "./js/dom.js";
 import { initEvents } from "./js/events.js";
 import { hideSelectionPopover, initSelectionPopover } from "./js/markdown.js";
@@ -37,7 +37,7 @@ import { clearStagedFiles, configureUploadsHandlers } from "./js/uploads.js";
 // ── Boot & Acyclic Cross-Module Wiring ──────────────────────────────────
 
 initSentry();
-wireStudioSplitPane("study", 50);
+wireStudyTutorShell();
 wireAnchoredPopover(els.newArtifactBtn, els.newArtifactPopover, "artifact-pop", { alignEnd: false, maxWidth: 300 });
 wireAnchoredPopover(els.artifactPrintBtn, els.practicePrintPopover, "print-pop", {
   alignEnd: true,
@@ -120,11 +120,6 @@ configureMistakesHandlers({
     await openPreview(res.path, res.title || res.slug, Date.now(), { force: true });
     renderArtifacts();
     setMobileView("artifact");
-    const qCount = Number(res.question_count || 0);
-    showToast(
-      `Ready: mistake drill (${qCount} question${qCount === 1 ? "" : "s"})`,
-      { tone: "ok" },
-    );
   },
 });
 

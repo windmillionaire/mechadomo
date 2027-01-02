@@ -7,6 +7,12 @@ import { appHooks, state } from "../state.js";
 
 // ── Share Dialog ────────────────────────────────────────────────────────────
 
+const SAMPLE_SHARE_DISABLED_HINT = "Disabled in Sample Workspace";
+
+export function isSampleWorkspaceActive() {
+  return Boolean(state.sampleWorkspace?.active || state.user?.is_sample_workspace);
+}
+
 function formatShortDate(isoStr) {
   if (!isoStr) return "";
   const ts = Date.parse(isoStr);
@@ -81,9 +87,16 @@ export function updateShareSubmitLabel() {
 }
 
 export function renderShareRecipientChips() {
-  const list = state.shareRecipients || [];
+  const sampleDisabled = isSampleWorkspaceActive();
+  const list = sampleDisabled ? [] : state.shareRecipients || [];
   els.shareRecipientsList.replaceChildren();
-  els.shareRecipientsEmpty.hidden = list.length > 0;
+  const hasRecipients = list.length > 0;
+  if (els.shareRecipientsWrap) {
+    els.shareRecipientsWrap.hidden = !hasRecipients;
+  }
+  if (els.shareRecipientsEmpty) {
+    els.shareRecipientsEmpty.hidden = sampleDisabled || hasRecipients;
+  }
   for (const r of list) {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -162,7 +175,10 @@ export function renderSentSharesDrawer() {
     copyBtn.addEventListener("click", async () => {
       const url = `${window.location.origin}/#share=${encodeURIComponent(sh.id)}`;
       const ok = await copyShareUrlText(url);
-      showToast(ok ? "Share link copied." : "Could not copy share link.", { durationMs: 2200 });
+      showToast(ok ? "Share link copied." : "Could not copy share link.", {
+        tone: ok ? "ok" : "danger",
+        durationMs: 2200,
+      });
     });
 
     const revokeBtn = document.createElement("button");
@@ -193,7 +209,6 @@ export function renderSentSharesDrawer() {
           els.shareLinkBox.hidden = true;
         }
         renderSentSharesDrawer();
-        showToast("Share revoked.", { durationMs: 2400 });
       } catch (err) {
         revokeBtn.disabled = false;
         revokeSpan.textContent = "Revoke";
@@ -319,6 +334,13 @@ export async function openShareDialog({
   els.shareNoteInput.value = "";
   els.shareLinkBox.hidden = true;
   els.shareLinkInput.value = "";
+  if (els.shareRecipientsWrap) {
+    els.shareRecipientsWrap.hidden = true;
+  }
+  if (els.shareRecipientsEmpty) {
+    els.shareRecipientsEmpty.hidden = true;
+  }
+  els.shareRecipientsList.replaceChildren();
   if (els.shareSentDisclosure) {
     els.shareSentDisclosure.hidden = true;
     els.shareSentDisclosure.open = false;
@@ -338,8 +360,32 @@ export async function openShareDialog({
     els.shareIncludeTrail.checked = false;
   }
 
+  const sampleDisabled = isSampleWorkspaceActive();
+  if (els.shareSampleNote) {
+    els.shareSampleNote.hidden = !sampleDisabled;
+  }
+  els.shareNoteInput.disabled = sampleDisabled;
+  els.shareIncludeTrail.disabled = sampleDisabled;
+  els.shareSubmitBtn.disabled = sampleDisabled;
+  if (sampleDisabled) {
+    els.shareSubmitBtn.title = SAMPLE_SHARE_DISABLED_HINT;
+    els.shareSubmitBtn.setAttribute("aria-disabled", "true");
+    if (els.shareSampleNote) {
+      els.shareSubmitBtn.setAttribute("aria-describedby", "share-sample-note");
+    }
+  } else {
+    els.shareSubmitBtn.title = "";
+    els.shareSubmitBtn.removeAttribute("aria-disabled");
+    els.shareSubmitBtn.removeAttribute("aria-describedby");
+  }
+
   updateShareSubmitLabel();
   openDialog(els.shareDialog);
+
+  if (sampleDisabled) {
+    state.shareRecipients = [];
+    return;
+  }
 
   const [recipRes] = await Promise.allSettled([
     apiJson("/api/share/recipients"),
@@ -407,7 +453,7 @@ export async function saveDomainPrefs(patch) {
     await appHooks.loadDomains();
     renderDomainsManageList();
   } catch (err) {
-    showToast(err.message);
+    showToast(err.message, { tone: "danger" });
   }
 }
 
@@ -419,10 +465,14 @@ export function wireShareDomainsEvents() {
     const url = els.shareLinkInput.value.trim();
     if (!url) return;
     const ok = await copyShareUrlText(url);
-    showToast(ok ? "Share link copied." : "Select the link to copy.", { durationMs: 2200 });
+    showToast(ok ? "Share link copied." : "Select the link to copy.", {
+      tone: ok ? "ok" : "warm",
+      durationMs: 2200,
+    });
   });
   els.shareForm.addEventListener("submit", async (ev) => {
     ev.preventDefault();
+    if (isSampleWorkspaceActive()) return;
     const ctx = state.shareContext;
     if (!ctx?.lesson) return;
     const recipients = Array.from(state.shareSelectedEmails);
@@ -458,14 +508,14 @@ export function wireShareDomainsEvents() {
           tone: "ok",
           durationMs: 3000,
         });
-      } else {
-        showToast(copied ? "Share link copied." : "Share link ready.", { tone: "ok", durationMs: 2500 });
+      } else if (copied) {
+        showToast("Share link copied.", { tone: "ok", durationMs: 2500 });
       }
       await loadLessonSentShares(ctx.lesson.id);
     } catch (err) {
       showToast(err.message, { tone: "danger" });
     } finally {
-      els.shareSubmitBtn.disabled = false;
+      els.shareSubmitBtn.disabled = isSampleWorkspaceActive();
       updateShareSubmitLabel();
     }
   });

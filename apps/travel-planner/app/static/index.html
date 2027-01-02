@@ -39,7 +39,7 @@
   <script id="travel-boot" type="application/json">__TRAVEL_BOOT_JSON__</script>
 
   <!-- Sign-In Gate -->
-  <main id="auth-view" class="auth-view" hidden>
+  <div id="auth-view" class="auth-view" hidden>
     <section class="auth-card">
       <div class="brand-mark" aria-hidden="true">
         <img src="/static/icon.svg" alt="" width="48" height="48">
@@ -49,52 +49,30 @@
       <div id="google-signin-slot" class="google-slot"></div>
       <p id="auth-error" class="error-banner" role="alert" hidden></p>
     </section>
-  </main>
+  </div>
 
   <!-- Main Workspace -->
   <div id="app-shell" class="app-shell" hidden>
     <header class="topbar no-print">
       <div class="topbar-left">
         <button
-          id="sidebar-toggle-btn"
+          id="toggle-advisor-btn"
           type="button"
-          class="btn-icon sidebar-toggle-btn"
-          aria-label="Toggle trips sidebar"
-          aria-expanded="true"
-          title="Toggle sidebar (Ctrl/⌘+B)"
+          class="btn-icon advisor-toggle-btn"
+          aria-controls="advisor-pane"
+          aria-expanded="false"
+          aria-label="Open Shared Trip Chat"
+          title="Shared Trip Chat (Ctrl/Cmd+. or A)"
+          hidden
         >
-          <tb-icon name="sidebar" size="md"></tb-icon>
+          <tb-icon name="robot" size="lg"></tb-icon>
+          <span id="advisor-toggle-count" class="tb-count advisor-toggle-badge" hidden><span>0</span></span>
         </button>
         <span class="brand-title">Travel Planner</span>
-        <span id="active-trip-title" class="topbar-trip"></span>
       </div>
 
-      <!-- 4-Stage Flexible Progress Bar -->
-      <nav id="stage-bar" class="stage-bar" aria-label="Trip stages" hidden>
-        <button type="button" class="stage-pill" data-stage="destinations">
-          <span class="stage-num">1</span>
-          <span class="stage-label">Destinations</span>
-          <span class="stage-status" data-stage-status="destinations"></span>
-        </button>
-        <button type="button" class="stage-pill" data-stage="flights" title="Flights &amp; Transit">
-          <span class="stage-num">2</span>
-          <span class="stage-label">Flights</span>
-          <span class="stage-status" data-stage-status="flights"></span>
-        </button>
-        <button type="button" class="stage-pill" data-stage="accommodations">
-          <span class="stage-num">3</span>
-          <span class="stage-label">Stays</span>
-          <span class="stage-status" data-stage-status="accommodations"></span>
-        </button>
-        <button type="button" class="stage-pill" data-stage="schedule">
-          <span class="stage-num">4</span>
-          <span class="stage-label">Schedule</span>
-          <span class="stage-status" data-stage-status="schedule"></span>
-        </button>
-      </nav>
-
       <div class="topbar-right">
-        <a id="offline-plan-link" href="/plan" class="btn btn-sm topbar-plan-link" title="Open offline-ready Pocket Itinerary">
+        <a id="offline-plan-link" href="/plan" class="btn btn-sm topbar-plan-link" title="Open offline-ready Pocket Itinerary" hidden>
           <span>Pocket<span class="plan-label-ext"> Plan</span></span>
           <tb-icon name="external" size="sm"></tb-icon>
         </a>
@@ -102,210 +80,311 @@
       </div>
     </header>
 
-    <!-- Mobile Panel Tabs + Stage Strip (Stage Strip shown on Board view only) -->
-    <nav class="mobile-tabs mobile-only" aria-label="Workspace panels">
-      <button type="button" class="tab-btn active" data-mobile-panel="board" aria-current="page">Stage Board</button>
-      <button type="button" class="tab-btn" data-mobile-panel="chat">
-        <span>Group Chat</span>
-        <span id="mobile-chat-count" class="tb-count" hidden><span>0</span></span>
-      </button>
-      <button type="button" class="tab-btn" data-mobile-panel="files">Trip &amp; Files</button>
-    </nav>
-
-    <nav id="mobile-stage-bar" class="mobile-stage-bar mobile-only" aria-label="Trip stages" hidden>
-      <button type="button" class="stage-pill compact" data-stage="destinations"><span>1. Dest</span></button>
-      <button type="button" class="stage-pill compact" data-stage="flights"><span>2. Flights</span></button>
-      <button type="button" class="stage-pill compact" data-stage="accommodations"><span>3. Stays</span></button>
-      <button type="button" class="stage-pill compact" data-stage="schedule"><span>4. Plan</span></button>
-    </nav>
-
-    <div class="workspace" data-mobile-view="board">
-      <!-- Left Sidebar -->
-      <aside id="sidebar" class="sidebar tb-panel-swap" aria-label="Trips and resources">
-        <div class="sidebar-header">
-          <button id="new-trip-btn" type="button" class="btn btn-primary full-width" hidden>
-            <tb-icon name="plus" size="sm"></tb-icon>
-            <span>New Trip</span>
-          </button>
-          <button id="drawer-close" type="button" class="btn-icon tablet-only" aria-label="Close sidebar">
-            <tb-icon name="close"></tb-icon>
-          </button>
+    <div id="workspace-layout" class="workspace-layout advisor-collapsed is-hub-view">
+      <!-- Resizable Left Shared Trip Chat Pane (Desktop Split / Mobile Sheet) -->
+      <aside id="advisor-pane" class="advisor-pane chat-pane no-print" aria-label="Shared trip chat">
+        <div id="chat-bar" class="advisor-head chat-bar">
+          <div class="advisor-head-title">
+            <tb-icon name="robot" size="md"></tb-icon>
+            <span>Shared Trip Chat</span>
+          </div>
+          <div class="advisor-head-actions">
+            <span id="live-sync-pill" class="sync-dot" title="Live multi-user sync status">Live</span>
+            <button
+              id="chat-close-btn"
+              type="button"
+              class="btn-icon"
+              aria-label="Close Shared Trip Chat"
+              title="Close Shared Trip Chat"
+            >
+              <tb-icon name="close"></tb-icon>
+            </button>
+          </div>
         </div>
 
-        <section class="sidebar-section">
-          <h2 class="section-label">Trips</h2>
-          <ul id="trip-list" class="trip-list"></ul>
-        </section>
+        <div id="active-speaker-banner" class="speaker-banner" hidden></div>
 
-        <div id="sidebar-active-trip-group" class="sidebar-trip-group" hidden>
-          <div class="sidebar-trip-card">
-            <span class="kicker">Active Trip</span>
-            <strong id="sidebar-active-trip-name" class="sidebar-trip-name"></strong>
-            <div id="sidebar-trip-meta" class="muted-small"></div>
-            <div id="sidebar-participants" class="participant-chips"></div>
-            <div class="sidebar-trip-actions">
-              <button id="edit-trip-btn" type="button" class="btn btn-sm" title="Trip settings &amp; participant access" hidden>Settings</button>
-              <button id="delete-trip-btn" type="button" class="btn btn-danger-ghost btn-sm" hidden>Delete</button>
-            </div>
+        <div id="chat-scroll" class="chat-scroll">
+          <div id="starter-cards" class="starter-cards" hidden>
+            <button type="button" class="starter-card" data-starter="destinations">
+              <strong>Compare destinations</strong>
+              <span>Generate a shortlist with weather, flight times, budgets, and map pins.</span>
+            </button>
+            <button type="button" class="starter-card" data-starter="route">
+              <strong>Compare multi-city routes</strong>
+              <span>Explore 2–3 multi-leg pacing options with transit between stops.</span>
+            </button>
+            <button type="button" class="starter-card" data-starter="stays">
+              <strong>Explore stays &amp; neighborhoods</strong>
+              <span>Compare boutique hotels and areas for a trip stop.</span>
+            </button>
           </div>
+          <div id="turn-list" class="turn-list"></div>
+        </div>
 
-          <section class="sidebar-section">
-            <div class="section-row">
-              <h2 class="section-label">Stage Boards</h2>
-              <button id="sidebar-new-artifact-btn" type="button" class="text-btn btn-ai-inline">
-                <tb-icon name="robot"></tb-icon>
-                <span>Generate</span>
-              </button>
-            </div>
-            <ul id="sidebar-artifact-list" class="artifact-sidebar-list"></ul>
-          </section>
-
-          <section id="sidebar-uploads-section" class="sidebar-section sidebar-uploads-dropzone">
-            <div class="section-row">
-              <h2 class="section-label">Uploads &amp; PDFs</h2>
-              <button id="sidebar-upload-btn" type="button" class="text-btn">
-                <tb-icon name="plus" size="sm"></tb-icon>
+        <form id="composer" class="composer" autocomplete="off">
+          <div id="pending-attachments" class="attachment-chips" hidden></div>
+          <div class="composer-row">
+            <label for="prompt-input" class="visually-hidden">Message to shared trip AI</label>
+            <textarea
+              id="prompt-input"
+              class="chat-input"
+              placeholder="Ask about the trip or refine a board…"
+              rows="1"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            ></textarea>
+          </div>
+          <div class="composer-toolbar">
+            <div class="composer-left">
+              <button id="attach-btn" type="button" class="btn btn-sm" title="Upload screenshots, hotel PDFs, or notes">
+                <tb-icon name="upload" size="sm"></tb-icon>
                 <span>Upload</span>
               </button>
-            </div>
-            <ul id="upload-list" class="upload-list"></ul>
-          </section>
-        </div>
-
-        <section id="member-quota-card" class="quota-card" hidden>
-          <div class="quota-card-head">
-            <span class="section-label">Monthly AI Quota</span>
-            <span id="member-quota-pct" class="muted-small num"></span>
-          </div>
-          <div class="quota-bar-track" aria-hidden="true">
-            <div id="member-quota-fill" class="quota-bar-fill"></div>
-          </div>
-          <div id="member-quota-detail" class="muted-small num"></div>
-        </section>
-      </aside>
-      <div id="sidebar-scrim" class="drawer-scrim" hidden></div>
-
-      <!-- Studio Split: Shared Group Chat + Hairline Resizer + Stage Board -->
-      <div id="studio-split" class="studio-split">
-        <!-- Center Shared Group Chat Pane -->
-        <section class="chat-pane tb-panel-swap" aria-label="Shared trip chat">
-          <div id="chat-bar" class="chat-bar" hidden>
-            <span class="muted-small">Shared Trip Chat</span>
-            <span id="live-sync-pill" class="sync-dot" title="Live multi-user sync status">Live</span>
-          </div>
-
-          <div id="chat-empty-state" class="empty-state">
-            <h2>Plan a trip together</h2>
-            <p id="empty-state-copy">Create a trip to compare options, vote with your group, and build an offline itinerary.</p>
-            <button id="empty-new-trip-btn" type="button" class="btn btn-primary" hidden>Create First Trip</button>
-          </div>
-
-          <div id="active-speaker-banner" class="speaker-banner" hidden></div>
-
-          <div id="chat-scroll" class="chat-scroll" hidden>
-            <div id="starter-cards" class="starter-cards" hidden>
-              <button type="button" class="starter-card" data-starter="destinations">
-                <strong>Compare destinations</strong>
-                <span>Generate a shortlist with weather, flight times, budgets, and map pins.</span>
+              <button id="composer-generate-btn" type="button" class="btn btn-sm btn-ai" title="Generate a structured board from a template">
+                <tb-icon name="robot"></tb-icon>
+                <span>New Board</span>
               </button>
-              <button type="button" class="starter-card" data-starter="route">
-                <strong>Compare multi-city routes</strong>
-                <span>Explore 2–3 multi-leg pacing options with transit between stops.</span>
-              </button>
-              <button type="button" class="starter-card" data-starter="stays">
-                <strong>Explore stays &amp; neighborhoods</strong>
-                <span>Compare boutique hotels and areas for a trip stop.</span>
-              </button>
-            </div>
-            <div id="turn-list" class="turn-list"></div>
-          </div>
-
-          <form id="composer" class="composer" autocomplete="off" hidden>
-            <div id="pending-attachments" class="attachment-chips" hidden></div>
-            <div class="composer-row">
-              <label for="prompt-input" class="visually-hidden">Message to shared trip AI</label>
-              <textarea
-                id="prompt-input"
-                class="chat-input"
-                placeholder="Ask about the trip or refine a board…"
-                rows="1"
+              <input
+                id="file-input"
+                type="file"
+                accept="image/*,.heic,.heif,.pdf,.txt,.md,.csv,.tsv,.json"
+                multiple
+                hidden
                 autocomplete="off"
                 data-1p-ignore="true"
                 data-lpignore="true"
                 data-bwignore="true"
                 data-form-type="other"
-              ></textarea>
+              >
+              <span id="upload-status" class="muted-small" role="status" aria-live="polite"></span>
             </div>
-            <div class="composer-toolbar">
-              <div class="composer-left">
-                <button id="attach-btn" type="button" class="btn btn-sm" title="Upload screenshots, hotel PDFs, or notes">
-                  <tb-icon name="upload" size="sm"></tb-icon>
-                  <span>Upload</span>
-                </button>
-                <button id="composer-generate-btn" type="button" class="btn btn-sm btn-ai" title="Generate a structured board from a template">
-                  <tb-icon name="robot"></tb-icon>
-                  <span>New Board</span>
-                </button>
+            <div class="composer-right">
+              <button id="stop-btn" type="button" class="btn btn-danger-ghost btn-sm" hidden><span>Stop</span></button>
+              <button id="send-btn" type="submit" class="btn btn-primary btn-sm"><span>Send</span></button>
+            </div>
+          </div>
+        </form>
+      </aside>
+
+      <div
+        id="advisor-resizer"
+        class="pane-resizer no-print"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize shared trip chat and workspace panels"
+        tabindex="0"
+        title="Drag to resize · Double-click to reset · Arrow keys adjust"
+      ></div>
+      <div id="advisor-scrim" class="drawer-scrim no-print" hidden></div>
+
+      <!-- Main Workspace (View A: Trips Hub | View B: Active Trip Workspace) -->
+      <main id="board-pane" class="workspace-main board-pane" tabindex="-1" aria-label="Travel workspace">
+        <!-- View A: Trips Hub (Master) -->
+        <section id="trips-hub-view" class="trips-hub-view tb-panel-swap" aria-label="Trips">
+          <div class="hub-container">
+            <div class="hub-toolbar">
+              <div id="hub-filter-bar" class="tb-chip-bar hub-filter-bar" role="group" aria-label="Filter trips">
+                <button type="button" class="tb-chip" data-hub-filter="all" aria-pressed="true"><span>All</span></button>
+                <button type="button" class="tb-chip" data-hub-filter="upcoming" aria-pressed="false"><span>Upcoming</span></button>
+                <button type="button" class="tb-chip" data-hub-filter="past" aria-pressed="false"><span>Past</span></button>
+              </div>
+              <div class="hub-search-actions">
+                <label for="hub-search-input" class="visually-hidden">Search trips</label>
                 <input
-                  id="file-input"
-                  type="file"
-                  accept="image/*,.heic,.heif,.pdf,.txt,.md,.csv,.tsv,.json"
-                  multiple
-                  hidden
+                  id="hub-search-input"
+                  type="search"
+                  class="hub-search-input"
+                  placeholder="Search trips..."
                   autocomplete="off"
                   data-1p-ignore="true"
                   data-lpignore="true"
                   data-bwignore="true"
                   data-form-type="other"
                 >
-                <span id="upload-status" class="muted-small" role="status" aria-live="polite"></span>
-              </div>
-              <div class="composer-right">
-                <button id="stop-btn" type="button" class="btn btn-danger-ghost btn-sm" hidden><span>Stop</span></button>
-                <button id="send-btn" type="submit" class="btn btn-primary btn-sm">Send</button>
+                <button id="new-trip-btn" type="button" class="btn btn-primary btn-sm" hidden>
+                  <tb-icon name="plus" size="sm"></tb-icon>
+                  <span>New Trip</span>
+                </button>
               </div>
             </div>
-          </form>
+
+            <div id="trips-hub-empty" class="card hub-empty-state" hidden>
+              <h2>Plan a trip together</h2>
+              <p id="empty-state-copy" class="muted">Create a trip to compare options, vote with your group, and build an offline itinerary.</p>
+              <button id="empty-new-trip-btn" type="button" class="btn btn-primary" hidden>
+                <tb-icon name="plus" size="sm"></tb-icon>
+                <span>Create First Trip</span>
+              </button>
+            </div>
+
+            <div id="trips-hub-grid" class="trips-hub-grid"></div>
+          </div>
         </section>
 
-        <div
-          id="pane-resizer"
-          class="pane-resizer"
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize chat and board panels"
-          aria-valuemin="32"
-          aria-valuemax="68"
-          aria-valuenow="42"
-          tabindex="0"
-          title="Drag to resize · Double-click to reset · Arrow keys adjust"
-        ></div>
-
-        <!-- Right Stage Board & Schedule Workspace -->
-        <main class="board-pane tb-panel-swap" aria-label="Stage board and schedule workspace">
-          <div id="board-pane-bar" class="board-pane-bar" hidden>
-            <span id="board-pane-label" class="muted-small">Stage Workspace</span>
-            <div class="board-pane-bar-actions">
+        <!-- View B: Active Trip Workspace (Detail) -->
+        <section id="trip-workspace-view" class="trip-workspace-view tb-panel-swap" aria-label="Active trip workspace" hidden>
+          <!-- Slim Trip Context Bar -->
+          <div class="trip-context-bar no-print">
+            <div class="trip-context-left">
+              <button id="back-to-trips-btn" type="button" class="btn btn-secondary btn-sm" aria-label="All Trips">
+                <tb-icon name="arrow-left" size="sm"></tb-icon>
+                <span>Trips</span>
+              </button>
+              <div class="trip-context-copy">
+                <h1 id="active-trip-title" class="trip-context-title"></h1>
+                <div id="trip-context-meta" class="trip-context-meta muted-small"></div>
+              </div>
+            </div>
+            <div class="trip-context-right">
               <span id="board-cost-chip" class="tag-chip num" hidden></span>
-              <button id="board-expand-btn" type="button" class="btn btn-sm desktop-only" aria-pressed="false">Expand</button>
+              <button
+                id="context-trip-settings-btn"
+                type="button"
+                class="btn btn-secondary btn-sm"
+                title="Trip settings &amp; participant access"
+                hidden
+              >
+                <span>Trip Settings</span>
+              </button>
             </div>
           </div>
+
+          <!-- Primary Hairline Underline Tabs (Desktop > 960px) -->
+          <div id="trip-tabs-wrap" class="tabs-bar-wrap trip-tabs-wrap no-print">
+            <div id="trip-tabs-bar" class="tabs-bar trip-tabs-bar" role="tablist" aria-label="Trip sections">
+              <button type="button" role="tab" class="trip-tab-btn" data-trip-tab="destinations" aria-selected="true">
+                <span>Destinations</span>
+                <span class="trip-tab-check" data-tab-check="destinations" aria-hidden="true"></span>
+              </button>
+              <button type="button" role="tab" class="trip-tab-btn" data-trip-tab="flights" aria-selected="false">
+                <span>Flights</span>
+                <span class="trip-tab-check" data-tab-check="flights" aria-hidden="true"></span>
+              </button>
+              <button type="button" role="tab" class="trip-tab-btn" data-trip-tab="accommodations" aria-selected="false">
+                <span>Stays</span>
+                <span class="trip-tab-check" data-tab-check="accommodations" aria-hidden="true"></span>
+              </button>
+              <button type="button" role="tab" class="trip-tab-btn" data-trip-tab="schedule" aria-selected="false">
+                <span>Schedule</span>
+                <span class="trip-tab-check" data-tab-check="schedule" aria-hidden="true"></span>
+              </button>
+              <button type="button" role="tab" class="trip-tab-btn" data-trip-tab="details" aria-selected="false">
+                <span>Details</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Active Trip Content -->
           <div class="board-pane-scroll">
-            <div id="board-empty" class="empty-state">
-              <h2>Select or create a trip</h2>
-              <p>Boards, votes, and locked decisions for each stage appear here.</p>
-            </div>
             <div id="pending-updates-host" class="pending-updates-host" hidden></div>
-            <div id="board-content" class="board-content" hidden></div>
+            <div id="board-content" class="board-content"></div>
+
+            <!-- Tab 5: Details (Overview, Stage Boards, Uploads & PDFs, Quota) -->
+            <div id="trip-details-panel" class="trip-details-panel" hidden>
+              <div class="details-grid">
+                <section class="card details-card details-overview-card" aria-label="Active trip overview">
+                  <div class="details-card-head">
+                    <div>
+                      <span class="kicker">Active Trip</span>
+                      <h2 id="sidebar-active-trip-name" class="details-trip-name"></h2>
+                    </div>
+                    <div class="details-trip-actions">
+                      <button id="edit-trip-btn" type="button" class="btn btn-sm" title="Trip settings &amp; participant access" hidden>
+                        <span>Settings</span>
+                      </button>
+                      <button id="delete-trip-btn" type="button" class="btn btn-danger-ghost btn-sm" hidden>
+                        <span>Delete</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div id="sidebar-trip-meta" class="muted-small"></div>
+                  <p id="details-trip-desc" class="details-trip-desc muted" hidden></p>
+                  <div class="details-participants-block">
+                    <h3 class="section-label">Travelers</h3>
+                    <div id="sidebar-participants" class="participant-chips"></div>
+                  </div>
+                </section>
+
+                <section class="card details-card" aria-label="Stage boards">
+                  <div class="section-row">
+                    <h2 class="section-label">Stage Boards</h2>
+                    <button id="sidebar-new-artifact-btn" type="button" class="btn btn-sm btn-ai">
+                      <tb-icon name="robot"></tb-icon>
+                      <span>Generate</span>
+                    </button>
+                  </div>
+                  <ul id="sidebar-artifact-list" class="artifact-sidebar-list"></ul>
+                </section>
+
+                <section id="sidebar-uploads-section" class="card details-card sidebar-uploads-dropzone" aria-label="Uploads and PDFs">
+                  <div class="section-row">
+                    <h2 class="section-label">Uploads &amp; PDFs</h2>
+                    <button id="sidebar-upload-btn" type="button" class="btn btn-sm">
+                      <tb-icon name="plus" size="sm"></tb-icon>
+                      <span>Upload</span>
+                    </button>
+                  </div>
+                  <ul id="upload-list" class="upload-list"></ul>
+                </section>
+
+                <section id="member-quota-card" class="card details-card quota-card" aria-label="Monthly AI quota" hidden>
+                  <div class="quota-card-head">
+                    <span class="section-label">Monthly AI Quota</span>
+                    <span id="member-quota-pct" class="muted-small num"></span>
+                  </div>
+                  <div class="quota-bar-track" aria-hidden="true">
+                    <div id="member-quota-fill" class="quota-bar-fill"></div>
+                  </div>
+                  <div id="member-quota-detail" class="muted-small num"></div>
+                </section>
+              </div>
+            </div>
           </div>
-        </main>
-      </div>
+
+          <!-- Canonical Compact Single-Row Text-Only Mobile Bottom Nav (<= 960px) -->
+          <nav id="mobile-bottom-nav" class="tb-mobile-bottom-nav travel-mobile-bottom-nav no-print" aria-label="Trip sections">
+            <button type="button" class="mobile-nav-btn active" data-trip-tab="destinations" aria-current="page">
+              <span class="tb-bnav-label">
+                <span>Dest</span>
+                <span class="mobile-tab-check" data-mobile-check="destinations" aria-hidden="true"></span>
+              </span>
+            </button>
+            <button type="button" class="mobile-nav-btn" data-trip-tab="flights">
+              <span class="tb-bnav-label">
+                <span>Flights</span>
+                <span class="mobile-tab-check" data-mobile-check="flights" aria-hidden="true"></span>
+              </span>
+            </button>
+            <button type="button" class="mobile-nav-btn" data-trip-tab="accommodations">
+              <span class="tb-bnav-label">
+                <span>Stays</span>
+                <span class="mobile-tab-check" data-mobile-check="accommodations" aria-hidden="true"></span>
+              </span>
+            </button>
+            <button type="button" class="mobile-nav-btn" data-trip-tab="schedule">
+              <span class="tb-bnav-label">
+                <span>Plan</span>
+                <span class="mobile-tab-check" data-mobile-check="schedule" aria-hidden="true"></span>
+              </span>
+            </button>
+            <button type="button" class="mobile-nav-btn" data-trip-tab="details">
+              <span class="tb-bnav-label">
+                <span>Details</span>
+              </span>
+            </button>
+          </nav>
+        </section>
+      </main>
     </div>
   </div>
 
   <!-- Create / Edit Trip & Access Dialog (Admin) -->
   <dialog id="trip-dialog" class="tb-dialog" closedby="any" aria-labelledby="trip-dialog-title">
-    <form id="trip-form" class="tb-dialog-shell" method="dialog" autocomplete="off">
+    <form id="trip-form" class="tb-dialog-shell" method="dialog" autocomplete="off" novalidate>
       <div class="tb-dialog-head">
         <h2 id="trip-dialog-title" class="tb-dialog-title">New Trip</h2>
         <button type="submit" value="cancel" class="btn-icon" formnovalidate aria-label="Close dialog">
@@ -315,7 +394,7 @@
       <div class="tb-dialog-body">
         <label class="field" for="trip-title-input">
           <span>Trip name</span>
-          <input id="trip-title-input" name="title" type="text" required maxlength="120" placeholder="e.g. Japan Autumn 2026" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          <input id="trip-title-input" name="title" type="text" required maxlength="120" data-required-msg="Enter a trip name." placeholder="e.g. Japan Autumn 2026" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
         <div class="field-row">
           <label class="field" for="trip-origin-input">
@@ -426,7 +505,7 @@
 
   <!-- Add / Edit Option Dialog (Autofill | Manual) -->
   <dialog id="option-dialog" class="tb-dialog" closedby="any" aria-labelledby="option-dialog-title">
-    <form id="option-form" class="tb-dialog-shell" method="dialog" autocomplete="off">
+    <form id="option-form" class="tb-dialog-shell" method="dialog" autocomplete="off" novalidate>
       <div class="tb-dialog-head">
         <h2 id="option-dialog-title" class="tb-dialog-title">Add Option Manually</h2>
         <button type="button" id="opt-dialog-close" class="btn-icon" aria-label="Close dialog">
@@ -495,7 +574,7 @@
           </label>
           <label class="field" for="opt-name-input">
             <span>Name / title</span>
-            <input id="opt-name-input" name="name" type="text" required maxlength="140" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <input id="opt-name-input" name="name" type="text" required maxlength="140" data-required-msg="Enter an option name." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
           </label>
           <div class="field-row">
             <label class="field" for="opt-sub-input">
@@ -546,7 +625,7 @@
 
   <!-- Lock / Edit Decision Dialog (Autofill | Manual, Admin) -->
   <dialog id="decision-dialog" class="tb-dialog" closedby="any" aria-labelledby="decision-dialog-title">
-    <form id="decision-form" class="tb-dialog-shell" method="dialog" autocomplete="off">
+    <form id="decision-form" class="tb-dialog-shell" method="dialog" autocomplete="off" novalidate>
       <div class="tb-dialog-head">
         <h2 id="decision-dialog-title" class="tb-dialog-title">Save Trip Decision</h2>
         <button type="button" id="dec-dialog-close" class="btn-icon" aria-label="Close dialog">
@@ -626,7 +705,7 @@
           <div id="dec-autofilled-banner" class="autofill-banner" role="status" aria-live="polite" hidden></div>
           <label class="field" for="dec-title-input">
             <span>Decision title</span>
-            <input id="dec-title-input" name="title" type="text" required maxlength="160" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <input id="dec-title-input" name="title" type="text" required maxlength="160" data-required-msg="Enter a decision title." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
           </label>
           <label class="field" for="dec-summary-input">
             <span>Summary / notes</span>
@@ -720,7 +799,7 @@
 
   <!-- Add / Edit Leg Dialog (Admin) -->
   <dialog id="leg-dialog" class="tb-dialog" closedby="any" aria-labelledby="leg-dialog-title">
-    <form id="leg-form" class="tb-dialog-shell" method="dialog" autocomplete="off">
+    <form id="leg-form" class="tb-dialog-shell" method="dialog" autocomplete="off" novalidate>
       <div class="tb-dialog-head">
         <h2 id="leg-dialog-title" class="tb-dialog-title">Trip Stop / Leg</h2>
         <button type="submit" value="cancel" class="btn-icon" formnovalidate aria-label="Close dialog">
@@ -731,7 +810,7 @@
         <div class="field-row">
           <label class="field" for="leg-name-input">
             <span>City / stop name</span>
-            <input id="leg-name-input" name="name" type="text" required maxlength="100" placeholder="e.g. Kyoto" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <input id="leg-name-input" name="name" type="text" required maxlength="100" data-required-msg="Enter a city or stop name." placeholder="e.g. Kyoto" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
           </label>
           <label class="field" for="leg-country-input">
             <span>Country</span>
@@ -771,7 +850,7 @@
 
   <!-- Add / Edit Schedule Item Dialog (Autofill | Manual) -->
   <dialog id="schedule-dialog" class="tb-dialog" closedby="any" aria-labelledby="schedule-dialog-title">
-    <form id="schedule-form" class="tb-dialog-shell" method="dialog" autocomplete="off">
+    <form id="schedule-form" class="tb-dialog-shell" method="dialog" autocomplete="off" novalidate>
       <div class="tb-dialog-head">
         <h2 id="schedule-dialog-title" class="tb-dialog-title">Schedule Item</h2>
         <button type="button" id="sched-dialog-close" class="btn-icon" aria-label="Close dialog">
@@ -840,7 +919,7 @@
           <div id="sched-autofilled-banner" class="autofill-banner" role="status" aria-live="polite" hidden></div>
           <label class="field" for="sched-title-input">
             <span>Activity / restaurant / stop</span>
-            <input id="sched-title-input" name="title" type="text" required maxlength="140" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <input id="sched-title-input" name="title" type="text" required maxlength="140" data-required-msg="Enter an activity, restaurant, or stop name." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
           </label>
           <div class="field-row">
             <label class="field" for="sched-day-select">

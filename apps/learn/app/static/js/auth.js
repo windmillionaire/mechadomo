@@ -157,7 +157,7 @@ export async function bootstrapApp() {
       return false;
     }
   })();
-  appHooks.setAdvisorOpen(isDesktop && savedOpen);
+  appHooks.setAdvisorOpen(isDesktop && savedOpen, { persist: false });
 
   await Promise.all([appHooks.loadDomains(), appHooks.loadSharedInbox()]);
   await applyHashState({ resetDefaults: false });

@@ -26,6 +26,7 @@ import {
   haversineKm,
   makeRobotIcon,
   makeUiIcon,
+  wireHorizontalScrollFade,
 } from "./travel_utils.js";
 import {
   authorColor,
@@ -1712,10 +1713,6 @@ export function renderScheduleStage(container, state, callbacks) {
           className: "btn btn-primary btn-sm",
           onClick: () => callbacks.openScheduleDialog(null),
         }, tbIcon("plus", "sm"), el("span", {}, "Add", el("span", { className: "sched-add-ext", textContent: " Activity" }))),
-        el("a", {
-          className: "btn btn-sm pocket-plan-cta",
-          href: `/plan/${encodeURIComponent(trip.id)}`,
-        }, el("span", { textContent: "Pocket /plan" }), makeUiIcon("arrow-up-right")),
         schedMoreBtn,
       ),
     ),
@@ -1822,7 +1819,7 @@ export function renderScheduleStage(container, state, callbacks) {
       type: "button",
       className: `readiness-pill num ${totalToBook ? "warm" : "ok"}`,
       title: totalToBook
-        ? `${toBookDecs.length} decision(s) + ${toBookSched.length} schedule item(s) marked to book`
+        ? `${toBookDecs.length} ${toBookDecs.length === 1 ? "decision" : "decisions"} + ${toBookSched.length} schedule ${toBookSched.length === 1 ? "item" : "items"} marked to book`
         : "Nothing marked To Book",
       onClick: () => {
         if (toBookSched.length > 0) {
@@ -1992,7 +1989,7 @@ export function renderScheduleStage(container, state, callbacks) {
     callbacks.moveScheduleItemToDay(dragged.item, "pool", null);
   });
 
-  const subTabs = el("div", { className: "board-tabs" },
+  const subTabs = el("div", { className: "board-tabs h-scroll-fade" },
     el("button", {
       type: "button",
       className: `board-tab ${scheduleSubTab === "timeline" ? "active" : ""}`,
@@ -2022,6 +2019,7 @@ export function renderScheduleStage(container, state, callbacks) {
     }),
   );
   container.append(subTabs);
+  wireHorizontalScrollFade(subTabs);
   const activeSubTab = subTabs.querySelector(".board-tab.active");
   if (activeSubTab) {
     requestAnimationFrame(() => {

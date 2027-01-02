@@ -1,6 +1,7 @@
 /* Schedule — Tab Routing, Board Loader, Event Listeners & Keyboard Shortcuts */
 
 import {
+  ariaNotify,
   closeDialog,
   focusIfFinePointer,
   initSettingsModal,
@@ -554,7 +555,7 @@ export function wireEvents() {
       });
       closeDialog($("day-dialog"));
       await loadBoardImpl({ silent: true });
-      showToast("Reset day to routine default.", { tone: "ok" });
+      ariaNotify("Reset day to routine default.");
     } catch (err) {
       showToast(err.message || "Could not reset day.", { tone: "danger" });
     }

@@ -33,7 +33,6 @@ async function archiveOrRestoreAccount(acc, nextArchived) {
             body: { archived: !nextArchived },
           });
           await actions.refreshAll();
-          showToast(nextArchived ? `Restored "${name}".` : `Archived "${name}".`);
         },
       },
     );
@@ -55,7 +54,6 @@ async function deleteAccountWithConfirm(acc) {
   if (!ok) return;
   try {
     await api(`/api/accounts/${encodeURIComponent(id)}`, { method: "DELETE" });
-    showToast(`Deleted account "${name}".`, { tone: "warm" });
     await actions.refreshAll();
   } catch (err) {
     showToast(err.message, { tone: "danger" });
@@ -447,7 +445,6 @@ export function renderSettingsTab() {
         if (!ok) return;
         try {
           await api(`/api/imports/${imp.id}`, { method: "DELETE" });
-          showToast(`Undid import "${imp.filename}".`, { tone: "warm" });
           await actions.refreshAll();
         } catch (err) {
           showToast(err.message, { tone: "danger" });
@@ -748,7 +745,6 @@ function _renderRulesManagerBody() {
           onUndo: async () => {
             await api("/api/rules", { method: "POST", body: ruleSnapshot });
             await actions.refreshAll();
-            showToast(`Restored rule "${r.pattern}".`, { tone: "ok" });
           },
         });
       } catch (err) {
@@ -925,16 +921,18 @@ export function wireSettingsEvents() {
   const seedDemo = async () => {
     try {
       await api("/api/demo/seed", { method: "POST" });
-      showToast("Loaded 6-month Personal + LLC sample workspace.");
       await actions.refreshAll();
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   };
   $("seed-demo-btn").addEventListener("click", seedDemo);
   $("clear-sample-btn").addEventListener("click", async () => {
-    await api("/api/data/clear", { method: "POST", body: { scope: "sample" } });
-    showToast("Sample data cleared.");
-    await actions.refreshAll();
+    try {
+      await api("/api/data/clear", { method: "POST", body: { scope: "sample" } });
+      await actions.refreshAll();
+    } catch (err) {
+      showToast(err.message, { tone: "danger" });
+    }
   });
 }

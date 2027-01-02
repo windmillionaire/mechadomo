@@ -396,7 +396,6 @@ export function wireSplitDialogEvents() {
             });
             state.expandedSplitTxIds.add(txId);
             await actions.refreshAll({ preserveTxScroll: true });
-            showToast("Restored transaction split.", { tone: "ok" });
           }
           : null,
       });
@@ -433,7 +432,6 @@ export function wireSplitDialogEvents() {
       closeDialog(dlg);
       await actions.refreshAll({ preserveTxScroll: true });
       if (savedCb) await savedCb();
-      showToast(`Saved ${payload.splits.length}-way split.`, { tone: "ok" });
     } catch (err) {
       showToast(err.message, { tone: "danger" });
     }

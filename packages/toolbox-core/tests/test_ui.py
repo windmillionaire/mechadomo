@@ -81,6 +81,9 @@ EXPECTED_ICONS = {
     "chevron-right",
     "arrow-left",
     "arrow-right",
+    "arrow-up",
+    "arrow-down",
+    "history",
     "external",
     "info",
     "alert",
@@ -1491,14 +1494,13 @@ def test_motion_and_mobile_viewport_css_contracts() -> None:
     assert backdrop_match is not None
     assert "transition-property: opacity, display, overlay;" in backdrop_match.group(1)
 
-    # Suite popover keeps flex-direction: column on base rule (prevents flex-row flash during
-    # allow-discrete exit), gates discrete display/overlay transitions on @supports (overlay: auto),
-    # keeps display: flex active during [data-closing], and keeps fallback position on base rule
+    # Suite popover keeps flex-direction: column and opaque instant-close on base rule (prevents
+    # ghostly fade-in bleed-through and lingering behind modals or snapping to (0,0) on tab switch)
     suite_base_match = re.search(r"\.suite-popover\s*\{([^}]+)\}", components_css)
     assert suite_base_match is not None
     assert "flex-direction: column;" in suite_base_match.group(1)
     assert "pointer-events: none;" in suite_base_match.group(1)
-    assert "@supports (overlay: auto)" in components_css
+    assert "opacity: 1;" in suite_base_match.group(1)
     assert "@supports not selector(:popover-open)" in components_css
     assert re.search(
         r"\.suite-popover:popover-open\s*\{\s*display:\s*flex;\s*\}",
@@ -3012,3 +3014,153 @@ def test_pyproject_packages_toolbox_core_ui() -> None:
     assert "package-data" in text
     # Verify Python 3.12+ import works cleanly
     assert sys.version_info >= (3, 12)
+
+
+def test_suite_ux_fixes_x1_to_x11_contracts_and_runtime() -> None:
+    """Verify shared X1-X11 fixes across CSS & JS (settings tabs, toast cap/dedupe, advisor default-closed)."""
+    components_css = (UI_STATIC_DIR / "components.css").read_text(encoding="utf-8")
+    advisor_css = (UI_STATIC_DIR / "advisor.css").read_text(encoding="utf-8")
+    base_css = (UI_STATIC_DIR / "base.css").read_text(encoding="utf-8")
+    settings_js = (UI_STATIC_DIR / "settings.js").read_text(encoding="utf-8")
+    push_js = (UI_STATIC_DIR / "push.js").read_text(encoding="utf-8")
+
+    # X1: Settings tabs use .tb-settings-tab (not .tab-btn) and stop click propagation
+    assert 'tabBtn.className = "tb-settings-tab";' in settings_js
+    assert "ev.stopPropagation();" in settings_js
+
+    # X3: Sample dropdown picker fits all 7+ items without clipping Exit sample workspace
+    assert "max-block-size: min(30rem" in components_css
+
+    # X4: Direct active styles without drifting anchor pseudo-elements on segmented/tabs
+    assert ".tb-segmented::before" not in components_css
+    assert ".tabs-bar::after" not in components_css
+
+    # X5 / R2-X4: Compact single-row text-only mobile bottom nav (no decorative non-robot icons)
+    assert ".tb-mobile-bottom-nav > :is(button, a)::before" in components_css
+    assert ".tb-mobile-bottom-nav .tb-bnav-label" in components_css
+    assert '.tb-mobile-bottom-nav > :is(button, a) tb-icon:not([name="robot"])' in components_css
+
+    # X6: 6px live resizer track + stacked starter cards
+    assert "grid-template-columns: var(--advisor-width) 6px minmax(0, 1fr);" in advisor_css
+    assert ".tb-starter-card" in advisor_css
+
+    # X8 / R2-X1: Topbar-band toast host (desktop right / mobile full-width) + dialog exit pointer-events guard
+    assert "calc(var(--tb-sample-banner-h, 0px) + env(safe-area-inset-top, 0px) + 0.35rem)" in components_css
+    assert "dialog.tb-dialog[data-closing]" in components_css
+
+    # X10: <select> keeps inline-flex picker-icon visible and wraps long labels cleanly
+    assert "white-space: normal;" in base_css
+    assert "overflow-wrap: break-word;" in base_css
+
+    # Push sample hint dedupe
+    assert "uncfgHint.hidden = sampleDisabled || serverConfigured || !cfg;" in push_js
+
+    # Runtime check: toast deduplication & max-2 cap + initAdvisorDrawer default-closed + localStorage
+    toast_uri = (UI_STATIC_DIR / "toast.js").as_uri()
+    advisor_uri = (UI_STATIC_DIR / "advisor.js").as_uri()
+    script = f"""
+import assert from "node:assert/strict";
+
+class FakeClassList {{
+  constructor() {{ this.set = new Set(); }}
+  add(...xs) {{ xs.forEach((x) => this.set.add(x)); }}
+  remove(...xs) {{ xs.forEach((x) => this.set.delete(x)); }}
+  toggle(x, f) {{
+    const next = f === undefined ? !this.set.has(x) : Boolean(f);
+    if (next) this.set.add(x); else this.set.delete(x);
+    return next;
+  }}
+  contains(x) {{ return this.set.has(x); }}
+}}
+class FakeEl {{
+  constructor(tag) {{
+    this.tagName = tag.toUpperCase();
+    this.id = "";
+    this.className = "";
+    this.classList = new FakeClassList();
+    this.dataset = {{}};
+    this.attrs = new Map();
+    this.children = [];
+    this.style = {{ setProperty() {{}}, removeProperty() {{}} }};
+    this.textContent = "";
+    this.hidden = false;
+    this.parentNode = null;
+    this.isConnected = true;
+  }}
+  get childElementCount() {{ return this.children.length; }}
+  setAttribute(k, v) {{ this.attrs.set(k, String(v)); }}
+  getAttribute(k) {{ return this.attrs.get(k) ?? null; }}
+  hasAttribute(k) {{ return this.attrs.has(k); }}
+  removeAttribute(k) {{ this.attrs.delete(k); }}
+  append(...nodes) {{
+    for (const n of nodes) {{
+      if (n && typeof n === "object") {{ n.parentNode = this; this.children.push(n); }}
+    }}
+  }}
+  remove() {{
+    if (this.parentNode) {{
+      this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+      this.parentNode = null;
+    }}
+  }}
+  contains() {{ return false; }}
+  querySelector() {{ return null; }}
+  addEventListener() {{}}
+  removeEventListener() {{}}
+}}
+const body = new FakeEl("body");
+const store = new Map();
+globalThis.localStorage = {{
+  getItem: (k) => (store.has(k) ? store.get(k) : null),
+  setItem: (k, v) => store.set(k, String(v)),
+  removeItem: (k) => store.delete(k),
+}};
+globalThis.document = {{
+  body,
+  activeElement: null,
+  createElement: (tag) => new FakeEl(tag),
+  createElementNS: (_ns, tag) => new FakeEl(tag),
+  getElementById: () => null,
+  querySelector: () => null,
+  addEventListener() {{}},
+  removeEventListener() {{}},
+}};
+globalThis.window = {{
+  innerWidth: 1440,
+  addEventListener() {{}},
+  removeEventListener() {{}},
+  setTimeout: () => 1,
+  clearTimeout() {{}},
+  matchMedia: () => ({{ matches: false }}),
+}};
+globalThis.performance = {{ now: () => Date.now() }};
+
+const {{ showToast }} = await import({json.dumps(toast_uri)});
+const {{ initAdvisorDrawer }} = await import({json.dumps(advisor_uri)});
+
+const host = new FakeEl("div");
+showToast("Same message", {{ host, dedupeKey: "k1" }});
+showToast("Same message", {{ host, dedupeKey: "k1" }});
+assert.equal(host.children.length, 1, "Duplicate toast should be deduplicated");
+showToast("Second message", {{ host }});
+showToast("Third message", {{ host }});
+assert.equal(host.children.length, 2, "Visible toast stack should cap at 2");
+
+// initAdvisorDrawer boots closed on desktop by default, respects localStorage="1"
+const layout1 = new FakeEl("div");
+const pane1 = new FakeEl("aside");
+const ctrl1 = initAdvisorDrawer({{ layout: layout1, pane: pane1, storageKeyOpen: "demo.adv" }});
+assert.equal(ctrl1.isOpen(), false, "Advisor should boot closed by default");
+assert.equal(layout1.classList.contains("advisor-collapsed"), true);
+ctrl1.setOpen(true);
+assert.equal(store.get("demo.adv"), "1");
+ctrl1.destroy();
+
+const layout2 = new FakeEl("div");
+const pane2 = new FakeEl("aside");
+const ctrl2 = initAdvisorDrawer({{ layout: layout2, pane: pane2, storageKeyOpen: "demo.adv" }});
+assert.equal(ctrl2.isOpen(), true, "Advisor should restore localStorage open preference");
+ctrl2.destroy();
+"""
+    res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+    assert res.returncode == 0, f"X1-X11 core runtime test failed:\n{res.stderr}\n{res.stdout}"

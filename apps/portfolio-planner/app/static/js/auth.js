@@ -299,7 +299,6 @@ export function wireTopbarAndTabs() {
       persistPricingMode("live");
       state.overview = await api("/api/portfolio/refresh-prices?include_analytics=true", { method: "POST" });
       actions.renderAllFromOverview();
-      showToast("Refreshed delayed quotes & 3-year return analytics.", { tone: "ok" });
     } catch (err) {
       showToast(err.message, true);
     } finally {
@@ -328,7 +327,6 @@ export function wireTopbarAndTabs() {
     try {
       await api("/api/demo/seed", { method: "POST" });
       await actions.refreshOverview();
-      showToast("Loaded sample portfolio (Fidelity Brokerage, Roth IRA, and 401k).", { tone: "ok" });
     } catch (err) {
       showToast(err.message, true);
     }
@@ -344,7 +342,6 @@ export function wireTopbarAndTabs() {
         actions.refreshRebalancePlans(),
         actions.refreshWhatIfScenarios(),
       ]);
-      showToast("Cleared sample portfolio. Ready for your real statements!", { tone: "ok" });
     } catch (err) {
       showToast(err.message, true);
     }

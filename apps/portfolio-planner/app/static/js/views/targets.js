@@ -95,7 +95,6 @@ export function wireTargetsAndPolicy() {
       await api("/api/targets", { method: "PUT", body: { buckets: state.bucketsDraft } });
       setSectionDirty("targets", false);
       await actions.refreshOverview();
-      showToast("Saved target allocation buckets.", { tone: "ok" });
     } catch (err) {
       showToast(err.message, true);
     }
@@ -117,7 +116,6 @@ export function wireTargetsAndPolicy() {
       });
       setSectionDirty("policy", false);
       await actions.refreshOverview();
-      showToast("Applied Suite tax rate defaults.", { tone: "ok" });
     } catch (err) {
       showToast(err.message, true);
     }
@@ -143,7 +141,6 @@ export function wireTargetsAndPolicy() {
       });
       setSectionDirty("policy", false);
       await actions.refreshOverview();
-      showToast("Saved Investment Policy guardrails & tax settings.", { tone: "ok" });
     } catch (err) {
       showToast(err.message, true);
     }
@@ -194,7 +191,6 @@ export function wireTargetsAndPolicy() {
       });
       setSectionDirty("context", false);
       await actions.refreshOverview();
-      showToast("Saved life context & outside balance sheet.", { tone: "ok" });
     } catch (err) {
       showToast(err.message, true);
     }

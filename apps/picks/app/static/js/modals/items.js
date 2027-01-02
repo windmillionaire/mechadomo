@@ -25,6 +25,7 @@ import { appHooks, state } from "../state.js";
 
 let _addItemFile = null;
 let _addItemAbort = null;
+let _csvFile = null;
 let _detailEnrichAbort = null;
 let _detailItemId = "";
 const _enrichAttemptedIds = new Set();
@@ -403,7 +404,6 @@ export function initEditItemDialog() {
         });
         _enrichAttemptedIds.delete(editId);
         closeDialog($("item-dialog"));
-        showToast(`Saved "${title}".`, { tone: "ok" });
       }
       await refreshAllData();
     } catch (err) {
@@ -548,7 +548,12 @@ function renderItemDetailDialog(item, { enriching = false } = {}) {
     card.append(desc);
   }
 
-  if (item.notes) {
+  const normText = (raw) =>
+    String(raw || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+  if (item.notes && (!item.description || normText(item.notes) !== normText(item.description))) {
     const notes = document.createElement("p");
     notes.className = "item-detail-notes";
     const lbl = document.createElement("span");
@@ -764,18 +769,83 @@ export function initItemDetailDialog() {
   });
 }
 
+function syncCsvFileUi() {
+  const nameEl = $("csv-file-name");
+  const clearBtn = $("csv-file-clear");
+  if (!nameEl || !clearBtn) return;
+  if (!_csvFile) {
+    nameEl.textContent = "No file selected";
+    nameEl.classList.add("muted");
+    clearBtn.hidden = true;
+    return;
+  }
+  const kb = Math.max(1, Math.round((_csvFile.size || 0) / 1024));
+  nameEl.textContent = `${_csvFile.name || "library.csv"} (${kb} KB)`;
+  nameEl.classList.remove("muted");
+  clearBtn.hidden = false;
+}
+
+function setCsvFile(file) {
+  _csvFile = file || null;
+  if (!file) {
+    const input = $("csv-file-input");
+    if (input) input.value = "";
+  }
+  syncCsvFileUi();
+  if (file) {
+    $("csv-status").textContent = "";
+  }
+}
+
 export function openCsvDialog() {
   $("csv-medium-select").value = state.medium;
-  $("csv-file-input").value = "";
+  setCsvFile(null);
   $("csv-status").textContent = "";
   openDialog($("csv-dialog"));
 }
 
 export function initCsvDialog() {
+  const dlg = $("csv-dialog");
+  const input = $("csv-file-input");
+  const dropzone = $("csv-dropzone");
+
   $("open-csv-btn")?.addEventListener("click", () => openCsvDialog());
+  input?.addEventListener("change", (e) => {
+    setCsvFile(e.target.files?.[0] || null);
+  });
+  $("csv-file-clear")?.addEventListener("click", () => {
+    setCsvFile(null);
+  });
+  if (dropzone) {
+    dropzone.addEventListener("dragover", (e) => {
+      if (!e.dataTransfer?.types?.includes("Files")) return;
+      e.preventDefault();
+      dropzone.classList.add("is-dragover");
+    });
+    dropzone.addEventListener("dragleave", (e) => {
+      if (e.relatedTarget && dropzone.contains(e.relatedTarget)) return;
+      dropzone.classList.remove("is-dragover");
+    });
+    dropzone.addEventListener("drop", (e) => {
+      dropzone.classList.remove("is-dragover");
+      const file = e.dataTransfer?.files?.[0];
+      if (!file) return;
+      e.preventDefault();
+      if (!/\.csv$/i.test(file.name || "") && !String(file.type || "").toLowerCase().includes("csv")) {
+        $("csv-status").textContent = "Please drop a .csv file.";
+        return;
+      }
+      setCsvFile(file);
+    });
+  }
+  dlg?.addEventListener("close", () => {
+    setCsvFile(null);
+    $("csv-status").textContent = "";
+  });
+
   $("csv-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const file = $("csv-file-input").files?.[0];
+    const file = _csvFile || input?.files?.[0];
     if (!file) {
       $("csv-status").textContent = "Choose a CSV file first.";
       return;
@@ -789,7 +859,7 @@ export function initCsvDialog() {
         method: "POST",
         body: JSON.stringify({ medium: $("csv-medium-select").value, csv_text: csvText }),
       });
-      closeDialog($("csv-dialog"));
+      closeDialog(dlg);
       showToast(`Imported ${res.created} new, updated ${res.updated}.`, { tone: "ok" });
       await refreshAllData();
     } catch (err) {

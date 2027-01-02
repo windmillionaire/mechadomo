@@ -628,10 +628,10 @@ export function renderErrorLogView() {
       prevLabel.htmlFor = inputId;
       prevLabel.textContent = "Next-time rule";
 
-      const prevInput = document.createElement("input");
+      const prevInput = document.createElement("textarea");
       prevInput.id = inputId;
-      prevInput.type = "text";
       prevInput.className = "mistake-prevention-input";
+      prevInput.rows = 2;
       prevInput.maxLength = 300;
       prevInput.value = m.prevention_note || "";
       prevInput.placeholder = "e.g. Check sign before moving";
@@ -644,6 +644,12 @@ export function renderErrorLogView() {
 
       prevInput.addEventListener("input", () => {
         scheduleNoteSave(m, prevInput.value, savedStatus);
+      });
+      prevInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          prevInput.blur();
+        }
       });
       prevInput.addEventListener("blur", () => {
         flushNoteSave(m, prevInput.value, savedStatus);

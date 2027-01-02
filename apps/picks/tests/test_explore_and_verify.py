@@ -623,3 +623,199 @@ def test_verify_candidate_tmdb_fallback_and_no_synthetic_trailer_url(tmp_path: P
         )
     assert res3["verified"] is True
     assert res3["trailer_url"] == ""
+
+
+def test_quick_add_wikipedia_metadata_key_aliases_and_clean_truncation(tmp_path: Path) -> None:
+    from app.media_verify import truncate_clean
+
+    # 1. Word-boundary & sentence-boundary truncation never cuts mid-word
+    long_single_sentence = ("A journalist tracks a killer across Northern California " * 11) + "taunting police with letters and ciphers"
+    clipped = truncate_clean(long_single_sentence, max_len=615)
+    assert len(clipped) <= 615
+    assert not clipped.endswith("with le")
+    assert clipped.endswith("…")
+
+    multi_sentence = (
+        "Zodiac is a 2007 American mystery thriller film directed by David Fincher. "
+        "It follows reporters and detectives obsessed with the Zodiac Killer who taunts police with letters and ciphers. "
+        + ("Extra trailing detail about the production and theatrical release " * 10)
+    )
+    sent_clipped = truncate_clean(multi_sentence, max_len=600)
+    assert sent_clipped.endswith("letters and ciphers.")
+    assert "Extra trailing" not in sent_clipped
+
+    # 2. Zero-key quick-add (fallback mode) parses Wikipedia director, year, genres, subgenre & clean overview
+    app = create_app(
+        settings=make_settings(
+            tmp_path,
+            dev_bypass_email="member@example.com",
+            member_emails=frozenset({"member@example.com"}),
+            gemini_api_key="",
+        )
+    )
+    client = TestClient(app)
+
+    wiki_resp = MagicMock(status_code=200)
+    wiki_resp.json.return_value = {
+        "query": {
+            "pages": {
+                "1": {
+                    "index": 1,
+                    "title": "Zodiac (film)",
+                    "fullurl": "https://en.wikipedia.org/wiki/Zodiac_(film)",
+                    "thumbnail": {"source": "https://upload.wikimedia.org/zodiac.jpg"},
+                    "extract": (
+                        "Zodiac is a 2007 American mystery thriller film directed by David Fincher "
+                        "from a screenplay by James Vanderbilt, based on the 1986 non-fiction book by Robert Graysmith. "
+                        "The film tells the story of the manhunt for the Zodiac Killer, a serial killer who terrorized "
+                        "the San Francisco Bay Area during the late 1960s and early 1970s, taunting police with letters "
+                        "and ciphers mailed to newspapers."
+                    ),
+                }
+            }
+        }
+    }
+    with patch("app.media_verify.requests.get", return_value=wiki_resp):
+        res = client.post(
+            "/api/library/quick-add",
+            data={"medium": "movie", "query": "zodiac", "status": "want", "verify_external": "true"},
+        )
+    assert res.status_code == 200
+    item = res.json()["item"]
+    assert item["title"] == "Zodiac"
+    assert item["creator"] == "David Fincher"
+    assert item["release_year"] == 2007
+    assert "Thriller" in item["genres"]
+    assert item["subgenre"] == "Mystery thriller"
+    assert item["description"].endswith("mailed to newspapers.")
+
+    # 3. Alternate LLM key names (director/year/genre/summary) still map cleanly to saved item fields
+    alias_app = create_app(
+        settings=make_settings(
+            tmp_path / "alias",
+            dev_bypass_email="admin@example.com",
+            gemini_api_key="test-key",
+            admin_auth_mode="api_key",
+        )
+    )
+    alias_client = TestClient(alias_app)
+    with patch(
+        "app.picks_ai.extract_structured_json",
+        return_value={
+            "medium": "movie",
+            "title": "Memories of Murder",
+            "director": "Bong Joon-ho",
+            "year": "2003",
+            "genre": "Drama, Thriller",
+            "sub_genre": "Rural Korean procedural",
+            "summary": "Two provincial detectives investigate a series of baffling murders in 1986 South Korea.",
+        },
+    ):
+        res_alias = alias_client.post(
+            "/api/library/quick-add",
+            data={"medium": "movie", "query": "Memories of Murder", "verify_external": "false"},
+        )
+    assert res_alias.status_code == 200
+    alias_item = res_alias.json()["item"]
+    assert alias_item["creator"] == "Bong Joon-ho"
+    assert alias_item["release_year"] == 2003
+    assert alias_item["genres"] == ["Drama", "Thriller"]
+    assert alias_item["subgenre"] == "Rural Korean procedural"
+    assert "provincial detectives" in alias_item["description"]
+
+
+def test_explore_under_2h_refiner_filters_long_movies_and_deep_look_dedupes_synopsis(tmp_path: Path) -> None:
+    from app.db import parse_length_refiner_limit
+
+    assert parse_length_refiner_limit("Under 2h", "movie") == 120
+    assert parse_length_refiner_limit("Under 1h 50m", "movie") == 110
+    assert parse_length_refiner_limit("Short & tight", "movie") == 120
+    assert parse_length_refiner_limit("Short & tight", "book") == 250
+    assert parse_length_refiner_limit("Under 250 pp.", "book") == 250
+
+    app = create_app(settings=make_settings(tmp_path, dev_bypass_email="admin@example.com"))
+    client = TestClient(app)
+
+    # Mocked LLM returns Burning (2h 28m) alongside 4 movies under 2h -> Burning is filtered out!
+    fake_deal = {
+        "trail_title": "Nocturnal Thrillers",
+        "picks": [
+            {
+                "title": "Burning",
+                "creator": "Lee Chang-dong",
+                "translator": "",
+                "release_year": 2018,
+                "genres": ["Drama", "Thriller"],
+                "subgenre": "Slow-burn Korean mystery",
+                "description": "An aspiring writer grows uneasy around a wealthy stranger.",
+                "why_it_fits": "Twilight atmosphere.",
+                "vibe_tags": ["Slow Burn"],
+                "runtime_or_pages": "2h 28m",
+            },
+            *[
+                {
+                    "title": t,
+                    "creator": "Director",
+                    "translator": "",
+                    "release_year": 1995,
+                    "genres": ["Thriller"],
+                    "subgenre": "Nocturnal noir",
+                    "description": "Premise.",
+                    "why_it_fits": "Fits.",
+                    "vibe_tags": ["Taut"],
+                    "runtime_or_pages": rt,
+                }
+                for t, rt in (
+                    ("Le Samouraï", "1h 45m"),
+                    ("Blood Simple", "1h 39m"),
+                    ("Deep Cover", "1h 47m"),
+                    ("The Limey", "1h 29m"),
+                )
+            ],
+        ],
+        "pivot_chips": ["Darker", "1970s"],
+    }
+    with patch("app.picks_ai.call_agy_json", return_value=(fake_deal, "gemini-helium-medium")):
+        res = client.post(
+            "/api/explore/start",
+            json={
+                "medium": "movie",
+                "genre": "Thriller",
+                "refiners": {"length": "Under 2h"},
+                "verify_external": False,
+            },
+        )
+    assert res.status_code == 200
+    titles = [p["title"] for p in res.json()["active_step"]["picks"]]
+    assert "Burning" not in titles
+    assert titles == ["Le Samouraï", "Blood Simple", "Deep Cover", "The Limey"]
+
+    # Offline fallback also enforces Under 2h (excludes Memories of Murder 2h 11m & Thief 2h 03m)
+    fb_res = client.post(
+        "/api/explore/start",
+        json={
+            "medium": "movie",
+            "genre": "Thriller",
+            "refiners": {"length": "Under 2h"},
+            "verify_external": False,
+        },
+    )
+    assert fb_res.status_code == 200
+    fb_titles = [p["title"] for p in fb_res.json()["active_step"]["picks"]]
+    assert "Memories of Murder" not in fb_titles
+    assert "Thief" not in fb_titles
+    assert len(fb_titles) == 4
+
+    # Deep-look fallback never echoes card synopsis verbatim in pitch
+    synopsis = "A secretive audio expert suspects the couple he recorded are in danger."
+    dl = client.post(
+        "/api/explore/deep-look",
+        json={
+            "medium": "movie",
+            "title": "The Conversation",
+            "creator": "Francis Ford Coppola",
+            "description": synopsis,
+        },
+    )
+    assert dl.status_code == 200
+    assert dl.json()["deep_look"]["pitch"] != synopsis

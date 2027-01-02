@@ -80,6 +80,7 @@ export function wireAdvisorSplitPane(appPrefix) {
     closeBtn: $("chat-close-btn"),
     appShell: $("app-shell"),
     storageKeyOpen: `${appPrefix}.advisorOpen`,
+    defaultOpen: false,
     breakpointPx: 960,
     onOpen: () => {
       state.advisorOpen = true;
@@ -384,8 +385,10 @@ function ensureAdvisorCtrl() {
     stopBtn: $("chat-cancel-btn"),
     statusEl: $("advisor-status"),
     threadSelectEl: $("chat-thread-select"),
+    threadBarEl: /** @type {HTMLElement | null} */ (document.querySelector(".advisor-thread-bar")),
     newThreadBtn: $("chat-reset-btn"),
     deleteThreadBtn: $("chat-delete-thread-btn"),
+    starterPromptsEl: $("advisor-prompts"),
     drawerCtrl: advisorDrawerCtrl,
     fenceTag: "portfolio-proposal",
     useThreads: true,
@@ -464,8 +467,6 @@ function ensureAdvisorCtrl() {
             "Ask about allocation drift, target buckets, IPS rules, fund look-throughs, or your What-If scenario.",
         }),
       ),
-    quickPromptSelector: "[data-quick-prompt]",
-    quickPromptRoot: $("advisor-pane"),
     renderMarkdownFn: (container, text) => {
       container.classList.add("chat-md");
       renderMarkdown(container, text);
@@ -519,7 +520,6 @@ function ensureAdvisorCtrl() {
       const pos = start + insert.length;
       advisorInput.setSelectionRange(pos, pos);
       advisorInput.dispatchEvent(new Event("input", { bubbles: true }));
-      showToast("Formatted pasted table cleanly for AI Advisor.");
     },
     onPasteFiles: async (rawFiles) => {
       const namedFiles = rawFiles.map((f) => {
@@ -543,6 +543,7 @@ export function wireAdvisorSidebar() {
 }
 
 export async function loadChatThread(threadId = "", _opts = {}) {
+  if (state.defaultModel) updateAdvisorModelSubtitle(state.defaultModel);
   const ctrl = ensureAdvisorCtrl();
   if (threadId) {
     await ctrl.selectThread(threadId);

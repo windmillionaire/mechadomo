@@ -631,6 +631,181 @@ def suggest_tags_from_history(
     return suggestions[:limit]
 
 
+def _build_daily_window_impact(
+    *,
+    target_m: dict[str, Any],
+    target_mkey: str,
+    target_lag: int,
+    target_dir: str,
+    win_on_pairs: list[tuple[str, float]],
+    win_off_pairs: list[tuple[str, float]],
+    win_baseline_label: str,
+    win_phase_date: str,
+    trend_pairs: list[tuple[str, float]],
+) -> dict[str, Any]:
+    w_on_vals = [v for _, v in win_on_pairs]
+    w_off_vals = [v for _, v in win_off_pairs]
+    w_on_avg = _avg(w_on_vals)
+    w_off_avg = _avg(w_off_vals)
+    w_delta = round(w_on_avg - w_off_avg, 2) if (w_on_avg is not None and w_off_avg is not None) else None
+    w_on_med = _quantile(w_on_vals, 0.5)
+    w_off_med = _quantile(w_off_vals, 0.5)
+    w_med_delta = (
+        round(w_on_med - w_off_med, 2)
+        if (w_on_med is not None and w_off_med is not None)
+        else None
+    )
+    w_floor = _noise_floor_for_metric(target_m, w_on_vals, w_off_vals)
+    w_nap = _compute_nap(w_off_vals, w_on_vals, direction=target_dir)
+    w_trend = _compute_baseline_trend(trend_pairs, direction=target_dir, floor=w_floor)
+    w_outliers = _detect_phase_outliers(
+        win_on_pairs,
+        q1=_quantile(w_on_vals, 0.25),
+        q3=_quantile(w_on_vals, 0.75),
+        floor=w_floor,
+    )
+    if len(w_on_vals) < 4 or len(w_off_vals) < 4 or w_delta is None or w_on_avg is None or w_off_avg is None:
+        w_status = "gathering"
+        w_label = f"Gathering data ({len(w_on_vals)}/4 days)"
+        lag_txt = "next-morning " if target_lag else ""
+        w_detail = f"Needs 4+ paired {lag_txt}{target_m['label']} days to check for a shift."
+    else:
+        w_fav = (w_delta > 0) if target_dir == "higher" else (w_delta < 0)
+        u_str = str(target_m.get("unit") or "")
+        u_sep = "" if (not u_str or u_str.startswith("/")) else " "
+        lag_note = "next morning" if target_lag else "same day"
+        raw_cmp = (
+            f"{_fmt_num(w_on_avg, target_m)} vs {_fmt_num(w_off_avg, target_m)}{u_sep}{u_str} "
+            f"({win_baseline_label}, {lag_note})"
+        )
+        if abs(w_delta) < w_floor:
+            w_status = "flat"
+            w_label = f"No clear shift in {target_m['label']}"
+            w_detail = raw_cmp
+        else:
+            w_status = "positive" if w_fav else "negative"
+            prefix = "Proven lift" if w_fav else "Dip"
+            w_label = f"{prefix}: {_fmt_signed_delta(w_delta, target_m)} {target_m['label']}"
+            w_detail = raw_cmp
+    return {
+        "kind": "lever",
+        "cadence": "daily",
+        "chart_mode": "timeseries",
+        "target_metric": target_mkey,
+        "target_metric_label": target_m["label"],
+        "target_unit": target_m.get("unit", ""),
+        "target_lag_days": target_lag,
+        "target_direction": target_dir,
+        "phase_change_date": win_phase_date,
+        "status": w_status,
+        "label": w_label,
+        "detail": w_detail,
+        "sufficient": w_status in {"positive", "negative", "flat"},
+        "baseline_label": win_baseline_label,
+        "on_days": len(w_on_vals),
+        "off_days": len(w_off_vals),
+        "on_avg": w_on_avg,
+        "off_avg": w_off_avg,
+        "delta": w_delta,
+        "on_median": w_on_med,
+        "off_median": w_off_med,
+        "on_q1": _quantile(w_on_vals, 0.25),
+        "on_q3": _quantile(w_on_vals, 0.75),
+        "off_q1": _quantile(w_off_vals, 0.25),
+        "off_q3": _quantile(w_off_vals, 0.75),
+        "median_delta": w_med_delta,
+        "nap_pct": w_nap["nap_pct"] if w_nap else None,
+        "nap_counts": w_nap,
+        "baseline_slope": w_trend["baseline_slope"],
+        "baseline_trending_favorable": w_trend["baseline_trending_favorable"],
+        "baseline_trend_start_date": w_trend["baseline_trend_start_date"],
+        "baseline_trend_intercept": w_trend["baseline_trend_intercept"],
+        "baseline_trend_r": w_trend["baseline_trend_r"],
+        "outlier_dates": w_outliers,
+        "parent_comparison": None,
+        "pearson_r": None,
+        "timing_insight": None,
+        "scatter_points": [],
+        "session_stats": None,
+    }
+
+
+def _build_session_window_impact(
+    *,
+    base_impact: dict[str, Any],
+    target_m: dict[str, Any],
+    target_dir: str,
+    sess_list: list[dict[str, Any]],
+    today_count: int,
+) -> dict[str, Any]:
+    w_s = [float(s["outcome_num"]) for s in sess_list if s.get("exposure") == "with"]
+    wo_s = [float(s["outcome_num"]) for s in sess_list if s.get("exposure") == "without"]
+    w_a = _avg(w_s)
+    wo_a = _avg(wo_s)
+    w_d = round(w_a - wo_a, 2) if (w_a is not None and wo_a is not None) else None
+    w_m = _quantile(w_s, 0.5)
+    wo_m = _quantile(wo_s, 0.5)
+    w_md = round(w_m - wo_m, 2) if (w_m is not None and wo_m is not None) else None
+    w_nap = _compute_nap(wo_s, w_s, direction=target_dir)
+    if not w_s or not wo_s or w_d is None or w_a is None or wo_a is None:
+        s_st = "gathering"
+        s_lbl = f"Gathering sessions ({len(w_s)} with · {len(wo_s)} without)"
+        s_det = f"Log blocks With and Without to compare {target_m['label']}."
+    else:
+        w_fl = _noise_floor_for_metric(target_m, w_s, wo_s)
+        w_fav = (w_d > 0) if target_dir == "higher" else (w_d < 0)
+        s_det = f"{_fmt_num(w_a, target_m)} with vs {_fmt_num(wo_a, target_m)} without ({len(w_s)} vs {len(wo_s)} sessions)"
+        if abs(w_d) < w_fl:
+            s_st = "flat"
+            s_lbl = f"No clear shift in {target_m['label']}"
+        else:
+            s_st = "positive" if w_fav else "negative"
+            s_lbl = f"{'With lift' if w_fav else 'With dip'}: {_fmt_signed_delta(w_d, target_m)} {target_m['label']}"
+    return {
+        **base_impact,
+        "status": s_st,
+        "label": s_lbl,
+        "detail": s_det,
+        "sufficient": s_st in {"positive", "negative", "flat"},
+        "on_days": len(w_s),
+        "off_days": len(wo_s),
+        "on_avg": w_a,
+        "off_avg": wo_a,
+        "delta": w_d,
+        "on_median": w_m,
+        "off_median": wo_m,
+        "on_q1": _quantile(w_s, 0.25),
+        "on_q3": _quantile(w_s, 0.75),
+        "off_q1": _quantile(wo_s, 0.25),
+        "off_q3": _quantile(wo_s, 0.75),
+        "median_delta": w_md,
+        "nap_pct": w_nap["nap_pct"] if w_nap else None,
+        "nap_counts": w_nap,
+        "session_stats": {
+            "total": len(sess_list),
+            "with_n": len(w_s),
+            "without_n": len(wo_s),
+            "with_avg": w_a,
+            "without_avg": wo_a,
+            "delta": w_d,
+            "today_count": today_count,
+            "sessions": [
+                {
+                    "id": s["id"],
+                    "date": s["local_date"],
+                    "occurred_at": s["occurred_at"],
+                    "time_label": s.get("time_label") or "",
+                    "exposure": s["exposure"],
+                    "variable_num": s.get("variable_num"),
+                    "outcome_num": s["outcome_num"],
+                    "note": s.get("note") or "",
+                }
+                for s in sess_list[-80:]
+            ],
+        },
+    }
+
+
 def build_analytics_bundle(
     *,
     daily_logs: list[dict[str, Any]],
@@ -1038,7 +1213,20 @@ def build_analytics_bundle(
                 if (vsource == "health" and cadence == "daily")
                 else None
             )
-            if man is not None:
+            if man is not None and str(man.get("status") or "") == "health_note":
+                if h_eval is not None:
+                    effective_by_date[d_iso] = {
+                        "date": d_iso,
+                        "status": str(h_eval["status"]),
+                        "logged_time": str(h_eval.get("logged_time") or ""),
+                        "variable_num": h_eval.get("variable_num"),
+                        "note": str(man.get("note") or ""),
+                        "source": "health",
+                        "display": str(h_eval.get("display") or ""),
+                        "has_health_backing": True,
+                        "health_display": str(h_eval.get("display") or ""),
+                    }
+            elif man is not None:
                 effective_by_date[d_iso] = {
                     "date": d_iso,
                     "status": str(man.get("status") or "done"),
@@ -1540,6 +1728,227 @@ def build_analytics_bundle(
             and (has_trial_evidence or len(done_dates) >= 3)
         )
 
+        # HABITS-3.16: Original Trial vs Last 30d SCED evidence windows for graduated Habits
+        trial_evidence: dict[str, Any] | None = None
+        recent_evidence: dict[str, Any] | None = None
+        if exp["status"] == "playbook" and has_trial_evidence and bool(raw_target):
+            recent_30_start = (today - timedelta(days=29)).isoformat()
+
+            if cadence == "daily":
+                t_done = sorted(d for d in done_dates if start_iso <= d <= target_end_date)
+                t_partial = sorted(d for d in partial_dates if start_iso <= d <= target_end_date)
+                t_on_pairs = [
+                    ((date.fromisoformat(d) + timedelta(days=target_lag)).isoformat(), v)
+                    for d in t_done
+                    if (v := _paired_val(d)) is not None
+                ]
+                t_pre_start = (start_d - timedelta(days=10)).isoformat()
+                t_pre_end = (start_d - timedelta(days=1)).isoformat()
+                t_pre_pairs = [
+                    ((date.fromisoformat(d) + timedelta(days=target_lag)).isoformat(), v)
+                    for d in sorted(all_days)
+                    if t_pre_start <= d <= t_pre_end and d not in done_dates and (v := _paired_val(d)) is not None
+                ]
+                t_fallback_off = [
+                    ((date.fromisoformat(d) + timedelta(days=target_lag)).isoformat(), v)
+                    for d in sorted(all_days)
+                    if d <= target_end_date and d not in done_dates and (v := _paired_val(d)) is not None
+                ]
+                if len(t_pre_pairs) >= 4:
+                    t_off_pairs = t_pre_pairs
+                    t_base_lbl = "Pre-trial baseline"
+                else:
+                    t_off_pairs = t_fallback_off
+                    t_base_lbl = "Pre-trial days"
+
+                t_phase_date = (start_d + timedelta(days=target_lag)).isoformat()
+                t_impact = _build_daily_window_impact(
+                    target_m=target_m,
+                    target_mkey=target_mkey,
+                    target_lag=target_lag,
+                    target_dir=target_dir,
+                    win_on_pairs=t_on_pairs,
+                    win_off_pairs=t_off_pairs,
+                    win_baseline_label=t_base_lbl,
+                    win_phase_date=t_phase_date,
+                    trend_pairs=t_pre_pairs if len(t_pre_pairs) >= 4 else [p for p in t_off_pairs if p[0] < t_phase_date],
+                )
+
+                # Build dedicated Original Trial outcome series covering Phase A baseline -> Phase B trial end
+                base_start_d = start_d - timedelta(days=10)
+                if t_off_pairs:
+                    first_off_d = date.fromisoformat(t_off_pairs[0][0][:10])
+                    base_start_d = min(base_start_d, first_off_d - timedelta(days=target_lag))
+                series_start_d = base_start_d + timedelta(days=target_lag)
+                series_end_d = date.fromisoformat(target_end_date) + timedelta(days=target_lag)
+                if series_end_d > today:
+                    series_end_d = today
+                t_span = max(7, (series_end_d - series_start_d).days + 1)
+                t_dates = [(series_start_d + timedelta(days=i)).isoformat() for i in range(t_span)]
+                t_pts: list[dict[str, Any]] = []
+                t_vals: list[float] = []
+                t_has_health = False
+                for d_s in t_dates:
+                    v_s = day_metric_val.get(d_s, {}).get(target_mkey)
+                    s_s = day_metric_src.get(d_s, {}).get(target_mkey, "")
+                    if s_s == "health":
+                        t_has_health = True
+                    if v_s is not None:
+                        t_vals.append(v_s)
+                    t_pts.append({"date": d_s, "value": v_s, "ma7": None, "source": s_s})
+
+                t_series = {
+                    "key": target_mkey,
+                    "label": target_m["label"],
+                    "type": target_m["type"],
+                    "unit": target_m.get("unit", ""),
+                    "direction": target_dir,
+                    "lag_days": target_lag,
+                    "source": target_m.get("source", "manual"),
+                    "health_field": target_m.get("health_field", ""),
+                    "options": target_m.get("options") or {},
+                    "slot": target_m.get("slot", ""),
+                    "logged_days": len(t_vals),
+                    "avg": _avg(t_vals),
+                    "min": round(min(t_vals), 2) if t_vals else None,
+                    "max": round(max(t_vals), 2) if t_vals else None,
+                    "has_health_data": t_has_health,
+                    "points": t_pts,
+                }
+                t_shift_val = (
+                    t_impact["delta"]
+                    if (
+                        target_m.get("type") == "scale_1_3"
+                        or t_impact["median_delta"] is None
+                        or (t_impact["median_delta"] == 0 and t_impact["delta"])
+                    )
+                    else t_impact["median_delta"]
+                )
+                trial_evidence = {
+                    "start_date": start_iso,
+                    "end_date": target_end_date,
+                    "target_days": target_days,
+                    "phase_change_date": t_phase_date,
+                    "done_dates": t_done,
+                    "partial_dates": t_partial,
+                    "shift_display": _fmt_signed_delta(float(t_shift_val), target_m) if t_shift_val is not None else "",
+                    "impact": t_impact,
+                    "series": t_series,
+                }
+
+                # Last 30d persistence check for graduated habit
+                r_done = sorted(d for d in done_dates if recent_30_start <= d <= today_iso)
+                r_on_pairs = [
+                    ((date.fromisoformat(d) + timedelta(days=target_lag)).isoformat(), v)
+                    for d in r_done
+                    if (v := _paired_val(d)) is not None
+                ]
+                r_off_recent = [
+                    ((date.fromisoformat(d) + timedelta(days=target_lag)).isoformat(), v)
+                    for d in sorted(all_days)
+                    if recent_30_start <= d <= today_iso and d not in done_dates and (v := _paired_val(d)) is not None
+                ]
+                if len(t_pre_pairs) >= 4 and len(r_off_recent) < 4:
+                    r_off_pairs = t_pre_pairs
+                    r_base_lbl = "Pre-trial baseline"
+                elif len(r_off_recent) >= 4:
+                    r_off_pairs = r_off_recent
+                    r_base_lbl = "Off days (30d)"
+                else:
+                    r_off_pairs = t_off_pairs
+                    r_base_lbl = t_base_lbl
+
+                r_impact = _build_daily_window_impact(
+                    target_m=target_m,
+                    target_mkey=target_mkey,
+                    target_lag=target_lag,
+                    target_dir=target_dir,
+                    win_on_pairs=r_on_pairs,
+                    win_off_pairs=r_off_pairs,
+                    win_baseline_label=r_base_lbl,
+                    win_phase_date=t_phase_date if start_iso >= recent_30_start else "",
+                    trend_pairs=[],
+                )
+                r_shift_val = (
+                    r_impact["delta"]
+                    if (
+                        target_m.get("type") == "scale_1_3"
+                        or r_impact["median_delta"] is None
+                        or (r_impact["median_delta"] == 0 and r_impact["delta"])
+                    )
+                    else r_impact["median_delta"]
+                )
+                recent_evidence = {
+                    "window_days": 30,
+                    "start_date": recent_30_start,
+                    "end_date": today_iso,
+                    "done_days": len(r_done),
+                    "shift_display": _fmt_signed_delta(float(r_shift_val), target_m) if r_shift_val is not None else "",
+                    "persisted": bool(r_impact["status"] == "positive"),
+                    "impact": r_impact,
+                }
+            else:
+                # Session-based graduated habit: Original Trial vs Last 30d sessions
+                t_sessions = [
+                    s for s in exp_sessions if start_iso <= str(s.get("local_date") or "")[:10] <= target_end_date
+                ] or list(exp_sessions)
+                r_sessions = [
+                    s for s in exp_sessions if recent_30_start <= str(s.get("local_date") or "")[:10] <= today_iso
+                ]
+
+                t_s_imp = _build_session_window_impact(
+                    base_impact=impact,
+                    target_m=target_m,
+                    target_dir=target_dir,
+                    sess_list=t_sessions,
+                    today_count=len(today_sessions),
+                )
+                r_s_imp = _build_session_window_impact(
+                    base_impact=impact,
+                    target_m=target_m,
+                    target_dir=target_dir,
+                    sess_list=r_sessions,
+                    today_count=len(today_sessions),
+                )
+                t_s_val = (
+                    t_s_imp["delta"]
+                    if (
+                        target_m.get("type") == "scale_1_3"
+                        or t_s_imp["median_delta"] is None
+                        or (t_s_imp["median_delta"] == 0 and t_s_imp["delta"])
+                    )
+                    else t_s_imp["median_delta"]
+                )
+                r_s_val = (
+                    r_s_imp["delta"]
+                    if (
+                        target_m.get("type") == "scale_1_3"
+                        or r_s_imp["median_delta"] is None
+                        or (r_s_imp["median_delta"] == 0 and r_s_imp["delta"])
+                    )
+                    else r_s_imp["median_delta"]
+                )
+                trial_evidence = {
+                    "start_date": start_iso,
+                    "end_date": target_end_date,
+                    "target_days": target_days,
+                    "phase_change_date": "",
+                    "done_dates": sorted({str(s["local_date"])[:10] for s in t_sessions}),
+                    "partial_dates": [],
+                    "shift_display": _fmt_signed_delta(float(t_s_val), target_m) if t_s_val is not None else "",
+                    "impact": t_s_imp,
+                    "series": None,
+                }
+                recent_evidence = {
+                    "window_days": 30,
+                    "start_date": recent_30_start,
+                    "end_date": today_iso,
+                    "done_days": len(r_sessions),
+                    "shift_display": _fmt_signed_delta(float(r_s_val), target_m) if r_s_val is not None else "",
+                    "persisted": bool(r_s_imp["status"] == "positive"),
+                    "impact": r_s_imp,
+                }
+
         item = {
             **exp,
             "kind": "lever",
@@ -1573,7 +1982,7 @@ def build_analytics_bundle(
             "today_display": today_eff["display"] if today_eff else "",
             "today_time": today_eff.get("logged_time", "") if today_eff else "",
             "today_variable_num": today_eff.get("variable_num") if today_eff else None,
-            "today_manual_override": today_manual is not None,
+            "today_manual_override": today_manual is not None and str(today_manual.get("status") or "") != "health_note",
             "ready_for_verdict": ready_for_verdict,
             "rotate_ready": is_rotate_ready,
             "waiting_on_experiment_id": waiting_on_id,
@@ -1583,6 +1992,8 @@ def build_analytics_bundle(
             "evidence_badge": evidence_badge,
             "active_retest_id": active_retest_by_parent.get(eid, ""),
             "impact": impact,
+            "trial_evidence": trial_evidence,
+            "recent_evidence": recent_evidence,
             "recent_dates": [
                 {
                     "date": (today - timedelta(days=o)).isoformat(),
@@ -1612,7 +2023,8 @@ def build_analytics_bundle(
         if not pid or pid not in enriched_by_id:
             continue
         parent = enriched_by_id[pid]
-        p_imp = parent.get("impact") or {}
+        p_te = parent.get("trial_evidence")
+        p_imp = (p_te.get("impact") if isinstance(p_te, dict) else None) or parent.get("impact") or {}
         c_imp = exp_item.get("impact") or {}
         p_target_m = parent.get("target_metric_spec") or primary_metric
         c_target_m = exp_item.get("target_metric_spec") or primary_metric

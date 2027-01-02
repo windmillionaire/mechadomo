@@ -63,17 +63,6 @@
     flex-shrink: 0;
   }
 
-  .advisor-prompts {
-    padding: 0.45rem 0.85rem;
-    border-top: 1px solid var(--border);
-    background: var(--surface);
-    flex-shrink: 0;
-  }
-
-  .advisor-prompts:empty {
-    display: none;
-  }
-
   .advisor-composer-actions {
     display: flex;
     justify-content: flex-end;
@@ -598,6 +587,7 @@
     #discover-sources-table .source-outcomes-text {
       font-size: 0.74rem;
       font-weight: 600;
+      text-align: end;
     }
 
     #discover-sources-table .source-outcome-bar {
@@ -649,6 +639,7 @@
   .source-outcomes-cell {
     display: flex;
     flex-direction: column;
+    align-items: flex-start;
     gap: 0.3rem;
     min-inline-size: 132px;
   }
@@ -656,6 +647,8 @@
   .source-outcomes-text {
     font-size: 0.8rem;
     color: var(--text);
+    text-align: start;
+    font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
 
@@ -2742,28 +2735,6 @@
       padding: 0.9rem 0.85rem calc(var(--bottom-nav-height) + 1.5rem);
     }
 
-    .mobile-bottom-nav.tb-mobile-bottom-nav {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      padding-block: 0 env(safe-area-inset-bottom, 0px);
-      padding-inline: 0;
-      block-size: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom, 0px));
-    }
-
-    .mobile-nav-btn {
-      border: 0;
-      background: transparent;
-      color: var(--muted);
-      font-family: inherit;
-      font-size: 0.82rem;
-      font-weight: 600;
-      cursor: pointer;
-    }
-
-    .mobile-nav-btn.active {
-      color: var(--accent);
-    }
-
     .sheet-bar:not([hidden]) {
       position: fixed;
       inset-inline: 0;
@@ -2830,10 +2801,6 @@
 
     #saved-places-view[data-places-view="map"] .shelf-search-bar,
     #saved-places-view[data-places-view="map"] #places-status-toggle {
-      display: none;
-    }
-
-    .nb-solo-sheet-btn {
       display: none;
     }
 
@@ -3081,14 +3048,8 @@
 
   @media (max-width: 440px) {
     .status-pills {
-      flex-wrap: nowrap;
-      overflow-x: auto;
-      scrollbar-width: none;
-      gap: 0.3rem;
-    }
-
-    .status-pills::-webkit-scrollbar {
-      display: none;
+      flex-wrap: wrap;
+      gap: 0.35rem;
     }
 
     .rating-btn,

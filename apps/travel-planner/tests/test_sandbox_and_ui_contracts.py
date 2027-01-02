@@ -85,8 +85,8 @@ def test_decision_dialog_progressive_disclosure_css_and_cache_busters() -> None:
         ):
             assert req_id in index_html, f"{req_id} missing from index.html"
 
-    # Non-auth autofill suppression on #decision-form & its text/number/url/date inputs
-    assert '<form id="decision-form" class="tb-dialog-shell" method="dialog" autocomplete="off">' in dec_dialog_html
+    # Non-auth autofill suppression & app-styled inline validation on #decision-form
+    assert '<form id="decision-form" class="tb-dialog-shell" method="dialog" autocomplete="off" novalidate>' in dec_dialog_html
     for inp_id in (
         "dec-title-input",
         "dec-summary-input",
@@ -181,6 +181,178 @@ def test_decision_dialog_progressive_disclosure_css_and_cache_busters() -> None:
         assert not stale, f"Manual cache-buster(s) {stale} in {static_file.relative_to(static_dir)}"
     assert not (static_dir / "sw.js").exists(), "Legacy static sw.js should be removed"
     assert not (static_dir / "markdown.js").exists(), "Legacy static markdown.js should be removed"
+
+    # 5. Playtest polish contracts (9.52, 9.53, 9.54, X8)
+    # Single <main> landmark in index.html
+    assert len(re.findall(r"<main\b", index_html)) == 1, "index.html must have strictly one <main> landmark"
+    # Pocket Plan link hidden by default until an active trip is selected
+    assert re.search(r'<a id="offline-plan-link"[^>]*\bhidden\b', index_html), "#offline-plan-link must start hidden"
+    assert "offlinePlanLink.hidden = true" in workspace_js
+    assert "offlinePlanLink.hidden = false" in workspace_js
+    # No duplicate Pocket /plan button in Stage 4 header
+    schedule_js = (static_dir / "schedule.js").read_text(encoding="utf-8")
+    assert "pocket-plan-cta" not in schedule_js
+    # Only one Generate Board button rendered in boards.js (in stage header, not duplicated in empty card)
+    assert boards_js.count("Generate Board") == 1
+    # Inline validation (novalidate) on all modal dialog forms with required/constrained fields
+    for form_id in ("trip-form", "option-form", "decision-form", "leg-form", "schedule-form"):
+        assert re.search(rf'<form id="{form_id}"[^>]*\bnovalidate\b', index_html), f"#{form_id} must set novalidate"
+    assert ".field-error {" in styles_css
+    # Stage 4 sub-tabs hide horizontal scrollbar and allow wider board selector pills
+    assert re.search(r"\.board-tabs\s*\{[^}]*scrollbar-width:\s*none;", styles_css, flags=re.DOTALL)
+    assert ".board-tabs::-webkit-scrollbar" in styles_css
+    assert "max-inline-size: 210px" not in styles_css
+    # Solid opaque suite popover
+    assert ".suite-popover {" in styles_css
+    # Compact mobile cost chip stays hidden on desktop even under @supports (text-box)
+    assert ".tag-chip.sched-mobile-cost-chip {" in styles_css
+    # Quota pluralization handles 1 turn vs N turns
+    auth_js = (static_dir / "js" / "auth.js").read_text(encoding="utf-8")
+    assert 'turnCount === 1 ? "turn" : "turns"' in auth_js
+    # Universal 2-pane advisor drawer & resizer wired via toolbox-ui
+    layout_js = (static_dir / "js" / "layout.js").read_text(encoding="utf-8")
+    assert "initAdvisorDrawer" in layout_js
+    assert "initPaneResizer" in layout_js
+    assert "syncChatToggleButton" in layout_js
+
+
+def test_master_detail_hub_universal_advisor_shell_and_r2_polish(
+    make_settings, sign_in_client, fake_runner, csrf_headers
+) -> None:
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    index_html = (static_dir / "index.html").read_text(encoding="utf-8")
+    styles_css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    boards_js = (static_dir / "boards.js").read_text(encoding="utf-8")
+    schedule_js = (static_dir / "schedule.js").read_text(encoding="utf-8")
+    extractor_js = (static_dir / "js" / "extractor.js").read_text(encoding="utf-8")
+    layout_js = (static_dir / "js" / "layout.js").read_text(encoding="utf-8")
+    workspace_js = (static_dir / "js" / "workspace.js").read_text(encoding="utf-8")
+
+    # 1. Retired 3-column desktop sidebar & double-stacked mobile tab bars are completely gone
+    for retired in (
+        "sidebar-toggle-btn",
+        'id="sidebar"',
+        'id="studio-split"',
+        'id="stage-bar"',
+        'id="mobile-stage-bar"',
+        'class="mobile-tabs',
+        'id="board-expand-btn"',
+    ):
+        assert retired not in index_html, f"Retired 3-column element {retired!r} must be removed from index.html"
+    assert ".sidebar-toggle-btn" not in styles_css
+    assert ".mobile-tabs" not in styles_css
+    assert ".mobile-stage-bar" not in styles_css
+    assert ".studio-split" not in styles_css
+
+    # 2. Universal top-left [🤖] toggle & canonical 2-pane .workspace-layout shell
+    assert 'id="toggle-advisor-btn"' in index_html
+    assert 'class="btn-icon advisor-toggle-btn"' in index_html
+    assert '<tb-icon name="robot" size="lg"></tb-icon>' in index_html
+    assert 'id="workspace-layout" class="workspace-layout advisor-collapsed is-hub-view"' in index_html
+    assert 'id="advisor-pane" class="advisor-pane chat-pane no-print"' in index_html
+    assert 'id="advisor-resizer"' in index_html
+    assert 'id="advisor-scrim"' in index_html
+    assert 'id="chat-close-btn"' in index_html
+    assert len(re.findall(r"<main\b", index_html)) == 1
+    assert "initAdvisorDrawer" in layout_js
+    assert "initPaneResizer" in layout_js
+
+    # 3. View A: Master Trips Hub with All/Upcoming/Past filters, autofill-suppressed search & card grid
+    for req_id in (
+        'id="trips-hub-view"',
+        'id="hub-filter-bar"',
+        'data-hub-filter="all"',
+        'data-hub-filter="upcoming"',
+        'data-hub-filter="past"',
+        'id="hub-search-input"',
+        'id="new-trip-btn"',
+        'id="trips-hub-empty"',
+        'id="trips-hub-grid"',
+    ):
+        assert req_id in index_html, f"{req_id} missing from Trips Hub"
+    search_tag = re.search(r'<input[^>]*id="hub-search-input"[^>]*>', index_html)
+    assert search_tag, "#hub-search-input not found"
+    for attr in (
+        'autocomplete="off"',
+        'data-1p-ignore="true"',
+        'data-lpignore="true"',
+        'data-bwignore="true"',
+        'data-form-type="other"',
+    ):
+        assert attr in search_tag.group(0), f"#hub-search-input missing {attr}"
+    assert "showTripsHub" in workspace_js
+    assert "renderTripsHub" in workspace_js
+
+    # 4. View B: Active Trip Workspace with slim context bar, 5 clean hairline tabs (no 1/2/3/4 numbers) & Details panel
+    assert 'id="trip-workspace-view"' in index_html
+    assert 'id="back-to-trips-btn"' in index_html
+    assert 'id="trip-tabs-bar" class="tabs-bar trip-tabs-bar" role="tablist"' in index_html
+    tabs_block = re.search(r'<div id="trip-tabs-bar"[^>]*>(.*?)</div>', index_html, flags=re.DOTALL)
+    assert tabs_block, "#trip-tabs-bar not found"
+    desktop_tab_labels = re.findall(r'data-trip-tab="([^"]+)"[^>]*>\s*<span>([^<]+)</span>', tabs_block.group(1))
+    assert desktop_tab_labels == [
+        ("destinations", "Destinations"),
+        ("flights", "Flights"),
+        ("accommodations", "Stays"),
+        ("schedule", "Schedule"),
+        ("details", "Details"),
+    ]
+    assert 'id="trip-details-panel"' in index_html
+    assert 'id="sidebar-artifact-list"' in index_html
+    assert 'id="upload-list"' in index_html
+    assert 'id="member-quota-card"' in index_html
+
+    # 5. Canonical compact single-row text-only mobile bottom nav (<= 960px, no decorative icons, no 1./2./3./4.)
+    bnav_block = re.search(
+        r'<nav id="mobile-bottom-nav" class="tb-mobile-bottom-nav[^"]*"[^>]*>(.*?)</nav>',
+        index_html,
+        flags=re.DOTALL,
+    )
+    assert bnav_block, "#mobile-bottom-nav with .tb-mobile-bottom-nav missing"
+    assert "<tb-icon" not in bnav_block.group(1), "Mobile bottom nav must stay text-only with zero decorative icons"
+    mobile_tab_labels = re.findall(
+        r'data-trip-tab="([^"]+)"[^>]*>.*?<span class="tb-bnav-label">\s*<span>([^<]+)</span>',
+        bnav_block.group(1),
+        flags=re.DOTALL,
+    )
+    assert mobile_tab_labels == [
+        ("destinations", "Dest"),
+        ("flights", "Flights"),
+        ("accommodations", "Stays"),
+        ("schedule", "Plan"),
+        ("details", "Details"),
+    ]
+    assert "calc(var(--bottom-nav-height, 48px) + env(safe-area-inset-bottom, 0px) + 1rem)" in styles_css
+
+    # 6. R2-X2: Inactive [data-ai] Autofill button cleanly drops border/tint when Manual is selected
+    assert '.tb-segmented.modal-mode-toggle > button[data-ai]:not([aria-pressed="true"])' in styles_css
+    assert 'autofillModeBtn.setAttribute("aria-pressed", String(isAutofill))' in extractor_js
+    assert 'manualModeBtn.setAttribute("aria-pressed", String(!isAutofill))' in extractor_js
+
+    # 7. Stage 3 & Stage 4 board selector pills expose horizontal scroll fade mask
+    assert "board-tabs h-scroll-fade" in boards_js
+    assert "board-tabs h-scroll-fade" in schedule_js
+    assert "wireHorizontalScrollFade" in boards_js
+    assert "wireHorizontalScrollFade" in schedule_js
+    assert '.h-scroll-fade[data-tb-fade-e="true"]' in styles_css
+
+    # 8. Backend /api/trips exposes schedule_count for Hub stage completion pills
+    cfg = make_settings()
+    app = create_travel_app(cfg, runner=fake_runner)
+    admin = sign_in_client(app, cfg, "admin@example.com", "Admin", "admin")
+    trip = admin.post(
+        "/api/trips",
+        headers=csrf_headers,
+        json={"title": "Hub Test Trip"},
+    ).json()["trip"]
+    assert trip["schedule_count"] == 0
+    admin.post(
+        f"/api/trips/{trip['id']}/schedule/items",
+        headers=csrf_headers,
+        json={"title": "Morning Walk", "day_date": "2027-05-01", "booking_status": "idea"},
+    )
+    listed = admin.get("/api/trips").json()["trips"]
+    assert listed[0]["schedule_count"] == 1
 
 
 def test_badge_optical_centering_and_google_maps_default_links() -> None:

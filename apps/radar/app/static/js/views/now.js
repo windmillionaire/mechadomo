@@ -115,7 +115,6 @@ function buildWrapupRow(ev) {
             method: "PATCH",
             body: JSON.stringify({ status: "missed", wrapup_dismissed: true }),
           });
-          showToast(`Marked "${ev.title}" as Missed.`, { tone: "accent" });
           await appHooks.refreshAllData();
         },
       },
@@ -184,6 +183,11 @@ export function updateWrapupBadges() {
     setCountBadge(nowBadge, wrapCount);
     nowBadge.hidden = wrapCount === 0 || !isEvent;
   }
+  const mobileNowBadge = $("mobile-count-wrapup");
+  if (mobileNowBadge) {
+    setCountBadge(mobileNowBadge, wrapCount);
+    mobileNowBadge.hidden = wrapCount === 0 || !isEvent;
+  }
   const modeBadge = $("mode-events-wrapup");
   if (modeBadge) {
     setCountBadge(modeBadge, wrapCount);
@@ -209,7 +213,7 @@ export function renderNowTab() {
   const pWant = counts.places_want || 0;
   const pVisited = counts.places_visited || 0;
   const pPassed = counts.places_passed || 0;
-  const pTotal = pWant + pVisited + pPassed;
+  const pSaved = pWant + pVisited;
 
   appHooks.updateSavedCountBadge();
   setCountBadge($("pill-places-want-count"), pWant);
@@ -218,7 +222,11 @@ export function renderNowTab() {
 
   const pSub = $("places-subheading");
   if (pSub) {
-    pSub.textContent = `${pTotal} place${pTotal === 1 ? "" : "s"} tracked (${pVisited} visited, ${pWant} want to go)`;
+    const subParts = [
+      pSaved > 0 ? `${pSaved} saved (${pWant} want to go, ${pVisited} visited)` : "0 saved",
+    ];
+    if (pPassed > 0) subParts.push(`${pPassed} passed`);
+    pSub.textContent = subParts.join(" · ");
   }
   const eSub = $("events-subheading");
   if (eSub) {

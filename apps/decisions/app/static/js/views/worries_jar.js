@@ -108,9 +108,8 @@ export async function parkThoughtFromGuide(dec, item) {
     refreshDecisions().catch(() => {});
     appHooks.renderWorkbench();
     ariaNotify("Parked thought added to Worries Jar.");
-    showToast("Parked in Worries Jar.");
   } catch (err) {
-    showToast(err.message || "Could not park thought.");
+    showToast(err.message || "Could not park thought.", { tone: "danger" });
   }
 }
 
@@ -138,7 +137,7 @@ function buildWorrySlipCard(dec, slip) {
       ariaNotify(slip.resolved ? "Slip reopened." : "Slip marked settled.");
     } catch (err) {
       if (btn) btn.disabled = false;
-      showToast(err.message || "Could not update slip.");
+      showToast(err.message || "Could not update slip.", { tone: "danger" });
     }
   };
 
@@ -231,10 +230,11 @@ function buildWorrySlipCard(dec, slip) {
             alreadyExists
               ? "Already in Priorities — slip settled."
               : `Promoted "${critName}" to Priorities.`,
+            { tone: "ok" },
           );
         } catch (err) {
           promoteBtn.disabled = false;
-          showToast(err.message || "Could not promote slip.");
+          showToast(err.message || "Could not promote slip.", { tone: "danger" });
         }
       },
     });
@@ -268,7 +268,7 @@ function buildWorrySlipCard(dec, slip) {
       } catch (err) {
         deleting = false;
         delBtn.disabled = false;
-        showToast(err.message || "Could not remove slip.");
+        showToast(err.message || "Could not remove slip.", { tone: "danger" });
       }
     },
   });
@@ -377,7 +377,7 @@ export function renderWorriesJarBody(dec, { force = false } = {}) {
       ariaNotify("Parked in Worries Jar.");
     } catch (err) {
       submitBtn.disabled = false;
-      showToast(err.message || "Could not park thought.");
+      showToast(err.message || "Could not park thought.", { tone: "danger" });
     }
   });
   formSlot.append(form);

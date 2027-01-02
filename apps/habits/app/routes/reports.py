@@ -151,6 +151,7 @@ def export_user_data(
             )
         for ci in experiment_checkins:
             parent_exp = exp_by_id.get(str(ci.get("experiment_id") or "")) or {}
+            ci_source = "health" if str(ci.get("status") or "") == "health_note" else "manual"
             writer.writerow(
                 sanitize_csv_row(
                     [
@@ -161,7 +162,7 @@ def export_user_data(
                         ci.get("logged_time", ""),
                         parent_exp.get("target_metric", ""),
                         "",
-                        "manual",
+                        ci_source,
                         "",
                         "",
                         "",

@@ -240,7 +240,6 @@ function _renderTriageCardBody() {
                     },
                   });
                   await actions.refreshAll({ preserveTxScroll: true });
-                  showToast("Restored manual transaction.");
                 },
               });
             } catch (err) {
@@ -264,7 +263,6 @@ function _renderTriageCardBody() {
             try {
               await api(`/api/transactions/${dup.second_tx.id}`, { method: "DELETE" });
               await actions.refreshAll({ preserveTxScroll: true });
-              showToast("Removed duplicate transaction.", { tone: "ok" });
             } catch (err) {
               showToast(err.message, { tone: "danger" });
             }
@@ -282,7 +280,6 @@ function _renderTriageCardBody() {
               body: { tx_ids: dup.tx_ids, pair_key: dup.id, kind: dup.kind },
             });
             await actions.refreshAll({ preserveTxScroll: true });
-            showToast("Dismissed duplicate alert.");
           } catch (err) {
             showToast(err.message, { tone: "danger" });
           }
@@ -426,7 +423,6 @@ function _renderTriageCardBody() {
           onUndo: async () => {
             await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: prevSnap });
             await actions.refreshAll();
-            showToast("Reverted triage edit.");
           },
         });
       } catch (err) {
@@ -467,7 +463,10 @@ function _renderTriageCardBody() {
                 save_as_rule: true,
               },
             });
-            showToast(`Saved rule (updated ${res.reapplied_count || 0} matching rows).`, { tone: "ok" });
+            const reapplied = Number(res.reapplied_count || 0);
+            if (reapplied > 0) {
+              showToast(`Saved rule — updated ${reapplied} matching row${reapplied === 1 ? "" : "s"}.`, { tone: "ok" });
+            }
             await actions.refreshAll();
           } catch (err) {
             showToast(err.message, { tone: "danger" });

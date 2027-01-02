@@ -114,7 +114,6 @@ async function deleteTransactionWithConfirm(tx) {
           });
         }
         await actions.refreshAll({ preserveTxScroll: true });
-        showToast(`Restored "${snapshot.merchant_name}".`, { tone: "ok" });
       },
     });
   } catch (err) {
@@ -249,12 +248,6 @@ function buildTxRowMenuItems(tx) {
         try {
           await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { is_one_off: !prevOneOff } });
           await actions.refreshAll({ preserveTxScroll: true });
-          showToast(!prevOneOff ? "Flagged as one-off." : "Cleared one-off flag.", {
-            onUndo: async () => {
-              await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { is_one_off: prevOneOff } });
-              await actions.refreshAll({ preserveTxScroll: true });
-            },
-          });
         } catch (err) {
           showToast(err.message, { tone: "danger" });
         }
@@ -418,7 +411,6 @@ function renderMobileTransactionsList(rows, queuedTxs) {
       await removeOfflineActions([qItem.client_id]);
       await refreshPendingOfflineActions();
       renderTransactionsTable();
-      showToast("Removed queued transaction.");
     });
     badges.append(qPill, rmBtn);
     bot.append(meta, badges);
@@ -871,7 +863,6 @@ export function renderTransactionsTable() {
       await removeOfflineActions([qItem.client_id]);
       await refreshPendingOfflineActions();
       renderTransactionsTable();
-      showToast("Removed queued transaction.");
     });
     tdAct.append(rmBtn);
 
@@ -1006,18 +997,10 @@ export function renderTransactionsTable() {
       }
     });
     memoIn.addEventListener("change", async () => {
-      const prevMemo = tx.memo || "";
       const nextMemo = memoIn.value;
       try {
         await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { memo: nextMemo } });
         tx.memo = nextMemo;
-        showToast(nextMemo.trim() ? "Note saved." : "Note cleared.", {
-          onUndo: async () => {
-            await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { memo: prevMemo } });
-            await actions.refreshAll({ preserveTxScroll: true });
-            showToast("Restored previous note.");
-          },
-        });
       } catch (err) {
         showToast(err.message, { tone: "danger" });
       }
@@ -1067,26 +1050,14 @@ export function renderTransactionsTable() {
         options: buildCategoryPickerOptions(tx.entity_scope, { valueKey: "id", includeBlank: true }),
         value: tx.category_id || "",
         ariaLabel: `Category for ${tx.merchant_name}`,
-        onChange: async (newVal, opt, changed) => {
+        onChange: async (newVal, _opt, changed) => {
           if (!changed) return;
-          const prevCat = tx.category_id || null;
-          const prevScope = tx.entity_scope;
           try {
             await api(`/api/transactions/${tx.id}`, {
               method: "PATCH",
               body: { category_id: newVal || null },
             });
             await actions.refreshAll({ preserveTxScroll: true });
-            showToast(`Category set to ${opt?.label || "Uncategorized"}.`, {
-              onUndo: async () => {
-                await api(`/api/transactions/${tx.id}`, {
-                  method: "PATCH",
-                  body: { category_id: prevCat, entity_scope: prevScope },
-                });
-                await actions.refreshAll({ preserveTxScroll: true });
-                showToast("Reverted category change.");
-              },
-            });
           } catch (err) {
             showToast(err.message, { tone: "danger" });
           }
@@ -1136,21 +1107,10 @@ export function renderTransactionsTable() {
         flowSel.append(opt);
       }
       flowSel.addEventListener("change", async () => {
-        const prevFlow = tx.flow_kind;
-        const prevCat = tx.category_id || null;
         const nextFlow = flowSel.value;
         try {
           await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { flow_kind: nextFlow } });
           await actions.refreshAll({ preserveTxScroll: true });
-          showToast(`Flow changed to ${nextFlow}.`, {
-            onUndo: async () => {
-              await api(`/api/transactions/${tx.id}`, {
-                method: "PATCH",
-                body: { flow_kind: prevFlow, category_id: prevCat },
-              });
-              await actions.refreshAll({ preserveTxScroll: true });
-            },
-          });
         } catch (err) {
           showToast(err.message, { tone: "danger" });
         }
@@ -1169,15 +1129,17 @@ export function renderTransactionsTable() {
         try {
           await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { entity_scope: next } });
           await actions.refreshAll({ preserveTxScroll: true });
-          showToast(`Moved to ${scopeLabel(next)}.`, {
-            onUndo: async () => {
-              await api(`/api/transactions/${tx.id}`, {
-                method: "PATCH",
-                body: { entity_scope: prevScope, category_id: prevCat },
-              });
-              await actions.refreshAll({ preserveTxScroll: true });
-            },
-          });
+          if (state.scope !== "combined") {
+            showToast(`Moved to ${scopeLabel(next)}.`, {
+              onUndo: async () => {
+                await api(`/api/transactions/${tx.id}`, {
+                  method: "PATCH",
+                  body: { entity_scope: prevScope, category_id: prevCat },
+                });
+                await actions.refreshAll({ preserveTxScroll: true });
+              },
+            });
+          }
         } catch (err) {
           showToast(err.message, { tone: "danger" });
         }
@@ -1198,12 +1160,6 @@ export function renderTransactionsTable() {
         try {
           await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { is_one_off: !prevOneOff } });
           await actions.refreshAll({ preserveTxScroll: true });
-          showToast(!prevOneOff ? "Flagged as one-off." : "Cleared one-off flag.", {
-            onUndo: async () => {
-              await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { is_one_off: prevOneOff } });
-              await actions.refreshAll({ preserveTxScroll: true });
-            },
-          });
         } catch (err) {
           showToast(err.message, { tone: "danger" });
         }
@@ -1526,11 +1482,9 @@ export function wireTransactionsEvents() {
     const isSplit = Boolean(tx.is_split && txSplits.length >= 2);
     const nextMemo = $("tx-edit-memo")?.value ?? "";
     const patch = {};
-    const prev = {};
 
     if (nextMemo !== (tx.memo || "")) {
       patch.memo = nextMemo;
-      prev.memo = tx.memo || "";
     }
     if (!isSplit) {
       const nextFlow = $("tx-edit-flow")?.value || tx.flow_kind;
@@ -1541,19 +1495,15 @@ export function wireTransactionsEvents() {
         : null;
       if (nextFlow !== tx.flow_kind) {
         patch.flow_kind = nextFlow;
-        prev.flow_kind = tx.flow_kind;
       }
       if (nextScope !== tx.entity_scope) {
         patch.entity_scope = nextScope;
-        prev.entity_scope = tx.entity_scope;
       }
       if (nextOneOff !== Boolean(tx.is_one_off)) {
         patch.is_one_off = nextOneOff;
-        prev.is_one_off = Boolean(tx.is_one_off);
       }
       if ((nextFlow === "expense" || nextFlow === "refund") && nextCat !== (tx.category_id || null)) {
         patch.category_id = nextCat;
-        prev.category_id = tx.category_id || null;
       }
     }
 
@@ -1566,14 +1516,6 @@ export function wireTransactionsEvents() {
       await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: patch });
       closeDialog(editDlg);
       await actions.refreshAll({ preserveTxScroll: true });
-      showToast("Transaction updated.", {
-        tone: "ok",
-        onUndo: async () => {
-          await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: prev });
-          await actions.refreshAll({ preserveTxScroll: true });
-          showToast("Reverted transaction edit.");
-        },
-      });
     } catch (err) {
       showToast(err.message, { tone: "danger" });
     }

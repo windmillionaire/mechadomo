@@ -562,7 +562,7 @@ export function renderNeighborhoodsView() {
       totalMeta.textContent = countParts.join(" · ");
 
       const foot = createCardActions({
-        ariaLabel: `Actions for ${nb.label}`,
+        ariaLabel: `Actions for ${nb.displayNb}`,
         primary: [
           {
             label: "List",
@@ -571,16 +571,6 @@ export function renderNeighborhoodsView() {
           {
             label: "Map",
             onClick: () => _drillDownNeighborhood(nb, "map"),
-          },
-          {
-            label: "Sheet",
-            variant: "primary",
-            className: "nb-solo-sheet-btn",
-            onClick: () => {
-              state.gazetteer.selectedKeys = [nb.key];
-              state.gazetteer.sheetOpen = true;
-              renderNeighborhoodsView();
-            },
           },
         ],
       });

@@ -80,7 +80,6 @@ export async function syncOfflineQueue({ silent = false } = {}) {
   if (!pending.length) {
     updateOfflineUi();
     if (!silent) {
-      showToast("Connected to Spending Tracker.", { tone: "ok" });
       await actions.refreshAll({ preserveTxScroll: true }).catch(() => {});
     }
     return 0;

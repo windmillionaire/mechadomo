@@ -293,10 +293,10 @@ export async function applyTaskSplitPanel() {
         if ($("td-slot")) $("td-slot").value = refreshedParent.time_slot || "anytime";
         renderTaskDialogChunkSections(refreshedParent);
       }
-      showToast(`Created ${chunks.length} linked chunks under "${task.title}".`, { tone: "ok" });
+      ariaNotify(`Created ${chunks.length} linked chunks under "${task.title}".`);
     } else {
       closeDialog($("task-dialog"));
-      showToast(`Split "${task.title}" into ${chunks.length} chunks.`, { tone: "ok" });
+      ariaNotify(`Split "${task.title}" into ${chunks.length} chunks.`);
     }
   } catch (err) {
     showToast(err.message || "Could not split task.", { tone: "danger" });
@@ -465,7 +465,7 @@ function renderTaskDialogChunkSections(task) {
           await loadBoard({ silent: true });
           const refreshed = resolveParentTask(task.id) || allLoadedTasks().get(task.id);
           if (refreshed) renderTaskDialogChunkSections(refreshed);
-          showToast(`Added chunk "${cleanTitle}".`, { tone: "ok" });
+          ariaNotify(`Added chunk "${cleanTitle}".`);
         } catch (err) {
           showToast(err.message || "Could not add sub-chunk.", { tone: "danger" });
         } finally {
@@ -575,7 +575,7 @@ export async function saveTaskDialog(e) {
     }
     closeDialog($("task-dialog"));
     await loadBoard({ silent: true });
-    showToast(id ? "Task updated." : "Task added.", { tone: "ok" });
+    ariaNotify(id ? "Task updated." : "Task added.");
   } catch (err) {
     showToast(err.message || "Could not save task.", { tone: "danger" });
   } finally {
@@ -647,7 +647,7 @@ export async function saveDayDialog(e) {
     });
     closeDialog($("day-dialog"));
     await loadBoard({ silent: true });
-    showToast(`Updated ${formatShortDay(dateIso, state.today)}.`, { tone: "ok" });
+    ariaNotify(`Updated ${formatShortDay(dateIso, state.today)}.`);
   } catch (err) {
     showToast(err.message || "Could not update day.", { tone: "danger" });
   }

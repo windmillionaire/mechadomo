@@ -10,6 +10,8 @@ import {
 import { api, memoryApiFetch, syncTimezoneCookie } from "./api.js";
 import {
   confirmLeavePracticeTestIfNeeded,
+  ensureActiveStudyTool,
+  initArtifactTabsOverflow,
   isTrustedArtifactMessage,
   loadArtifactFrameUrl,
   openPreview,
@@ -23,11 +25,13 @@ import {
   closePopover,
   els,
   getActiveTutorMode,
+  isMobileViewport,
+  isTutorOpen,
+  openTutorChat,
   previewUrl,
   setArtifactExpanded,
-  setArtifactPaneCollapsed,
-  setDrawerOpen,
   setMobileView,
+  setWorkspaceTab,
   syncTutorModeControls,
   toggleAnchoredPopover,
 } from "./dom.js";
@@ -59,6 +63,7 @@ import {
 import {
   deleteTopicById,
   ensureActiveTopicForComposer,
+  leaveTopicToHub,
   openTopicDialog,
   renderTopicList,
   scheduleFullTextSearch,
@@ -138,6 +143,8 @@ async function printPracticeTestMode(mode) {
 }
 
 export function initEvents() {
+  initArtifactTabsOverflow();
+
   // Keyboard `/` focus shortcut
   document.addEventListener("keydown", (e) => {
     if (els.appShell.hidden) return;
@@ -147,19 +154,38 @@ export function initEvents() {
 
     if (e.key === "/") {
       e.preventDefault();
-      const inSidebar = Boolean(document.activeElement?.closest?.("#sidebar"));
-      if (inSidebar && els.topicSearchInput && !els.workspace.classList.contains("sidebar-collapsed")) {
+      if (!state.activeTopicId && els.topicSearchInput && !els.hubToolbar?.hidden) {
         els.topicSearchInput.focus();
         els.topicSearchInput.select();
-      } else if (els.promptInput && !els.composer.hidden) {
-        els.promptInput.focus();
-      } else if (els.topicSearchInput) {
-        els.topicSearchInput.focus();
+      } else if (state.activeTopicId && els.promptInput) {
+        if (!isTutorOpen() && !isMobileViewport()) {
+          openTutorChat();
+        }
+        if (isTutorOpen()) {
+          els.promptInput.focus();
+        }
       }
     }
   });
 
-  // Topic search & pinned export
+  // Master <-> Detail navigation & Workspace Tabs (Desktop top tabs + Mobile bottom nav)
+  els.backToTopicsBtn?.addEventListener("click", () => {
+    void leaveTopicToHub({ pushHistory: true });
+  });
+
+  for (const tabBtn of /** @type {NodeListOf<HTMLElement>} */ (
+    document.querySelectorAll("[data-workspace-tab]")
+  )) {
+    tabBtn.addEventListener("click", () => {
+      const targetTab = tabBtn.dataset.workspaceTab === "tools" ? "tools" : "overview";
+      setWorkspaceTab(targetTab);
+      if (targetTab === "tools") {
+        void ensureActiveStudyTool();
+      }
+    });
+  }
+
+  // Topic search & Study Sheet shortcut
   els.topicSearchInput?.addEventListener("input", () => {
     state.topicSearchQuery = els.topicSearchInput.value || "";
     renderTopicList();
@@ -173,8 +199,10 @@ export function initEvents() {
   });
 
   // Topic & practice test dialog triggers
-  els.newTopicBtn.addEventListener("click", () => openTopicDialog("create"));
-  els.newTestBtn.addEventListener("click", () => openPracticeTestDialog(""));
+  els.newTopicBtn?.addEventListener("click", () => openTopicDialog("create"));
+  els.topbarNewTopicBtn?.addEventListener("click", () => openTopicDialog("create"));
+  els.emptyNewTopicBtn?.addEventListener("click", () => openTopicDialog("create"));
+  els.newTestBtn?.addEventListener("click", () => openPracticeTestDialog(""));
   els.practiceTestDialog.addEventListener("close", async () => {
     const action = els.practiceTestDialog.returnValue;
     els.practiceTestDialog.returnValue = "";
@@ -186,11 +214,6 @@ export function initEvents() {
       focus: els.testFocusInput.value.trim(),
     });
   });
-  els.mobileNewTopicBtn.addEventListener("click", () => {
-    setDrawerOpen(false);
-    openTopicDialog("create");
-  });
-  els.emptyNewTopicBtn.addEventListener("click", () => openTopicDialog("create"));
 
   // Current topic overflow menu (shared toolbox-ui action menu)
   wireStaticActionMenuButton(
@@ -199,12 +222,9 @@ export function initEvents() {
       /** @type {import("toolbox-ui").ActionMenuItem[]} */
       const items = [
         {
-          label: "Rename topic",
+          label: "Edit / Rename",
           icon: "edit",
-          onSelect: () => {
-            setDrawerOpen(false);
-            openTopicDialog("rename");
-          },
+          onSelect: () => openTopicDialog("rename", state.activeTopic),
         },
         {
           label: "Export transcript (.md)",
@@ -213,16 +233,12 @@ export function initEvents() {
             ? `/api/topics/${encodeURIComponent(state.activeTopicId)}/export?format=md`
             : undefined,
           disabled: !state.activeTopicId,
-          onSelect: () => {
-            setDrawerOpen(false);
-          },
         },
         {
           label: "Print transcript",
           icon: "external",
           onSelect: () => {
             if (!state.activeTopicId) return;
-            setDrawerOpen(false);
             window.print();
           },
         },
@@ -232,7 +248,6 @@ export function initEvents() {
           icon: "trash",
           tone: "danger",
           onSelect: () => {
-            setDrawerOpen(false);
             void deleteTopicById(state.activeTopicId, state.activeTopic?.title);
           },
         },
@@ -339,7 +354,7 @@ export function initEvents() {
     "Study tool actions",
   );
 
-  // Topic bar controls (level, tutor mode)
+  // Tutor bar controls (level, tutor mode)
   els.levelSelect.addEventListener("change", async () => {
     const level = els.levelSelect.value;
     state.defaultLevel = level;
@@ -353,10 +368,8 @@ export function initEvents() {
       const listed = state.topics.find((t) => t.id === res.topic.id);
       if (listed) listed.level = res.topic.level;
       renderTopicList();
-      const label = els.levelSelect.selectedOptions[0]?.textContent || level;
-      showToast(`Level set to ${label}`);
     } catch (err) {
-      showToast(err.message || "Failed to update level.");
+      showToast(err.message || "Failed to update level.", { tone: "danger" });
     }
   });
 
@@ -381,12 +394,6 @@ export function initEvents() {
         });
         state.activeTopic = res.topic;
         syncTutorModeControls();
-        showToast(
-          nextMode === "coach"
-            ? "Coach mode — guides one step at a time"
-            : "Explain mode — direct worked steps",
-          { durationMs: 2600 },
-        );
       } catch (err) {
         if (state.activeTopic) state.activeTopic.tutor_mode = prevMode;
         state.defaultTutorMode = prevMode;
@@ -452,7 +459,6 @@ export function initEvents() {
       const pos = start + insert.length;
       els.promptInput.selectionStart = els.promptInput.selectionEnd = pos;
       composerCtrl.resize();
-      showToast("Formatted pasted table as Markdown", { tone: "ok", durationMs: 2600 });
     },
   });
 
@@ -523,17 +529,17 @@ export function initEvents() {
     if (!state.activeTopicId) return;
     try {
       await api(`/api/topics/${state.activeTopicId}/cancel`, { method: "POST" });
-      if (state.bgRunning) {
-        showToast("Stopping background turn…");
+      if (state.bgRunning && els.bgRunningText) {
+        els.bgRunningText.textContent = "Stopping…";
       }
     } catch (err) {
-      showToast(err.message || "Failed to stop turn.");
+      showToast(err.message || "Failed to stop turn.", { tone: "danger" });
     }
   });
 
   els.cameraBtn.addEventListener("click", () => els.cameraInput.click());
   els.attachBtn.addEventListener("click", () => els.fileInput.click());
-  els.sidebarUploadBtn.addEventListener("click", () => els.fileInput.click());
+  els.overviewUploadBtn?.addEventListener("click", () => els.fileInput.click());
 
   els.cameraInput.addEventListener("change", async () => {
     await uploadFileList(els.cameraInput.files);
@@ -546,7 +552,7 @@ export function initEvents() {
   });
 
   let composerDragDepth = 0;
-  const dropTarget = els.chatPane || els.composer;
+  const dropTarget = els.advisorPane || els.composer;
   if (dropTarget) {
     dropTarget.addEventListener("dragenter", (e) => {
       if (!e.dataTransfer?.types?.includes("Files")) return;
@@ -575,6 +581,24 @@ export function initEvents() {
     });
   }
 
+  // Drag-and-drop directly onto Overview Files card
+  if (els.overviewFilesSection) {
+    els.overviewFilesSection.addEventListener("dragover", (e) => {
+      if (!e.dataTransfer?.types?.includes("Files")) return;
+      e.preventDefault();
+      els.overviewFilesSection.classList.add("drag-over");
+    });
+    els.overviewFilesSection.addEventListener("dragleave", () => {
+      els.overviewFilesSection.classList.remove("drag-over");
+    });
+    els.overviewFilesSection.addEventListener("drop", async (e) => {
+      els.overviewFilesSection.classList.remove("drag-over");
+      if (!e.dataTransfer?.files?.length) return;
+      e.preventDefault();
+      await uploadFileList(e.dataTransfer.files);
+    });
+  }
+
   // Starter cards
   for (const card of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".starter-card"))) {
     card.addEventListener("click", () => {
@@ -583,21 +607,7 @@ export function initEvents() {
     });
   }
 
-  // Artifact pane controls & topic export/print
-  els.artifactExpandBtn.addEventListener("click", () => {
-    const next = !els.appShell.classList.contains("artifact-expanded");
-    setArtifactExpanded(next);
-  });
-
-  els.openStudyToolsBtn?.addEventListener("click", () => {
-    setArtifactPaneCollapsed(false);
-  });
-
-  els.artifactCollapseBtn?.addEventListener("click", () => {
-    setArtifactExpanded(false);
-    setArtifactPaneCollapsed(true);
-  });
-
+  // Print & Study Tool creation controls
   els.artifactPrintBtn?.addEventListener("click", (e) => {
     if (!state.activePreviewPath) return;
     if (state.activePreviewPath === STUDY_SHEET_PATH) {
@@ -637,7 +647,6 @@ export function initEvents() {
     chipBtn.addEventListener("click", async () => {
       if (!state.activeTopicId) return;
       closePopover(els.newArtifactPopover);
-      setDrawerOpen(false);
       const tool = chipBtn.dataset.createTool;
       if (tool === "practice-test") {
         openPracticeTestDialog("");
@@ -645,14 +654,13 @@ export function initEvents() {
       }
       const prompt = ARTIFACT_CREATE_PROMPTS[tool];
       if (!prompt) return;
+      openTutorChat();
       if (state.turns.length === 0 && state.uploads.length === 0) {
         els.promptInput.value = prompt;
-        setMobileView("chat");
         focusIfFinePointer(els.promptInput);
         showToast("Add topic details or press Enter to generate");
         return;
       }
-      setMobileView("chat");
       await sendPrompt(prompt);
     });
   }
@@ -664,11 +672,8 @@ export function initEvents() {
     if (!state.pendingAttachments.includes(fname)) {
       state.pendingAttachments.push(fname);
       renderPendingAttachments();
-      showToast(`Attached "${fname}" to chat`, { tone: "ok", durationMs: 2600 });
-    } else {
-      showToast(`"${fname}" is already attached`, { durationMs: 2000 });
     }
-    setMobileView("chat");
+    openTutorChat();
     focusIfFinePointer(els.promptInput);
   });
 
@@ -699,7 +704,7 @@ export function initEvents() {
     if (opened) setMobileView("artifact");
   });
 
-  // Hash / history navigation
+  // Hash / history navigation (Master Hub <-> Detail Topic <-> Study Tool)
   let lastNavUrl = "";
   let navDedupeTimer = 0;
   const onHistoryNav = async () => {
@@ -712,17 +717,24 @@ export function initEvents() {
     }, 0);
     if (!state.user) return;
     const hash = readHashState();
-    if (hash.topic && hash.topic !== state.activeTopicId && state.topics.some((t) => t.id === hash.topic)) {
+    if (!hash.topic) {
+      if (state.activeTopicId) {
+        const left = await leaveTopicToHub({ pushHistory: false });
+        if (!left) syncUrlHash({ replace: true });
+      }
+      return;
+    }
+    if (hash.topic !== state.activeTopicId && state.topics.some((t) => t.id === hash.topic)) {
       const switched = await selectTopic(hash.topic, { initialPreview: hash.preview || "", pushHistory: false });
       if (switched && hash.turn) {
-        setMobileView("chat");
+        openTutorChat();
         scrollToAndHighlightTurn(hash.turn);
       }
       return;
     }
     if (hash.topic === state.activeTopicId) {
       if (hash.turn) {
-        setMobileView("chat");
+        openTutorChat();
         scrollToAndHighlightTurn(hash.turn);
       }
       if (hash.preview && hash.preview !== state.activePreviewPath) {
@@ -753,12 +765,10 @@ export function initEvents() {
         if (els.studySheetView) els.studySheetView.hidden = true;
         els.artifactEmpty.hidden = false;
         if (els.artifactPrintBtn) els.artifactPrintBtn.hidden = true;
-        els.artifactExpandBtn.hidden = true;
         els.artifactReloadBtn.hidden = true;
         syncUploadPreviewActions();
         syncArtifactMobileHeader();
-        setArtifactExpanded(false);
-        setArtifactPaneCollapsed(true);
+        setWorkspaceTab("overview");
       }
     }
   };
@@ -904,15 +914,9 @@ export function initEvents() {
     const prompt = String(event.data.prompt || "").trim();
     if (!prompt || prompt.length > 4000) return;
     setArtifactExpanded(false);
-    setMobileView("chat");
-    showToast("Follow-up sent from study tool to Chat");
+    openTutorChat();
     sendPrompt(prompt, { fromArtifact: true });
   });
-
-  // Mobile panel tabs
-  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-mobile-panel]"))) {
-    btn.addEventListener("click", () => setMobileView(btn.dataset.mobilePanel));
-  }
 
   // Timezone cookie sync on focus
   document.addEventListener("visibilitychange", () => {

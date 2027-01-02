@@ -26,8 +26,8 @@
   <script id="studio-boot" type="application/json">__STUDIO_BOOT_JSON__</script>
 
   <!-- Sign-in Gate -->
-  <main id="auth-view" class="auth-gate" hidden>
-    <section class="auth-card">
+  <section id="auth-view" class="auth-gate" aria-label="Sign in" hidden>
+    <div class="auth-card">
       <div class="brand-mark-lg" aria-hidden="true">
         <img src="/static/icon.svg" alt="" width="48" height="48">
       </div>
@@ -35,32 +35,32 @@
       <p class="auth-sub muted">Coursework tutoring, photo-graded practice tests, and interactive study tools.</p>
       <div id="google-signin-slot" class="google-slot"></div>
       <p id="auth-error" class="error-banner" role="alert" hidden></p>
-    </section>
-  </main>
+    </div>
+  </section>
 
   <!-- Main Workspace -->
   <div id="app-shell" class="app-shell" hidden>
     <header class="topbar no-print">
       <div class="topbar-left">
         <button
-          id="sidebar-toggle-btn"
+          id="toggle-advisor-btn"
           type="button"
-          class="btn-icon sidebar-toggle-btn"
-          aria-label="Toggle topics sidebar"
-          aria-expanded="true"
-          title="Toggle sidebar (Ctrl/Cmd+B)"
+          class="btn-icon advisor-toggle-btn"
+          aria-expanded="false"
+          aria-label="Toggle AI Tutor"
+          title="AI Tutor (Ctrl/Cmd+. or A)"
+          hidden
         >
-          <tb-icon name="sidebar" size="md"></tb-icon>
+          <tb-icon name="robot" size="lg"></tb-icon>
         </button>
         <span class="brand-title">Study Studio</span>
-        <span id="active-topic-title" class="topbar-topic"></span>
       </div>
 
       <div class="topbar-right">
         <button
-          id="mobile-new-topic-btn"
+          id="topbar-new-topic-btn"
           type="button"
-          class="btn-icon topbar-add-btn mobile-only"
+          class="btn-icon topbar-add-btn"
           aria-label="New Topic"
           title="New Topic"
         >
@@ -70,205 +70,39 @@
       </div>
     </header>
 
-    <nav class="mobile-tabs mobile-only no-print" aria-label="Workspace panels">
-      <button type="button" class="tab-btn active" data-mobile-panel="chat" aria-current="page">
-        <span>Chat</span>
-      </button>
-      <button type="button" class="tab-btn" data-mobile-panel="artifact">
-        <span>Study Tool</span>
-        <span id="mobile-artifact-count" class="tb-count" hidden><span>0</span></span>
-      </button>
-      <button type="button" class="tab-btn" data-mobile-panel="files">
-        <span>Overview</span>
-        <span id="mobile-files-count" class="tb-count" hidden><span>0</span></span>
-      </button>
-    </nav>
-
-    <div class="workspace artifact-collapsed" data-mobile-view="chat">
-      <!-- Left Sidebar -->
-      <aside id="sidebar" class="sidebar studio-sidebar tb-panel-swap no-print" aria-label="Topics and files">
-        <div class="sidebar-header">
-          <button id="new-topic-btn" type="button" class="btn btn-primary full-width">
-            <tb-icon name="plus" size="sm"></tb-icon>
-            <span>New Topic</span>
-          </button>
-          <button id="drawer-close" type="button" class="btn-icon tablet-drawer-only" aria-label="Close topics">
+    <div id="workspace-layout" class="workspace-layout advisor-collapsed">
+      <!-- Left Pane: Universal [Robot] AI Tutor Chat -->
+      <aside id="advisor-pane" class="advisor-pane study-tutor-pane" aria-label="AI Tutor Chat">
+        <div class="advisor-head study-tutor-head no-print">
+          <span class="advisor-head-title">
+            <tb-icon name="robot" size="md"></tb-icon>
+            <span>AI Tutor</span>
+          </span>
+          <button
+            id="advisor-close-btn"
+            type="button"
+            class="btn-icon"
+            aria-label="Close AI Tutor"
+            title="Close AI Tutor"
+          >
             <tb-icon name="close"></tb-icon>
           </button>
         </div>
 
-        <section id="sidebar-topics-section" class="sidebar-section">
-          <h2 class="section-label">Topics</h2>
-          <div class="topic-search-wrap">
-            <label for="topic-search-input" class="visually-hidden">Search topics, messages, and files</label>
-            <input
-              id="topic-search-input"
-              type="search"
-              class="topic-search-input"
-              placeholder="Search topics, Q&amp;As, files…"
-              autocomplete="off"
-              data-1p-ignore="true"
-              data-lpignore="true"
-              data-bwignore="true"
-              data-form-type="other"
-            >
-          </div>
-          <div id="topic-level-filters" class="tb-chip-bar topic-level-filters" role="group" aria-label="Filter topics" hidden></div>
-          <ul id="topic-list" class="topic-list"></ul>
-          <div id="search-results-panel" class="search-results-panel" aria-live="polite" hidden></div>
-        </section>
-
-        <div id="sidebar-active-topic-group" class="sidebar-topic-group" hidden>
-          <div class="sidebar-topic-group-header">
-            <div class="sidebar-topic-title-row">
-              <div class="sidebar-topic-title-copy">
-                <span class="sidebar-topic-group-kicker">Current Topic</span>
-                <strong id="sidebar-active-topic-name" class="sidebar-topic-group-name"></strong>
-              </div>
-              <button
-                id="topic-actions-btn"
-                type="button"
-                class="btn-icon btn-icon-ghost tb-row-more-btn topic-actions-btn"
-                aria-haspopup="menu"
-                aria-expanded="false"
-                aria-label="Topic actions"
-                title="Topic actions"
-              >
-                <tb-icon name="more" size="md"></tb-icon>
-              </button>
-            </div>
-            <p id="sidebar-active-topic-desc" class="sidebar-topic-group-desc" hidden></p>
-          </div>
-
-          <details id="topic-notes-disclosure" class="tb-disclosure topic-notes-disclosure">
-            <summary>
-              <span class="topic-notes-summary-label truncate">Tutor Rules &amp; Rubric</span>
-              <span id="topic-notes-badge" class="tb-badge tb-badge-accent" hidden>Active</span>
-            </summary>
-            <form id="topic-notes-form" class="topic-notes-body" autocomplete="off">
-              <label for="topic-notes-input" class="visually-hidden">Per-topic tutor rules and rubric</label>
-              <textarea
-                id="topic-notes-input"
-                class="topic-notes-input"
-                rows="4"
-                maxlength="8000"
-                placeholder="Teacher rubric, calculator rules, or focus…"
-                autocomplete="off"
-                data-1p-ignore="true"
-                data-lpignore="true"
-                data-bwignore="true"
-                data-form-type="other"
-              ></textarea>
-              <div class="topic-notes-foot">
-                <span id="topic-notes-status" class="topic-notes-status" role="status" aria-live="polite"></span>
-                <div class="topic-notes-actions">
-                  <button id="topic-notes-clear-btn" type="button" class="btn btn-ghost btn-sm" hidden><span>Clear</span></button>
-                  <button id="topic-notes-save-btn" type="submit" class="btn btn-primary btn-sm"><span>Save Rules</span></button>
-                </div>
-              </div>
-            </form>
-          </details>
-
-          <section id="sidebar-review-section" class="sidebar-section" hidden>
-            <h2 class="section-label">Review</h2>
-            <div id="sidebar-review-list" class="sidebar-review-list"></div>
-          </section>
-
-          <section id="sidebar-tests-section" class="sidebar-section">
-            <div class="section-row">
-              <h2 class="section-label">Practice Tests</h2>
-              <button id="new-test-btn" type="button" class="text-btn">+ New Test</button>
-            </div>
-            <div id="sidebar-test-mastery" class="test-mastery-strip" hidden></div>
-            <ul id="sidebar-test-list" class="artifact-sidebar-list"></ul>
-          </section>
-
-          <section id="sidebar-artifacts-section" class="sidebar-section">
-            <div class="section-row">
-              <h2 class="section-label">Artifacts</h2>
-              <button id="new-artifact-btn" type="button" class="text-btn" popovertarget="new-artifact-popover">+ New</button>
-            </div>
-            <div id="new-artifact-popover" class="study-popover new-artifact-popover" popover="auto" aria-label="Create study artifact">
-              <div class="study-popover-header">Create Study Tool</div>
-              <div class="new-artifact-list">
-                <button type="button" class="new-artifact-option" data-create-tool="formula-sheet">
-                  <strong>Formula / Cheat Sheet</strong>
-                  <span>Compact printable reference of key formulas &amp; rules</span>
-                </button>
-                <button type="button" class="new-artifact-option" data-create-tool="study-guide">
-                  <strong>Study Guide</strong>
-                  <span>Structured summary, worked examples &amp; self-checks</span>
-                </button>
-                <button type="button" class="new-artifact-option" data-create-tool="visualizer">
-                  <strong>Visualizer</strong>
-                  <span>Interactive graph or formula explorer</span>
-                </button>
-              </div>
-            </div>
-            <ul id="sidebar-artifact-list" class="artifact-sidebar-list"></ul>
-          </section>
-
-          <section id="sidebar-files-section" class="sidebar-section">
-            <div class="section-row">
-              <h2 class="section-label">Files</h2>
-              <button id="sidebar-upload-btn" type="button" class="text-btn">+ Upload</button>
-            </div>
-            <ul id="upload-list" class="upload-list"></ul>
-          </section>
-        </div>
-
-        <section id="quota-meter" class="quota-meter" aria-label="Monthly quota" hidden>
-          <div class="quota-meter-row">
-            <span id="quota-meter-label" class="quota-meter-label">Monthly usage</span>
-            <span id="quota-meter-value" class="quota-meter-value num"></span>
-          </div>
-          <div id="quota-bar-track" class="quota-bar-track" hidden>
-            <div id="quota-bar-fill" class="quota-bar-fill"></div>
-          </div>
-        </section>
-      </aside>
-
-      <!-- Center Chat Pane -->
-      <main class="chat-pane tb-panel-swap">
-        <div id="topic-bar" class="topic-bar no-print" hidden>
-          <div class="topic-controls">
-            <label class="inline-control" for="level-select">
-              <span class="control-label">Level</span>
-              <select id="level-select" aria-label="Study level">
-                <option value="college">College</option>
-              </select>
-            </label>
-            <div id="tutor-mode-switch" class="tb-segmented tutor-mode-switch" role="group" aria-label="Tutor mode">
-              <button id="tutor-mode-explain" type="button" data-tutor-mode="explain" aria-pressed="true"><span>Explain</span></button>
-              <button id="tutor-mode-coach" type="button" data-tutor-mode="coach" data-ai="true" aria-pressed="false"><span>Coach</span></button>
-            </div>
-          </div>
-          <div class="topic-bar-right">
-            <button
-              id="open-study-sheet-btn"
-              type="button"
-              class="btn btn-ghost btn-sm pinned-turns-btn"
-              aria-label="Open Study Sheet"
-              title="Open Cornell Study Sheet with pinned explanations and Error Log rules"
-              hidden
-            >
-              <tb-icon name="pin" size="sm"></tb-icon>
-              <span class="pinned-btn-text"><span class="pinned-btn-label">Study Sheet </span><span class="pinned-btn-parens">(</span><span id="pinned-turns-count" class="num">0</span><span class="pinned-btn-parens">)</span></span>
-            </button>
-            <button id="open-study-tools-btn" type="button" class="btn btn-ghost btn-sm desktop-only open-tools-btn">
-              <span>Study Tools</span>
-              <tb-icon name="chevron-right" size="sm"></tb-icon>
-            </button>
+        <div id="topic-bar" class="study-tutor-controls-bar no-print">
+          <label class="inline-control" for="level-select">
+            <span class="control-label">Level</span>
+            <select id="level-select" aria-label="Study level">
+              <option value="college">College</option>
+            </select>
+          </label>
+          <div id="tutor-mode-switch" class="tb-segmented tutor-mode-switch" role="group" aria-label="Tutor mode">
+            <button id="tutor-mode-explain" type="button" data-tutor-mode="explain" aria-pressed="true"><span>Explain</span></button>
+            <button id="tutor-mode-coach" type="button" data-tutor-mode="coach" data-ai="true" aria-pressed="false"><span>Coach</span></button>
           </div>
         </div>
 
-        <div id="empty-state" class="empty-state">
-          <h2>Start a topic</h2>
-          <p>Ask a question or attach a photo or PDF below to start a topic.</p>
-          <button id="empty-new-topic-btn" type="button" class="btn btn-secondary"><span>New Topic with Notes…</span></button>
-        </div>
-
-        <div id="chat-scroll" class="chat-scroll" hidden>
+        <div id="chat-scroll" class="chat-scroll">
           <div class="chat-thread">
             <div id="starter-cards" class="starter-cards" hidden>
               <button type="button" class="starter-card" data-prompt="Review the uploaded exam/problem photos with me. Explain the exact concepts I missed step by step, then build an interactive review artifact with targeted practice problems.">
@@ -354,109 +188,391 @@
             </div>
           </div>
         </form>
-      </main>
+      </aside>
 
       <div
         id="pane-resizer"
         class="pane-resizer no-print"
         role="separator"
         aria-orientation="vertical"
-        aria-label="Resize chat and study tool panes"
-        aria-valuemin="32"
-        aria-valuemax="68"
-        aria-valuenow="50"
+        aria-label="Resize AI Tutor and study workspace panes"
         tabindex="0"
         title="Drag to resize · Double-click to reset · Arrow keys adjust"
       ></div>
+      <div id="drawer-scrim" class="drawer-scrim no-print" hidden></div>
 
-      <!-- Right Artifact & File Preview Pane -->
-      <section class="artifact-pane studio-right-pane tb-panel-swap no-print" aria-label="Study artifact preview">
-        <div class="artifact-header">
-          <div id="artifact-tabs" class="artifact-tabs"></div>
-          <button
-            id="artifact-switcher-btn"
-            type="button"
-            class="artifact-switcher-btn mobile-only"
-            aria-label="Switch study tool"
+      <!-- Main Workspace -->
+      <main id="workspace-main" class="workspace-main" tabindex="-1">
+        <!-- View A: Topics Hub (Master) -->
+        <section id="topics-hub-view" class="hub-view tb-panel-swap" aria-label="Topics">
+          <div class="hub-container">
+            <div id="hub-toolbar" class="hub-toolbar">
+              <div class="hub-toolbar-row">
+                <div class="topic-search-wrap">
+                  <label for="topic-search-input" class="visually-hidden">Search topics, messages, and files</label>
+                  <input
+                    id="topic-search-input"
+                    type="search"
+                    class="topic-search-input"
+                    placeholder="Search topics, Q&amp;As, files…"
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  >
+                </div>
+                <button id="new-topic-btn" type="button" class="btn btn-primary hub-new-btn">
+                  <tb-icon name="plus" size="sm"></tb-icon>
+                  <span>New Topic</span>
+                </button>
+              </div>
+              <div id="topic-level-filters" class="tb-chip-bar topic-level-filters" role="group" aria-label="Filter topics" hidden></div>
+            </div>
+
+            <div id="search-results-panel" class="search-results-panel" aria-live="polite" hidden></div>
+
+            <div id="empty-state" class="card empty-state" hidden>
+              <h2>Start a topic</h2>
+              <p>Create a topic for tutoring, practice tests, and study tools.</p>
+              <button id="empty-new-topic-btn" type="button" class="btn btn-primary">
+                <tb-icon name="plus" size="sm"></tb-icon>
+                <span>New Topic</span>
+              </button>
+            </div>
+
+            <ul id="topic-list" class="topics-grid"></ul>
+
+            <section id="hub-quota-meter" class="quota-meter hub-quota-meter" data-quota-meter aria-label="Monthly quota" hidden>
+              <div class="quota-meter-row">
+                <span class="quota-meter-label" data-quota-label>Monthly usage</span>
+                <span class="quota-meter-value num" data-quota-value></span>
+              </div>
+              <div class="quota-bar-track" data-quota-track hidden>
+                <div class="quota-bar-fill" data-quota-fill></div>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <!-- View B: Active Topic Workspace (Detail) -->
+        <section id="topic-workspace-view" class="topic-workspace-view tb-panel-swap" aria-label="Active topic workspace" hidden>
+          <header class="topic-context-bar no-print">
+            <div class="topic-context-left">
+              <button
+                id="back-to-topics-btn"
+                type="button"
+                class="btn btn-secondary btn-sm back-topics-btn"
+                aria-label="Back to Topics"
+              >
+                <tb-icon name="arrow-left" size="sm"></tb-icon>
+                <span>Topics</span>
+              </button>
+              <h1 id="active-topic-title" class="topic-context-title"></h1>
+            </div>
+            <div class="topic-context-right">
+              <button
+                id="open-study-sheet-btn"
+                type="button"
+                class="btn btn-ghost btn-sm pinned-turns-btn"
+                aria-label="Open Study Sheet"
+                title="Open Cornell Study Sheet with pinned explanations and Error Log rules"
+                hidden
+              >
+                <tb-icon name="pin" size="sm"></tb-icon>
+                <span class="pinned-btn-text"><span class="pinned-btn-label">Study Sheet </span><span class="pinned-btn-parens">(</span><span id="pinned-turns-count" class="num">0</span><span class="pinned-btn-parens">)</span></span>
+              </button>
+              <button
+                id="topic-actions-btn"
+                type="button"
+                class="btn-icon btn-icon-ghost tb-row-more-btn topic-actions-btn"
+                aria-haspopup="menu"
+                aria-expanded="false"
+                aria-label="Topic actions"
+                title="Topic actions"
+              >
+                <tb-icon name="more" size="md"></tb-icon>
+              </button>
+            </div>
+          </header>
+
+          <!-- Desktop Workspace Tabs (> 960px) -->
+          <div class="tabs-bar-wrap workspace-tabs-wrap desktop-only no-print">
+            <nav class="tabs-bar workspace-tabs-bar" role="tablist" aria-label="Topic sections">
+              <button
+                id="workspace-tab-overview"
+                type="button"
+                role="tab"
+                class="tab-btn active"
+                data-workspace-tab="overview"
+                aria-selected="true"
+                aria-controls="topic-overview-panel"
+              >
+                <span>Overview</span>
+              </button>
+              <button
+                id="workspace-tab-tools"
+                type="button"
+                role="tab"
+                class="tab-btn"
+                data-workspace-tab="tools"
+                aria-selected="false"
+                aria-controls="topic-tools-panel"
+              >
+                <span>Study Tools</span>
+                <span id="workspace-tools-count" class="tb-count" hidden><span>0</span></span>
+              </button>
+            </nav>
+          </div>
+
+          <!-- Workspace Panel 1: Topic Overview -->
+          <section
+            id="topic-overview-panel"
+            class="topic-overview-panel tb-panel-swap no-print"
+            role="tabpanel"
+            aria-labelledby="workspace-tab-overview"
           >
-            <span id="artifact-switcher-label" class="artifact-switcher-label">Study Tools</span>
-            <tb-icon name="chevron-down" size="sm"></tb-icon>
-          </button>
-          <div class="artifact-actions">
-            <button id="artifact-attach-btn" type="button" class="btn btn-ghost btn-sm" title="Attach this uploaded file to your next chat message" hidden><span>Attach to Chat</span></button>
-            <a id="artifact-download-btn" class="btn btn-ghost btn-sm" download hidden><span>Download</span></a>
-            <button id="artifact-print-btn" type="button" class="btn btn-ghost btn-sm" title="Print current study tool" hidden><span>Print</span></button>
-            <div id="practice-print-popover" class="study-popover practice-print-popover" popover="auto" aria-label="Print practice test options">
-              <div class="study-popover-header">Print Practice Test</div>
-              <div class="new-artifact-list">
-                <button type="button" class="new-artifact-option" data-print-test-mode="worksheet">
-                  <strong>Blank Paper Worksheet</strong>
-                  <span>Clean exam sheet with write-in space</span>
+            <div class="overview-container">
+              <div class="overview-top-stack">
+                <p id="topic-overview-desc" class="topic-overview-desc" hidden></p>
+
+                <details id="topic-notes-disclosure" class="tb-disclosure topic-notes-disclosure">
+                  <summary>
+                    <span class="topic-notes-summary-label truncate">Tutor Rules &amp; Rubric</span>
+                    <span id="topic-notes-badge" class="tb-badge tb-badge-accent" hidden>Active</span>
+                  </summary>
+                  <form id="topic-notes-form" class="topic-notes-body" autocomplete="off">
+                    <label for="topic-notes-input" class="visually-hidden">Per-topic tutor rules and rubric</label>
+                    <textarea
+                      id="topic-notes-input"
+                      class="topic-notes-input"
+                      rows="4"
+                      maxlength="8000"
+                      placeholder="Teacher rubric, calculator rules, or focus…"
+                      autocomplete="off"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-bwignore="true"
+                      data-form-type="other"
+                    ></textarea>
+                    <div class="topic-notes-foot">
+                      <span id="topic-notes-status" class="topic-notes-status" role="status" aria-live="polite"></span>
+                      <div class="topic-notes-actions">
+                        <button id="topic-notes-clear-btn" type="button" class="btn btn-ghost btn-sm" hidden><span>Clear</span></button>
+                        <button id="topic-notes-save-btn" type="submit" class="btn btn-primary btn-sm"><span>Save Rules</span></button>
+                      </div>
+                    </div>
+                  </form>
+                </details>
+              </div>
+
+              <div class="overview-grid">
+                <section id="overview-review-section" class="card overview-card" hidden>
+                  <div class="section-row">
+                    <h2 class="section-label">Review</h2>
+                  </div>
+                  <div id="overview-review-list" class="overview-review-list"></div>
+                </section>
+
+                <section id="overview-tests-section" class="card overview-card">
+                  <div class="section-row">
+                    <h2 class="section-label">Practice Tests</h2>
+                    <button id="new-test-btn" type="button" class="text-btn">+ New Test</button>
+                  </div>
+                  <div id="overview-test-mastery" class="test-mastery-strip" hidden></div>
+                  <ul id="overview-test-list" class="artifact-sidebar-list"></ul>
+                </section>
+
+                <section id="overview-artifacts-section" class="card overview-card">
+                  <div class="section-row">
+                    <h2 class="section-label">Artifacts</h2>
+                    <button id="new-artifact-btn" type="button" class="text-btn" popovertarget="new-artifact-popover">+ New</button>
+                  </div>
+                  <div id="new-artifact-popover" class="study-popover new-artifact-popover" popover="auto" aria-label="Create study artifact">
+                    <div class="study-popover-header">Create Study Tool</div>
+                    <div class="new-artifact-list">
+                      <button type="button" class="new-artifact-option" data-create-tool="formula-sheet">
+                        <strong>Formula / Cheat Sheet</strong>
+                        <span>Compact printable reference of key formulas &amp; rules</span>
+                      </button>
+                      <button type="button" class="new-artifact-option" data-create-tool="study-guide">
+                        <strong>Study Guide</strong>
+                        <span>Structured summary, worked examples &amp; self-checks</span>
+                      </button>
+                      <button type="button" class="new-artifact-option" data-create-tool="visualizer">
+                        <strong>Visualizer</strong>
+                        <span>Interactive graph or formula explorer</span>
+                      </button>
+                    </div>
+                  </div>
+                  <ul id="overview-artifact-list" class="artifact-sidebar-list"></ul>
+                </section>
+
+                <section id="overview-files-section" class="card overview-card">
+                  <div class="section-row">
+                    <h2 class="section-label">Files</h2>
+                    <button id="overview-upload-btn" type="button" class="text-btn">+ Upload</button>
+                  </div>
+                  <ul id="upload-list" class="upload-list"></ul>
+                </section>
+              </div>
+
+              <section id="quota-meter" class="quota-meter overview-quota-meter" data-quota-meter aria-label="Monthly quota" hidden>
+                <div class="quota-meter-row">
+                  <span id="quota-meter-label" class="quota-meter-label" data-quota-label>Monthly usage</span>
+                  <span id="quota-meter-value" class="quota-meter-value num" data-quota-value></span>
+                </div>
+                <div id="quota-bar-track" class="quota-bar-track" data-quota-track hidden>
+                  <div id="quota-bar-fill" class="quota-bar-fill" data-quota-fill></div>
+                </div>
+              </section>
+            </div>
+          </section>
+
+          <!-- Workspace Panel 2: Study Tools (Multi-Tab Preview Shell) -->
+          <section
+            id="topic-tools-panel"
+            class="artifact-pane topic-tools-panel tb-panel-swap"
+            role="tabpanel"
+            aria-labelledby="workspace-tab-tools"
+            aria-label="Study tools preview"
+            hidden
+          >
+            <div class="artifact-header no-print">
+              <div id="artifact-tabs-shell" class="artifact-tabs-shell">
+                <button
+                  id="artifact-tabs-prev"
+                  type="button"
+                  class="btn-icon btn-icon-ghost artifact-tabs-nav artifact-tabs-prev"
+                  aria-label="Scroll study tool tabs left"
+                  title="Scroll tabs left"
+                  hidden
+                >
+                  <tb-icon name="chevron-right" size="sm"></tb-icon>
                 </button>
-                <button type="button" class="new-artifact-option" data-print-test-mode="worksheet-key">
-                  <strong>Worksheet + Answer Key</strong>
-                  <span>Blank exam + detachable answer key page</span>
+                <div id="artifact-tabs" class="artifact-tabs" role="tablist" aria-label="Study tools"></div>
+                <button
+                  id="artifact-tabs-next"
+                  type="button"
+                  class="btn-icon btn-icon-ghost artifact-tabs-nav artifact-tabs-next"
+                  aria-label="Scroll study tool tabs right"
+                  title="Scroll tabs right"
+                  hidden
+                >
+                  <tb-icon name="chevron-right" size="sm"></tb-icon>
                 </button>
-                <button id="print-graded-report-btn" type="button" class="new-artifact-option" data-print-test-mode="graded" hidden>
-                  <strong>Graded Report</strong>
-                  <span>Your answers, score &amp; tutor feedback</span>
+                <button
+                  id="artifact-tabs-menu-btn"
+                  type="button"
+                  class="btn-icon btn-icon-ghost artifact-tabs-menu-btn"
+                  aria-haspopup="menu"
+                  aria-expanded="false"
+                  aria-label="All study tools"
+                  title="All study tools"
+                  hidden
+                >
+                  <tb-icon name="chevron-down" size="sm"></tb-icon>
+                </button>
+              </div>
+              <button
+                id="artifact-switcher-btn"
+                type="button"
+                class="artifact-switcher-btn mobile-only"
+                aria-label="Switch study tool"
+              >
+                <span id="artifact-switcher-label" class="artifact-switcher-label">Study Tools</span>
+                <tb-icon name="chevron-down" size="sm"></tb-icon>
+              </button>
+              <div class="artifact-actions">
+                <button id="artifact-attach-btn" type="button" class="btn btn-ghost btn-sm" title="Attach this uploaded file to your next chat message" hidden><span>Attach to Chat</span></button>
+                <a id="artifact-download-btn" class="btn btn-ghost btn-sm" download hidden><span>Download</span></a>
+                <button id="artifact-print-btn" type="button" class="btn btn-ghost btn-sm" title="Print current study tool" hidden><span>Print</span></button>
+                <div id="practice-print-popover" class="study-popover practice-print-popover" popover="auto" aria-label="Print practice test options">
+                  <div class="study-popover-header">Print Practice Test</div>
+                  <div class="new-artifact-list">
+                    <button type="button" class="new-artifact-option" data-print-test-mode="worksheet">
+                      <strong>Blank Paper Worksheet</strong>
+                      <span>Clean exam sheet with write-in space</span>
+                    </button>
+                    <button type="button" class="new-artifact-option" data-print-test-mode="worksheet-key">
+                      <strong>Worksheet + Answer Key</strong>
+                      <span>Blank exam + detachable answer key page</span>
+                    </button>
+                    <button id="print-graded-report-btn" type="button" class="new-artifact-option" data-print-test-mode="graded" hidden>
+                      <strong>Graded Report</strong>
+                      <span>Your answers, score &amp; tutor feedback</span>
+                    </button>
+                  </div>
+                </div>
+                <button id="artifact-reload-btn" type="button" class="btn btn-ghost btn-sm" hidden><span>Reload</span></button>
+                <button
+                  id="artifact-more-btn"
+                  type="button"
+                  class="btn-icon btn-icon-ghost tb-row-more-btn artifact-more-btn mobile-only"
+                  aria-haspopup="menu"
+                  aria-expanded="false"
+                  aria-label="Study tool actions"
+                  hidden
+                >
+                  <tb-icon name="more" size="md"></tb-icon>
                 </button>
               </div>
             </div>
-            <button id="artifact-expand-btn" type="button" class="btn btn-ghost btn-sm desktop-only" aria-pressed="false" hidden><span>Expand</span></button>
-            <button id="artifact-reload-btn" type="button" class="btn btn-ghost btn-sm" hidden><span>Reload</span></button>
-            <button id="artifact-collapse-btn" type="button" class="btn btn-ghost btn-sm desktop-only" title="Collapse Study Tool pane"><span>Hide</span></button>
-            <button
-              id="artifact-more-btn"
-              type="button"
-              class="btn-icon btn-icon-ghost tb-row-more-btn artifact-more-btn mobile-only"
-              aria-haspopup="menu"
-              aria-expanded="false"
-              aria-label="Study tool actions"
-              hidden
-            >
-              <tb-icon name="more" size="md"></tb-icon>
-            </button>
-          </div>
-        </div>
-        <div id="artifact-empty" class="artifact-empty">
-          <p>Study tools and file previews appear here.</p>
-          <div id="artifact-create-chips" class="artifact-create-chips" hidden>
-            <span class="artifact-create-kicker">Create from this topic…</span>
-            <div class="artifact-create-grid">
-              <button type="button" class="btn btn-sm btn-ai artifact-chip-btn" data-create-tool="practice-test">
-                <tb-icon name="robot" size="sm"></tb-icon>
-                <span>Practice Test</span>
-              </button>
-              <button type="button" class="btn btn-sm btn-ai artifact-chip-btn" data-create-tool="formula-sheet">
-                <tb-icon name="robot" size="sm"></tb-icon>
-                <span>Formula / Cheat Sheet</span>
-              </button>
-              <button type="button" class="btn btn-sm btn-ai artifact-chip-btn" data-create-tool="study-guide">
-                <tb-icon name="robot" size="sm"></tb-icon>
-                <span>Study Guide</span>
-              </button>
-              <button type="button" class="btn btn-sm btn-ai artifact-chip-btn" data-create-tool="visualizer">
-                <tb-icon name="robot" size="sm"></tb-icon>
-                <span>Visualizer</span>
-              </button>
+            <div id="artifact-empty" class="artifact-empty">
+              <p>Study tools and file previews appear here.</p>
+              <div id="artifact-create-chips" class="artifact-create-chips" hidden>
+                <span class="artifact-create-kicker">Create from this topic…</span>
+                <div class="artifact-create-grid">
+                  <button type="button" class="btn btn-sm btn-ai artifact-chip-btn" data-create-tool="practice-test">
+                    <tb-icon name="robot" size="sm"></tb-icon>
+                    <span>Practice Test</span>
+                  </button>
+                  <button type="button" class="btn btn-sm btn-ai artifact-chip-btn" data-create-tool="formula-sheet">
+                    <tb-icon name="robot" size="sm"></tb-icon>
+                    <span>Formula / Cheat Sheet</span>
+                  </button>
+                  <button type="button" class="btn btn-sm btn-ai artifact-chip-btn" data-create-tool="study-guide">
+                    <tb-icon name="robot" size="sm"></tb-icon>
+                    <span>Study Guide</span>
+                  </button>
+                  <button type="button" class="btn btn-sm btn-ai artifact-chip-btn" data-create-tool="visualizer">
+                    <tb-icon name="robot" size="sm"></tb-icon>
+                    <span>Visualizer</span>
+                  </button>
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
-        <iframe
-          id="artifact-frame"
-          class="artifact-frame"
-          title="Study artifact preview"
-          sandbox="allow-scripts allow-forms allow-modals"
-          referrerpolicy="no-referrer"
-          data-sentry-block
-          hidden
-        ></iframe>
-        <div id="error-log-view" class="native-tool-view" hidden></div>
-        <div id="study-sheet-view" class="native-tool-view" hidden></div>
-      </section>
+            <iframe
+              id="artifact-frame"
+              class="artifact-frame"
+              title="Study artifact preview"
+              sandbox="allow-scripts allow-forms allow-modals"
+              referrerpolicy="no-referrer"
+              data-sentry-block
+              hidden
+            ></iframe>
+            <div id="error-log-view" class="native-tool-view" hidden></div>
+            <div id="study-sheet-view" class="native-tool-view" hidden></div>
+          </section>
+
+          <!-- Mobile Compact Single-Row Text-Only Bottom Nav (<= 960px) -->
+          <nav id="mobile-bottom-nav" class="tb-mobile-bottom-nav study-mobile-bottom-nav no-print" aria-label="Topic workspace panels">
+            <button type="button" class="mobile-nav-btn active" data-workspace-tab="overview" aria-current="page">
+              <span class="tb-bnav-label">
+                <span>Overview</span>
+              </span>
+            </button>
+            <button type="button" class="mobile-nav-btn" data-workspace-tab="tools">
+              <span class="tb-bnav-label">
+                <span>Study Tools</span>
+                <span id="mobile-tools-count" class="tb-count" hidden><span>0</span></span>
+              </span>
+            </button>
+          </nav>
+        </section>
+      </main>
     </div>
-    <div id="drawer-scrim" class="drawer-scrim no-print" hidden></div>
+
     <div id="selection-ask-popover" class="selection-ask-popover no-print" role="toolbar" focusgroup="toolbar wrap" aria-label="Ask tutor about selection" hidden>
       <button type="button" class="selection-ask-btn" data-sel-action="simpler">Explain simpler</button>
       <button type="button" class="selection-ask-btn" data-sel-action="example">Example</button>

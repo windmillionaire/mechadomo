@@ -137,8 +137,41 @@ export function attachBackdropDismiss(dialog) {
  * @param {OpenDialogOptions} [options]
  * @returns {void}
  */
+/**
+ * Synchronously dismiss any open auto-dismiss popovers (overflow menus, suite switcher)
+ * so they never linger behind a newly opened modal dialog.
+ * @returns {void}
+ */
+function dismissOpenMenusForModal() {
+  if (typeof document === "undefined") return;
+  const openMenus = /** @type {NodeListOf<HTMLElement & { hidePopover?: () => void }>} */ (
+    document.querySelectorAll('.tb-action-menu, .suite-popover')
+  );
+  for (const pop of openMenus) {
+    let isOpen = pop.classList.contains(":popover-open");
+    if (!isOpen) {
+      try {
+        isOpen = pop.matches(":popover-open");
+      } catch {
+        isOpen = false;
+      }
+    }
+    if (!isOpen) continue;
+    pop.setAttribute("data-instant-close", "true");
+    if (typeof pop.hidePopover === "function") {
+      try {
+        pop.hidePopover();
+      } catch {
+        // ignore
+      }
+    }
+    pop.classList.remove(":popover-open");
+  }
+}
+
 export function openDialog(dialog, { initialFocus = null } = {}) {
   if (!dialog) return;
+  dismissOpenMenusForModal();
   if (!dialog.hasAttribute("closedby")) {
     dialog.setAttribute("closedby", "any");
   }

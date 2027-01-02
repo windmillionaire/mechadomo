@@ -1031,7 +1031,8 @@ def test_wave3_card_actions_and_shared_overflow_menu_contract() -> None:
     assert "createCardActions(" in meds_labs_js
     assert 'drawer.className = "tb-card-drawer"' in meds_labs_js
     assert '"Dose Response"' in meds_labs_js
-    assert '"Log Dose"' in meds_labs_js
+    assert '"Change Dose"' in meds_labs_js
+    assert '"Log Dose"' not in meds_labs_js
     assert '"Track as Trial"' in meds_labs_js
     assert 'icon: "flask"' in meds_labs_js
     assert 'icon: m.active ? "pause" : "play"' in meds_labs_js
@@ -1134,4 +1135,104 @@ def test_wave3_card_actions_and_shared_overflow_menu_contract() -> None:
         for m in re.finditer(r'\bicon:\s*([^,\n}]+)', src):
             for icon_name in re.findall(r'["\']([a-z0-9-]+)["\']', m.group(1)):
                 assert icon_name in allowed_icons, f"Invalid action menu icon {icon_name!r} in {fname}"
+
+
+def test_playtest_fixes_x6_x8_and_4_19_to_4_26() -> None:
+    """Regression contracts for X6 Advisor, X8 toast audit, and playtest findings 4.19–4.26."""
+    import re
+
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    advisor_js = (static_dir / "js" / "advisor.js").read_text(encoding="utf-8")
+    api_js = (static_dir / "js" / "api.js").read_text(encoding="utf-8")
+    charts_js = (static_dir / "charts.js").read_text(encoding="utf-8")
+    trends_js = (static_dir / "js" / "views" / "trends.js").read_text(encoding="utf-8")
+    meds_labs_js = (static_dir / "js" / "views" / "meds_labs.js").read_text(encoding="utf-8")
+    today_meds_js = (static_dir / "js" / "views" / "today_meds.js").read_text(encoding="utf-8")
+    trackers_js = (static_dir / "js" / "views" / "trackers.js").read_text(encoding="utf-8")
+
+    # X6: Advisor boots closed, consistent starter prompts, ensureLoaded on open, no horizontal-scroll override
+    assert 'id="workspace-layout" class="workspace-layout advisor-collapsed"' in html
+    assert 'aria-expanded="false"' in html[html.index('id="toggle-advisor-btn"') : html.index('id="toggle-advisor-btn"') + 200]
+    assert '<div id="advisor-prompts" class="advisor-prompts"></div>' in html
+    assert "export const HEALTH_STARTER_PROMPTS = Object.freeze([" in advisor_js
+    assert "starterPromptsEl: $(\"advisor-prompts\")" in advisor_js
+    assert "starterPrompts: HEALTH_STARTER_PROMPTS" in advisor_js
+    assert "defaultOpen: false" in advisor_js
+    assert "ensureThreadsLoaded()" in advisor_js
+    assert "const threadsPromise = loadThreads();" in app_js
+    assert ".advisor-prompts .tb-chip" not in css
+    assert ".advisor-prompts::-webkit-scrollbar" not in css
+    # Undoable delete registers pendingDeletes before calling removeLocal
+    sched_fn = api_js[api_js.index("export function scheduleUndoableDelete(") : api_js.index("export async function flushPendingDeletesNow(")]
+    assert sched_fn.index("pendingDeletes.set(") < sched_fn.index("removeLocal();")
+
+    # 4.19: Meds tab badge immediately re-synced inside renderMedsLabsProfile
+    assert "export function syncMedsTabBadge(" in meds_labs_js
+    assert "syncMedsTabBadge(activeMedsAll.length);" in meds_labs_js
+
+    # 4.22: Labs row always keeps Edit and Delete inside overflow menu next to Analyze
+    lab_fn = meds_labs_js[
+        meds_labs_js.index("const makeLabActionWrap =") : meds_labs_js.index("// Group by biomarker")
+    ]
+    assert "overflowItems.push(" in lab_fn
+    assert 'variant: "danger"' not in lab_fn
+    assert 'tone: "danger"' in lab_fn
+
+    # 4.23: Sleep Recovery axis titles + bar/line separation, collision-free Goal pill, 1-5 scale integer ticks & tracker legend
+    assert 'leftAxisLabel: "RHR (bpm) · HRV (ms)"' in trends_js
+    assert 'rightAxisLabel: "Quality (/5)"' in trends_js
+    assert 'style: "bar"' in trends_js
+    assert "yMin: trk.input_type === \"scale\" ? Number(trk.scale_min || 1) : null" in trends_js
+    assert "yMax: trk.input_type === \"scale\" ? Number(trk.scale_max || 5) : null" in trends_js
+    assert "${trk.label} (${unitStr})" in trends_js
+    assert "chart-goal-pill" in charts_js
+    assert "isLeftIntScale" in charts_js
+
+    # 4.24: Mobile 390px KPI odd-last-card span, wrapped filter pills, Doctor Brief nowrap dose cells
+    assert ".kpi-grid > .kpi-card:last-child:nth-child(odd)" in css
+    assert "grid-column: 1 / -1;" in css
+    assert re.search(r"#meds-kind-filters\s*\{[^}]*flex-wrap:\s*wrap;", css)
+    assert re.search(r"\.labs-mobile-sort\s*\{[^}]*flex-wrap:\s*wrap;", css)
+    assert ".doctor-dose-cell" in css and "white-space: nowrap;" in css
+    assert "doctor-dose-cell" in meds_labs_js
+
+    # 4.26: Concise Outcome Timing option & .select-sm preserves padding-inline-end
+    assert '<option value="1">Next morning (+1d lag)</option>' in html
+    assert "padding: 0.32rem 0.55rem;" not in css
+    assert "padding-inline: 0.6rem;" not in css
+
+    # X8: Redundant in-app narration toasts removed (only error/undo/non-obvious kept)
+    assert 'tone: "ok"' not in today_meds_js
+    assert 'tone: "info"' not in today_meds_js
+    assert 'tone: "ok"' not in trackers_js
+    assert 'tone: "info"' not in trackers_js
+    assert 'tone: "ok"' not in meds_labs_js
+    assert 'tone: "info"' not in meds_labs_js
+
+    # R2 Findings #6, #7, #8, #9: Mobile Doctor Brief Options popover left-align, Trends segmented subview sync,
+    # 2-col custom-tracker-charts with 260px max SVG height, Lab Panel label, grouped Sleep recovery legend,
+    # and universal .h-scroll-fade mask + sync on frequent chips
+    events_js = (static_dir / "js" / "events.js").read_text(encoding="utf-8")
+    today_js = (static_dir / "js" / "views" / "today.js").read_text(encoding="utf-8")
+    assert re.search(
+        r"@media\s*\(max-width:\s*640px\)\s*\{\s*\.doctor-export-popover\s*\{[^}]*left:\s*0;[^}]*right:\s*auto;[^}]*max-inline-size:\s*calc\(100dvw - 2rem\);",
+        css,
+        re.S,
+    )
+    assert "export function syncTrendsSubviewUi(" in events_js
+    assert ".trends-mobile-subview > button[aria-pressed=\"true\"]" in css
+    assert re.search(
+        r"\.custom-tracker-charts\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);",
+        css,
+        re.S,
+    )
+    assert re.search(r"\.custom-tracker-charts\s+\.chart-svg\s*\{[^}]*max-block-size:\s*260px;", css, re.S)
+    assert '<label id="lf-panel-label" for="lf-panel">Panel</label>' in html
+    assert 'id="lf-panel"' in html
+    assert "chart-legend-group" in trends_js and "· Right:" not in trends_js
+    assert ".chart-legend-group" in css and "white-space: nowrap;" in css
+    assert "syncScrollFadeElement(container);" in today_js
 

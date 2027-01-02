@@ -65,16 +65,19 @@
       <button id="clear-sample-btn" type="button" class="btn btn-primary btn-sm">Clear Sample Data</button>
     </div>
 
-    <div id="workspace-layout" class="workspace-layout">
+    <div id="workspace-layout" class="workspace-layout advisor-collapsed">
       <!-- Collapsible & Resizable Left AI Advisor Split-Pane -->
       <aside id="advisor-pane" class="advisor-pane" aria-label="AI Portfolio Advisor">
         <div class="advisor-head">
           <div class="advisor-header-title">
-            <strong style="font-size:0.95rem;">AI Portfolio Advisor</strong>
+            <div class="advisor-head-title">
+              <tb-icon name="robot" class="robot-icon"></tb-icon>
+              <span>AI Portfolio Advisor</span>
+            </div>
             <div id="advisor-model-subtitle" class="muted" style="font-size:0.76rem;">Live portfolio context</div>
           </div>
           <div class="advisor-header-actions">
-            <button type="button" id="chat-reset-btn" class="btn btn-sm">+ New Thread</button>
+            <button type="button" id="chat-reset-btn" class="btn btn-sm">+ New</button>
             <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Advisor panel" aria-label="Close AI Advisor panel"><tb-icon name="close"></tb-icon></button>
           </div>
         </div>
@@ -86,13 +89,13 @@
 
         <div id="advisor-messages" class="chat-messages advisor-messages" aria-live="polite"></div>
 
-        <div class="advisor-prompts">
-          <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="Summarize my current drift and tell me the cleanest tax-aware order of moves."><tb-icon name="robot"></tb-icon><span>Explain drift</span></button>
-          <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="Help me raise cash: ask my target amount and remaining capital-gains headroom, then compare cash/maturing Treasuries, loss lots, Legacy attrition, and overweight Core sleeves."><tb-icon name="robot"></tb-icon><span>Raise cash</span></button>
-          <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="Review uninvested cash across my accounts against my Cash target and suggest tax-aware buys for underweight sleeves."><tb-icon name="robot"></tb-icon><span>Deploy cash</span></button>
-          <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="Review my fixed-income holdings (individual bonds vs bond ETFs) against my target bond sleeves and tell me where my gaps are."><tb-icon name="robot"></tb-icon><span>Review bonds</span></button>
-          <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="I have a rough allocation plan in mind — help me formalize my target buckets and Investment Policy rules."><tb-icon name="robot"></tb-icon><span>Formalize plan</span></button>
-          <button type="button" id="quick-prompt-whatif" class="btn btn-ai btn-sm" data-quick-prompt="Review my active What-If flyer scenario: is the sizing sensible, what am I overlooking, and should it go in Roth or Taxable?" hidden><tb-icon name="robot"></tb-icon><span>Review What-If</span></button>
+        <div id="advisor-prompts" class="advisor-prompts">
+          <button type="button" class="tb-starter-card" data-quick-prompt="Summarize my current drift and tell me the cleanest tax-aware order of moves."><span class="tb-starter-card-label">Explain drift</span><tb-icon name="chevron-right" size="sm"></tb-icon></button>
+          <button type="button" class="tb-starter-card" data-quick-prompt="Help me raise cash: ask my target amount and remaining capital-gains headroom, then compare cash/maturing Treasuries, loss lots, Legacy attrition, and overweight Core sleeves."><span class="tb-starter-card-label">Raise cash</span><tb-icon name="chevron-right" size="sm"></tb-icon></button>
+          <button type="button" class="tb-starter-card" data-quick-prompt="Review uninvested cash across my accounts against my Cash target and suggest tax-aware buys for underweight sleeves."><span class="tb-starter-card-label">Deploy cash</span><tb-icon name="chevron-right" size="sm"></tb-icon></button>
+          <button type="button" class="tb-starter-card" data-quick-prompt="Review my fixed-income holdings (individual bonds vs bond ETFs) against my target bond sleeves and tell me where my gaps are."><span class="tb-starter-card-label">Review bonds</span><tb-icon name="chevron-right" size="sm"></tb-icon></button>
+          <button type="button" class="tb-starter-card" data-quick-prompt="I have a rough allocation plan in mind — help me formalize my target buckets and Investment Policy rules."><span class="tb-starter-card-label">Formalize plan</span><tb-icon name="chevron-right" size="sm"></tb-icon></button>
+          <button type="button" id="quick-prompt-whatif" class="tb-starter-card" data-quick-prompt="Review my active What-If flyer scenario: is the sizing sensible, what am I overlooking, and should it go in Roth or Taxable?" hidden><span class="tb-starter-card-label">Review What-If</span><tb-icon name="chevron-right" size="sm"></tb-icon></button>
         </div>
 
         <form id="advisor-form" class="advisor-composer" autocomplete="off">
@@ -359,7 +362,10 @@
                   <button id="holdings-view-account-btn" type="button" aria-pressed="true"><span>By Account</span></button>
                   <button id="holdings-view-consolidated-btn" type="button" aria-pressed="false"><span>Consolidated</span></button>
                 </div>
-                <button type="button" id="holdings-mobile-import-btn" class="btn btn-primary btn-sm holdings-mobile-import-btn" aria-expanded="false" aria-controls="holdings-import-card"><tb-icon name="upload"></tb-icon><span>Import</span></button>
+                <div class="holdings-mobile-actions">
+                  <button type="button" id="holdings-mobile-add-account-btn" class="btn btn-sm holdings-mobile-add-account-btn" aria-label="Add Account"><tb-icon name="plus" size="sm"></tb-icon><span>Account</span></button>
+                  <button type="button" id="holdings-mobile-import-btn" class="btn btn-primary btn-sm holdings-mobile-import-btn" aria-expanded="false" aria-controls="holdings-import-card"><tb-icon name="upload" size="sm"></tb-icon><span>Import</span></button>
+                </div>
                 <span id="holdings-filter-summary" class="muted holdings-filter-summary" style="font-size:0.82rem;"></span>
               </div>
               <button type="button" id="holdings-filter-clear" class="btn btn-ghost btn-sm" hidden>Clear Filters</button>

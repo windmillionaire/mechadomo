@@ -148,7 +148,7 @@ export function scheduleDeleteDrill(drill) {
   const qs = pid ? `?profile_id=${encodeURIComponent(pid)}` : "";
   showUndoToast(`Deleted drill “${drill.title.slice(0, 36)}”`, {
     durationMs: 5000,
-    tone: "danger",
+    tone: "accent",
     keepaliveUrl: `/api/speak/drills/${encodeURIComponent(drill.id)}${qs}`,
     keepaliveMethod: "DELETE",
     onUndo: () => {
@@ -181,6 +181,15 @@ function hydrateAttemptDisclosureBody(bodyEl, att, takeNumber) {
 export function renderSpeakTab() {
   const scroller = /** @type {HTMLElement | null} */ (document.querySelector(".workspace-main"));
   const panel = $("panel-speak");
+  const hasProfile = Boolean(state.profile || (Array.isArray(state.profiles) && state.profiles.length > 0));
+  const emptyCard = $("speak-empty-profile-card");
+  const stageCard = $("speak-stage-card");
+  const colsGrid = $("speak-columns-grid");
+  if (emptyCard) emptyCard.hidden = hasProfile;
+  if (stageCard) stageCard.hidden = !hasProfile;
+  if (colsGrid) colsGrid.hidden = !hasProfile;
+  if (!hasProfile) return;
+
   preserveViewportState(
     scroller,
     () => {
@@ -571,7 +580,7 @@ export function renderSpeakTab() {
   );
 }
 
-export function openSpeakWithDeepLink({ phrase = "", dialect = "" } = {}) {
+export function openSpeakWithDeepLink({ phrase = "" } = {}) {
   cancelRecording();
   stopActiveAudio();
   state.speakEvalSeq += 1;
@@ -584,13 +593,11 @@ export function openSpeakWithDeepLink({ phrase = "", dialect = "" } = {}) {
   }
   $("speak-result-host").hidden = true;
   renderSpeakTab();
-  if (phrase) {
-    const dLabel = dialect ? ` (${dialect})` : "";
-    showToast(`Ready to practice phrase${dLabel} — tap Record when ready.`, { tone: "accent" });
-  }
 }
 
 export function wireSpeakEvents() {
+  $("speak-create-profile-btn")?.addEventListener("click", () => actions.openProfileDialog?.("new"));
+
   $("speak-free-btn").addEventListener("click", () => {
     cancelRecording();
     stopActiveAudio();

@@ -204,7 +204,7 @@ export async function moveTaskToDate(task, targetDate, slot = null, { undo = fal
         },
       });
     } else {
-      showToast(msg, { tone: "ok" });
+      ariaNotify(msg);
     }
   } catch (err) {
     if (err.offline) {
@@ -268,11 +268,10 @@ export async function performRollover(taskIds, action, targetDate = "") {
     });
     await loadBoard({ silent: true });
     const labelMap = { today: "Today", tomorrow: "Tomorrow", backlog: "Backlog", drop: "dropped" };
-    showToast(
+    ariaNotify(
       action === "drop"
         ? `Dropped ${taskIds.length} item${taskIds.length === 1 ? "" : "s"}.`
         : `Moved ${taskIds.length} item${taskIds.length === 1 ? "" : "s"} to ${labelMap[action] || targetDate}.`,
-      { tone: "ok" },
     );
   } catch (err) {
     showToast(err.message || "Could not update rollover tasks.", { tone: "danger" });

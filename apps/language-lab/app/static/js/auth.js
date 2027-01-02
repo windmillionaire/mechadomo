@@ -125,12 +125,6 @@ export async function setAccentMode(targetMode) {
     const normalized = saved === "fast" ? "fast" : "deep";
     if (state.user) state.user.accent_mode = normalized;
     syncProfileChrome();
-    showToast(
-      normalized === "fast"
-        ? "Switched to Fast (~1s checks)."
-        : "Switched to Detailed 2-Pass (deep accent coaching).",
-      { tone: "accent" },
-    );
   } catch (err) {
     showToast(err.message || "Could not update accent mode.", { tone: "danger" });
   }

@@ -216,6 +216,7 @@ def _seed_sample_advisor_thread(db: Database, uid: str) -> None:
             "Hobby LLC Business Checking. I drafted a merchant rule below to normalize the name to "
             "**Northstar Labs** under **Contractors & Freelancers** and backfill existing transactions."
         ),
+        context={"model": "gemini-4-neon-medium"},
     )
     db.create_chat_proposal(
         uid,

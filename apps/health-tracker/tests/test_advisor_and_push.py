@@ -1384,3 +1384,76 @@ def test_polish_health3_update_med_regimen_field_contract_apply_undo_and_bridge(
         },
     )
     assert bad_apply.status_code == 404
+
+
+def test_infra_firewall_errors_redacted_from_weekly_review_advisor_and_omni(
+    tmp_path: Path, caplog
+) -> None:
+    """4.20: Raw sandbox/firewall commands are logged server-side and never exposed to end users."""
+    import logging
+
+    raw_infra_msg = (
+        "Restricted sandbox network 'toolbox-restricted' is not active. "
+        "Run: sudo ./host/setup-firewall.sh (or set TOOLBOX_SANDBOX_EGRESS=open temporarily)."
+    )
+
+    class FailingInfraRunner(FakeRunner):
+        async def run_turn(self, **kwargs: Any):
+            if False:
+                yield {}
+            raise RuntimeError(raw_infra_msg)
+
+        async def run_omni_parse(self, **kwargs: Any) -> dict[str, Any]:
+            return {
+                "ok": False,
+                "error": raw_infra_msg,
+                "usage": {},
+                "model": "gemini-helium-low",
+                "auth_mode": "subscription",
+            }
+
+    app = create_health_app(make_settings(tmp_path), runner=FailingInfraRunner())
+    client = TestClient(app)
+    _login(client)
+
+    with caplog.at_level(logging.WARNING):
+        # 1. Weekly Health Review SSE yields calm error without sudo/setup-firewall
+        rev_resp = client.post("/api/weekly-reviews/generate")
+        assert rev_resp.status_code == 200
+        assert "setup-firewall" not in rev_resp.text
+        assert "sudo" not in rev_resp.text
+        assert "TOOLBOX_SANDBOX_EGRESS" not in rev_resp.text
+        assert "AI review is unavailable right now" in rev_resp.text
+
+        # 2. Advisor SSE yields calm error without sudo/setup-firewall
+        th = client.post("/api/advisor/threads", json={"title": "Infra test"}).json()
+        adv_resp = client.post(
+            "/api/advisor/stream",
+            json={"thread_id": th["id"], "message": "Check my trends"},
+        )
+        assert adv_resp.status_code == 200
+        assert "setup-firewall" not in adv_resp.text
+        assert "sudo" not in adv_resp.text
+        assert "AI Advisor is unavailable right now" in adv_resp.text
+
+        # 3. Quick Omni-Log text fallback & file-only 502 omit raw firewall error
+        omni_text = client.post("/api/omni-log", data={"text": "Chicken bowl for lunch"})
+        assert omni_text.status_code == 200
+        reason = omni_text.json()["ai_fallback_reason"]
+        assert "setup-firewall" not in reason
+        assert "sudo" not in reason
+        assert "unavailable" in reason.lower()
+
+        omni_file = client.post(
+            "/api/omni-log",
+            data={"text": "", "allow_raw_image": "true"},
+            files={"file": ("meal.png", b"\x89PNG\r\n\x1a\nfake", "image/png")},
+        )
+        assert omni_file.status_code == 502
+        detail = omni_file.json()["detail"]
+        assert "setup-firewall" not in detail
+        assert "sudo" not in detail
+        assert "unavailable" in detail.lower()
+
+    # Raw diagnostic was logged server-side for host debugging
+    assert any("setup-firewall.sh" in rec.message for rec in caplog.records)

@@ -295,6 +295,10 @@ async def enrich_library_item(
             updates["creator"] = cr
     if not existing.get("release_year") and enriched.get("release_year"):
         updates["release_year"] = enriched["release_year"]
+    if not existing.get("genres") and enriched.get("genres"):
+        updates["genres"] = list(enriched["genres"])[:3]
+    if not str(existing.get("subgenre") or "").strip() and enriched.get("subgenre"):
+        updates["subgenre"] = str(enriched["subgenre"]).strip()[:100]
     if is_movie and not existing_trailer:
         clean_trailer = persisted_trailer_url(sanitize_http_url(str(enriched.get("trailer_url") or "")))
         if clean_trailer:

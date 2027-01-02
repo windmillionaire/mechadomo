@@ -4,6 +4,19 @@
     --advisor-width: 400px;
   }
 
+  /* Keep main content stacking strictly below topbar, drawer, and suite menu popover */
+  .workspace-main {
+    position: relative;
+    z-index: 0;
+    isolation: isolate;
+  }
+
+  .suite-popover {
+    background: var(--surface);
+    backdrop-filter: none;
+    isolation: isolate;
+  }
+
   .chat-messages:has(> .tb-advisor-empty-state) {
     justify-content: flex-end;
   }
@@ -193,50 +206,10 @@
     inline-size: 100%;
     max-inline-size: 860px;
     margin-inline: auto;
-    padding: var(--space-4) var(--space-4) calc(var(--bottom-nav-height, 64px) + var(--space-6));
+    padding: var(--space-4) var(--space-4) calc(var(--bottom-nav-height, 48px) + var(--space-6));
     display: flex;
     flex-direction: column;
     gap: var(--space-4);
-  }
-
-  .bottom-nav-btn {
-    flex: 1 1 0;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.4rem;
-    min-block-size: 44px;
-    padding: 0.35rem 0.75rem;
-    border: 0;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--muted);
-    font-family: inherit;
-    font-size: 0.86rem;
-    font-weight: 600;
-    cursor: pointer;
-    transition:
-      background var(--dur-fast) var(--ease-standard),
-      color var(--dur-fast) var(--ease-standard),
-      scale var(--dur-fast) var(--ease-standard);
-  }
-
-  .bottom-nav-btn:hover {
-    color: var(--text);
-  }
-
-  .bottom-nav-btn:active {
-    scale: 0.98;
-  }
-
-  .bottom-nav-btn:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: -2px;
-  }
-
-  .bottom-nav-btn.active {
-    color: var(--accent);
-    background: var(--accent-tint);
   }
 
   .review-header-strip {
@@ -528,6 +501,8 @@
 
   /* 7-Day Forecast & Leitner Maturity */
   .deck-health-card {
+    position: relative;
+    z-index: 0;
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: var(--radius);
@@ -699,6 +674,10 @@
     gap: var(--space-3);
   }
 
+  .decks-grid > .empty-state {
+    grid-column: 1 / -1;
+  }
+
   .deck-card {
     --tb-card-pad-t: var(--space-4);
     --tb-card-pad-x: var(--space-4);
@@ -711,6 +690,28 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
+  }
+
+  /* Compact deck cards fill footer actions cleanly with zero empty spacer cell before ... */
+  .deck-card .tb-card-act:not(.tb-card-act-more) {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    padding-inline: 0.65rem;
+  }
+
+  .deck-card .tb-card-act:not(.tb-card-act-more) > span {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .deck-card .tb-card-act:not(.tb-card-act-more):last-child,
+  .deck-card .tb-card-act:not(.tb-card-act-more):has(+ .tb-card-act-more) {
+    border-inline-end: 0;
+  }
+
+  .deck-card .tb-card-act-more {
+    margin-inline-start: 0;
   }
 
   .deck-card-head {
@@ -947,30 +948,30 @@
     .desktop-tabs-wrap {
       display: none;
     }
+
+    /* Solid mobile topbar avoids backdrop-filter compositing/containing-block quirks over scrolled cards */
+    .topbar {
+      background: var(--surface);
+      backdrop-filter: none;
+    }
   }
 
   @media (max-width: 640px) {
     .tab-panel {
-      padding: var(--space-2) var(--space-3) calc(var(--bottom-nav-height, 64px) + var(--space-5));
+      padding: var(--space-2) var(--space-3) calc(var(--bottom-nav-height, 48px) + var(--space-5));
       gap: var(--space-3);
     }
 
     .review-deck-chips {
-      flex-wrap: nowrap;
-      overflow-x: auto;
-      overscroll-behavior-x: contain;
-      scrollbar-width: none;
+      flex-wrap: wrap;
+      flex-wrap: balance;
+      gap: 0.45rem;
       padding-block: 2px;
     }
 
-    .review-deck-chips::-webkit-scrollbar {
-      display: none;
-    }
-
     .review-deck-chips > .tb-chip {
-      flex: none;
-      white-space: nowrap;
-      min-block-size: 44px;
+      flex: 0 1 auto;
+      max-inline-size: 100%;
     }
 
     .flashcard-stage {

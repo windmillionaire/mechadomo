@@ -92,6 +92,10 @@ export function renderThesisSettings() {
     const pctGroup = document.createElement("div");
     pctGroup.className = "cause-pct-group";
 
+    const pctPrefix = document.createElement("span");
+    pctPrefix.className = "muted cause-pct-lbl";
+    pctPrefix.textContent = "Target";
+
     const pctIn = applyNoAutofill(document.createElement("input"));
     pctIn.type = "number";
     pctIn.min = "0";
@@ -104,10 +108,10 @@ export function renderThesisSettings() {
     const pctLbl = document.createElement("span");
     pctLbl.className = "muted";
     pctLbl.textContent = "%";
-    pctGroup.append(pctIn, pctLbl);
+    pctGroup.append(pctPrefix, pctIn, pctLbl);
 
-    const descIn = applyNoAutofill(document.createElement("input"));
-    descIn.type = "text";
+    const descIn = applyNoAutofill(document.createElement("textarea"));
+    descIn.rows = 2;
     descIn.className = "cause-desc-in";
     descIn.maxLength = 400;
     descIn.value = c.description || "";
@@ -139,7 +143,6 @@ export function renderThesisSettings() {
             description: descIn.value.trim(),
           },
         });
-        showToast({ message: `Saved cause "${nextName}".` });
         await appHooks.refreshAll();
       } catch (err) {
         showToast({ message: err.message, tone: "danger" });
@@ -150,7 +153,7 @@ export function renderThesisSettings() {
 
     const onEnterSave = (e) => {
       if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === "Enter") {
+      if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         saveCause();
       }
@@ -171,13 +174,20 @@ export function renderThesisSettings() {
         confirmLabel: "Delete",
       });
       if (!ok) return;
-      await apiFetch(`/api/causes/${c.id}`, { method: "DELETE" });
-      await appHooks.refreshAll();
+      try {
+        await apiFetch(`/api/causes/${c.id}`, { method: "DELETE" });
+        await appHooks.refreshAll();
+      } catch (err) {
+        showToast({ message: err.message, tone: "danger" });
+      }
     });
 
     actionsGroup.append(saveBtn, delBtn);
-    row.append(colorIn, nameIn, pctGroup, actionsGroup);
-    item.append(row, descIn);
+    row.append(colorIn, nameIn);
+    const foot = document.createElement("div");
+    foot.className = "cause-edit-foot";
+    foot.append(pctGroup, actionsGroup);
+    item.append(row, descIn, foot);
     host.append(item);
   }
 }
@@ -185,31 +195,33 @@ export function renderThesisSettings() {
 export function wireThesisEvents() {
   $("settings-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    await apiFetch("/api/settings", {
-      method: "PATCH",
-      body: {
-        annual_giving_target_usd: Number($("set-annual-target").value || 0),
-        target_pct_of_portfolio: Number($("set-target-pct-portfolio").value || 0),
-        marginal_fed_state_rate_pct: Number($("set-marginal-rate").value || 37),
-        ltcg_rate_pct: Number($("set-ltcg-rate").value || 23.8),
-        thesis_notes: $("set-thesis-notes").value,
-      },
-    });
-    showToast({ message: "Saved Giving Policy & targets." });
-    await appHooks.refreshAll();
+    try {
+      await apiFetch("/api/settings", {
+        method: "PATCH",
+        body: {
+          annual_giving_target_usd: Number($("set-annual-target").value || 0),
+          target_pct_of_portfolio: Number($("set-target-pct-portfolio").value || 0),
+          marginal_fed_state_rate_pct: Number($("set-marginal-rate").value || 37),
+          ltcg_rate_pct: Number($("set-ltcg-rate").value || 23.8),
+          thesis_notes: $("set-thesis-notes").value,
+        },
+      });
+      await appHooks.refreshAll();
+    } catch (err) {
+      showToast({ message: err.message, tone: "danger" });
+    }
   });
   $("set-sync-suite-rates")?.addEventListener("change", async (e) => {
     const enabled = Boolean(e.target.checked);
-    await apiFetch("/api/settings", {
-      method: "PATCH",
-      body: { sync_suite_tax_rates: enabled },
-    });
-    showToast({
-      message: enabled
-        ? "Synced tax rates from Suite Finance Defaults."
-        : "Switched to custom Giving Planner tax rates.",
-    });
-    await appHooks.refreshAll();
+    try {
+      await apiFetch("/api/settings", {
+        method: "PATCH",
+        body: { sync_suite_tax_rates: enabled },
+      });
+      await appHooks.refreshAll();
+    } catch (err) {
+      showToast({ message: err.message, tone: "danger" });
+    }
   });
   const onManualRateInput = () => {
     const syncSwitch = $("set-sync-suite-rates");
@@ -234,17 +246,20 @@ export function wireThesisEvents() {
       showToast({ message: "Cause name is required.", tone: "danger" });
       return;
     }
-    await apiFetch("/api/causes", {
-      method: "POST",
-      body: {
-        name,
-        target_pct: Number($("cs-target-pct").value || 0),
-        color: normalizeHexColor($("cs-color").value, "#4a6318"),
-        description: $("cs-description").value.trim(),
-      },
-    });
-    closeDialog($("cause-modal"));
-    showToast({ message: `Added cause "${name}".` });
-    await appHooks.refreshAll();
+    try {
+      await apiFetch("/api/causes", {
+        method: "POST",
+        body: {
+          name,
+          target_pct: Number($("cs-target-pct").value || 0),
+          color: normalizeHexColor($("cs-color").value, "#4a6318"),
+          description: $("cs-description").value.trim(),
+        },
+      });
+      closeDialog($("cause-modal"));
+      await appHooks.refreshAll();
+    } catch (err) {
+      showToast({ message: err.message, tone: "danger" });
+    }
   });
 }

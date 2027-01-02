@@ -46,6 +46,22 @@ def test_ux_and_autofill_hygiene() -> None:
     assert 'id="draw-genre-chips"' not in html
     assert 'id="sync-dialog"' in html
     assert 'class="modal-dialog tb-dialog"' in html
+    # Playtest hardening checks (X1, X5, X6, X9, 14.79)
+    assert 'id="tabs-bar"' in html
+    assert 'id="mobile-bottom-nav"' in html
+    assert 'class="tb-bnav-label"' in html
+    assert 'id="mobile-want-badge"' in html
+    assert 'id="csv-dropzone"' in html
+    assert '<span>+ New</span>' in html
+    assert 'class="advisor-prompts tb-chip-bar"' not in html
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    assert "#tabs-bar .tab-btn[data-tab]" in app_js
+    assert "if (!btn.dataset.tab) return" in app_js
+    advisor_js = (static_dir / "js" / "advisor.js").read_text(encoding="utf-8")
+    assert "hideThreadBarWhenSingle: false" in advisor_js
+    library_js = (static_dir / "js" / "views" / "library.js").read_text(encoding="utf-8")
+    assert 'icon: "archive"' not in library_js
+    assert "Draw 3 or Up Next" not in library_js
 
 
 def test_healthz_public_config_and_me_auth_boundary(tmp_path: Path) -> None:

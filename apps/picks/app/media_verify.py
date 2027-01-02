@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from urllib.parse import quote_plus
@@ -19,6 +20,227 @@ TMDB_POSTER_BASE = "https://image.tmdb.org/t/p/w342"
 YOUTUBE_API_BASE = "https://www.googleapis.com/youtube/v3"
 WIKIPEDIA_SEARCH = "https://en.wikipedia.org/w/api.php"
 USER_AGENT = "PersonalToolboxPicks/0.1"
+
+_SENTENCE_END_RE = re.compile(
+    r"(?<!\bDr)(?<!\bMr)(?<!\bMs)(?<!\bSt)(?<!\bJr)(?<!\bSr)(?<!\bvs)[.!?](?=\s|$)"
+)
+_WIKI_FILM_DISAMBIG_RE = re.compile(r"\s*\([^)]*\bfilm\b[^)]*\)\s*$", re.IGNORECASE)
+_WIKI_YEAR_IN_TITLE_RE = re.compile(r"\((189\d|19\d{2}|20\d{2})\s+film\)", re.IGNORECASE)
+_WIKI_LEAD_YEAR_RE = re.compile(r"\bis\s+an?\s+(189\d|19\d{2}|20\d{2})\b", re.IGNORECASE)
+_WIKI_ANY_YEAR_RE = re.compile(r"\b(189\d|19\d{2}|20\d{2})\b")
+_WIKI_DIRECTOR_RE = re.compile(r"\bdirected\s+by\s+([^\.,;\(\n]+)", re.IGNORECASE)
+_WIKI_DIRECTOR_STOP_RE = re.compile(
+    r"\s+(?:from|based|starring|featuring|with|in|who|which|written|co-written|"
+    r"produced|co-produced|released|for|as|and\s+(?:starring|written|produced|co-written|featuring))\b",
+    re.IGNORECASE,
+)
+_WIKI_DESCRIPTOR_RE = re.compile(
+    r"\bis\s+an?\s+(?:(?:189\d|19\d{2}|20\d{2})\s+)?([^.,;]{2,80}?)\s+film\b",
+    re.IGNORECASE,
+)
+_WIKI_NATIONALITY_PREFIX_RE = re.compile(
+    r"^(?:(?:American|British|English|French|South\s+Korean|Korean|Japanese|Italian|"
+    r"German|Spanish|Canadian|Australian|Mexican|Swedish|Danish|Norwegian|Polish|"
+    r"Hong\s+Kong|Taiwanese|Chinese|Indian|Irish|Iranian|Russian|Soviet|Brazilian|"
+    r"Argentine|Belgian|Dutch|Austrian|Swiss|Czech|New\s+Zealand|international|"
+    r"independent|co-produced|live-action|animated)\b[\s\-–—/]*)+",
+    re.IGNORECASE,
+)
+
+_MOVIE_GENRE_RULES: tuple[tuple[str, str], ...] = (
+    ("science fiction", "Sci-Fi"),
+    ("sci-fi", "Sci-Fi"),
+    ("cyberpunk", "Sci-Fi"),
+    ("dystopian", "Sci-Fi"),
+    ("documentary", "Documentary"),
+    ("docudrama", "Documentary"),
+    ("horror", "Horror"),
+    ("slasher", "Horror"),
+    ("giallo", "Horror"),
+    ("supernatural", "Horror"),
+    ("thriller", "Thriller"),
+    ("mystery", "Thriller"),
+    ("crime", "Thriller"),
+    ("neo-noir", "Thriller"),
+    ("film noir", "Thriller"),
+    ("noir", "Thriller"),
+    ("suspense", "Thriller"),
+    ("detective", "Thriller"),
+    ("espionage", "Thriller"),
+    ("spy", "Thriller"),
+    ("heist", "Thriller"),
+    ("procedural", "Thriller"),
+    ("comedy", "Comedy"),
+    ("satire", "Comedy"),
+    ("action", "Action"),
+    ("adventure", "Action"),
+    ("martial arts", "Action"),
+    ("western", "Action"),
+    ("war", "War"),
+    ("romance", "Romance"),
+    ("romantic", "Romance"),
+    ("drama", "Drama"),
+    ("biographical", "Drama"),
+    ("biopic", "Drama"),
+    ("courtroom", "Drama"),
+    ("historical", "Drama"),
+)
+
+_BOOK_GENRE_RULES: tuple[tuple[str, str], ...] = (
+    ("science fiction", "Sci-Fi"),
+    ("sci-fi", "Sci-Fi"),
+    ("cyberpunk", "Sci-Fi"),
+    ("dystopian", "Sci-Fi"),
+    ("speculative fiction", "Sci-Fi"),
+    ("fantasy", "Fantasy"),
+    ("horror", "Horror"),
+    ("gothic", "Horror"),
+    ("ghost", "Horror"),
+    ("thriller", "Thriller"),
+    ("suspense", "Thriller"),
+    ("espionage", "Thriller"),
+    ("spy", "Thriller"),
+    ("crime", "Crime"),
+    ("mystery", "Crime"),
+    ("detective", "Crime"),
+    ("noir", "Crime"),
+    ("police", "Crime"),
+    ("murder", "Crime"),
+    ("non-fiction", "Non-Fiction"),
+    ("nonfiction", "Non-Fiction"),
+    ("biography", "Non-Fiction"),
+    ("autobiography", "Non-Fiction"),
+    ("memoir", "Non-Fiction"),
+    ("history", "Non-Fiction"),
+    ("essays", "Non-Fiction"),
+    ("journalism", "Non-Fiction"),
+    ("true crime", "Non-Fiction"),
+    ("fiction", "Fiction"),
+    ("novel", "Fiction"),
+)
+
+_OL_IGNORED_SUBJECT_TOKENS: tuple[str, ...] = (
+    "accessible book",
+    "protected daisy",
+    "in library",
+    "lending library",
+    "large type",
+    "nyt:",
+    "reading level",
+    "new york times",
+    "bestseller",
+    "open library",
+    "overdrive",
+    "award",
+    "prize",
+    "fiction",
+    "general",
+    "english",
+)
+
+
+def truncate_clean(text: str, max_len: int = 650) -> str:
+    """Collapse whitespace and truncate at a sentence or word boundary — never mid-word."""
+    clean = " ".join(str(text or "").split()).strip()
+    if not clean or len(clean) <= max_len:
+        return clean
+    window = clean[:max_len]
+    sentence_ends = [m.end() for m in _SENTENCE_END_RE.finditer(window)]
+    min_sentence_len = min(140, int(max_len * 0.35))
+    if sentence_ends and sentence_ends[-1] >= min_sentence_len:
+        return window[: sentence_ends[-1]].strip()
+    cut = max(1, max_len - 1)
+    clipped = clean[:cut]
+    if cut < len(clean) and not clean[cut].isspace():
+        parts = clipped.rsplit(" ", 1)
+        if len(parts) == 2 and parts[0]:
+            clipped = parts[0]
+    clipped = clipped.rstrip(" ,.;:-–—")
+    return f"{clipped}…" if clipped else f"{clean[:cut].rstrip()}…"
+
+
+def _map_external_genres(raw_terms: list[str], medium: str) -> list[str]:
+    rules = _BOOK_GENRE_RULES if medium == "book" else _MOVIE_GENRE_RULES
+    haystack = " | ".join(str(t or "").casefold() for t in raw_terms if str(t or "").strip())
+    if not haystack:
+        return []
+    out: list[str] = []
+    for needle, mapped in rules:
+        if needle in haystack and mapped not in out:
+            out.append(mapped)
+        if len(out) >= 3:
+            break
+    return out
+
+
+def _format_subgenre_phrase(raw: str) -> str:
+    clean = " ".join(str(raw or "").split()).strip(" ,.;:-–—/")
+    if not clean:
+        return ""
+    words = clean.split()[:5]
+    joined = " ".join(words)
+    if len(joined) > 64:
+        joined = truncate_clean(joined, 64).rstrip("…").strip()
+    if not joined:
+        return ""
+    return joined[0].upper() + joined[1:]
+
+
+def _derive_book_subgenre(subjects: list[str]) -> str:
+    for raw in subjects:
+        clean = " ".join(str(raw or "").split()).strip()
+        low = clean.casefold()
+        if not clean or len(clean) > 44 or len(clean) < 4:
+            continue
+        if any(ch in clean for ch in (",", ":", ";", "(", ")", "[", "]", "--")):
+            continue
+        if any(bad in low for bad in _OL_IGNORED_SUBJECT_TOKENS):
+            continue
+        if low.isdigit():
+            continue
+        return _format_subgenre_phrase(clean)
+    return ""
+
+
+def _parse_wikipedia_film_metadata(extract: str, page_title: str = "") -> dict[str, Any]:
+    """Extract canonical title, director, release year, genres, and subgenre from a Wikipedia film intro."""
+    clean_extract = " ".join(str(extract or "").split()).strip()
+    lead = re.split(r"(?<=[.!?])\s+", clean_extract, maxsplit=1)[0] if clean_extract else ""
+    matched_title = _WIKI_FILM_DISAMBIG_RE.sub("", str(page_title or "").strip()).strip()
+
+    release_year: int | None = None
+    m_yr = _WIKI_LEAD_YEAR_RE.search(lead) or _WIKI_YEAR_IN_TITLE_RE.search(page_title) or _WIKI_ANY_YEAR_RE.search(lead)
+    if m_yr:
+        yr_val = int(m_yr.group(1))
+        if 1888 <= yr_val <= 2100:
+            release_year = yr_val
+
+    creator = ""
+    m_dir = _WIKI_DIRECTOR_RE.search(lead)
+    if m_dir:
+        raw_dir = _WIKI_DIRECTOR_STOP_RE.split(m_dir.group(1).strip(), maxsplit=1)[0]
+        creator = " ".join(raw_dir.split()).strip(" ,.;:-–—")[:140]
+
+    genres: list[str] = []
+    subgenre = ""
+    m_desc = _WIKI_DESCRIPTOR_RE.search(lead)
+    if m_desc:
+        raw_desc = " ".join(m_desc.group(1).split()).strip()
+        stripped = _WIKI_NATIONALITY_PREFIX_RE.sub("", raw_desc).strip(" ,.;:-–—")
+        phrase = stripped or raw_desc
+        genres = _map_external_genres([phrase, raw_desc], "movie")
+        if phrase:
+            subgenre = _format_subgenre_phrase(phrase)
+    if not genres and lead:
+        genres = _map_external_genres([lead], "movie")
+
+    return {
+        "title": matched_title,
+        "creator": creator,
+        "release_year": release_year,
+        "genres": genres,
+        "subgenre": subgenre,
+    }
 
 
 def google_search_url(medium: str, title: str, creator: str = "") -> str:
@@ -84,11 +306,11 @@ def _lookup_youtube_trailer(
 
 def _extract_openlibrary_description(raw: Any) -> str:
     if isinstance(raw, str):
-        return " ".join(raw.split())[:600]
+        return truncate_clean(raw, 650)
     if isinstance(raw, dict):
         val = raw.get("value")
         if isinstance(val, str):
-            return " ".join(val.split())[:600]
+            return truncate_clean(val, 650)
     return ""
 
 
@@ -99,13 +321,13 @@ def verify_book_open_library(
     timeout: int = 8,
     include_overview: bool = False,
 ) -> dict[str, Any]:
-    """Verify book metadata (cover, publish year, page count) via Open Library."""
+    """Verify book metadata (cover, publish year, page count, subjects) via Open Library."""
     fallback_url = google_search_url("book", title, author)
     try:
         params: dict[str, Any] = {
             "title": title,
             "limit": 4,
-            "fields": "key,title,author_name,first_publish_year,cover_i,number_of_pages_median",
+            "fields": "key,title,author_name,first_publish_year,cover_i,number_of_pages_median,subject",
         }
         if author.strip():
             params["author"] = author.strip()
@@ -146,6 +368,7 @@ def verify_book_open_library(
         matched_author = ", ".join(best.get("author_name") or [])[:140] or author
         year = best.get("first_publish_year")
         pages = best.get("number_of_pages_median")
+        subjects = [str(s).strip() for s in (best.get("subject") or []) if str(s).strip()][:20]
         overview = ""
         work_key = str(best.get("key") or "").strip()
         if include_overview and work_key.startswith("/works/"):
@@ -156,15 +379,22 @@ def verify_book_open_library(
                     timeout=min(timeout, 5),
                 )
                 if work_resp.status_code == 200:
-                    overview = _extract_openlibrary_description((work_resp.json() or {}).get("description"))
+                    work_json = work_resp.json() or {}
+                    overview = _extract_openlibrary_description(work_json.get("description"))
+                    if not subjects:
+                        subjects = [str(s).strip() for s in (work_json.get("subjects") or []) if str(s).strip()][:20]
             except (requests.RequestException, ValueError):
                 pass
+        genres = _map_external_genres(subjects, "book")
+        subgenre = _derive_book_subgenre(subjects)
         return {
             "verified": True,
             "source": "openlibrary",
             "title": matched_title,
             "creator": matched_author,
             "release_year": int(year) if isinstance(year, int) else None,
+            "genres": genres,
+            "subgenre": subgenre,
             "cover_url": f"https://covers.openlibrary.org/b/id/{cover_i}-M.jpg" if cover_i else "",
             "runtime_or_pages": f"~{int(pages)} pp." if isinstance(pages, int) and pages > 0 else "",
             "overview": overview,
@@ -281,16 +511,21 @@ def verify_movie_tmdb(
             trailer_url = f"https://www.youtube.com/watch?v={yt_trailers[0]['key']}"
 
         tmdb_genres = [str(g.get("name") or "").strip() for g in (src.get("genres") or []) if g.get("name")]
+        mapped_genres = _map_external_genres(tmdb_genres, "movie")
+        subgenre_parts = [g.lower() if idx > 0 and g != "Sci-Fi" else g for idx, g in enumerate(tmdb_genres[:3])]
+        subgenre = _format_subgenre_phrase(" ".join(subgenre_parts)) if subgenre_parts else ""
         return {
             "verified": True,
             "source": "tmdb",
             "title": matched_title,
             "creator": matched_director,
             "release_year": matched_year,
+            "genres": mapped_genres,
+            "subgenre": subgenre,
             "cover_url": cover_url,
             "trailer_url": trailer_url,
             "runtime_or_pages": runtime_str,
-            "overview": str(src.get("overview") or "").strip()[:600],
+            "overview": truncate_clean(str(src.get("overview") or ""), 650),
             "tmdb_genres": tmdb_genres,
             "lookup_url": f"https://www.themoviedb.org/movie/{movie_id}" if movie_id else fallback_url,
         }
@@ -312,6 +547,11 @@ def verify_movie_fallback(
     trailer_url = ""
     cover_url = ""
     overview = ""
+    matched_title = ""
+    matched_director = director
+    matched_year = year
+    genres: list[str] = []
+    subgenre = ""
     verified = False
 
     try:
@@ -346,16 +586,33 @@ def verify_movie_fallback(
                     cover_url = str(thumb)
                 extract = str(best.get("extract") or "").strip()
                 if extract:
-                    overview = " ".join(extract.split())[:600]
+                    overview = truncate_clean(extract, 650)
+                    parsed_meta = _parse_wikipedia_film_metadata(
+                        extract,
+                        page_title=str(best.get("title") or ""),
+                    )
+                    if parsed_meta["title"]:
+                        matched_title = parsed_meta["title"]
+                    if not matched_director and parsed_meta["creator"]:
+                        matched_director = parsed_meta["creator"]
+                    if not matched_year and parsed_meta["release_year"]:
+                        matched_year = parsed_meta["release_year"]
+                    genres = parsed_meta["genres"]
+                    subgenre = parsed_meta["subgenre"]
     except (requests.RequestException, ValueError):
         pass
 
     if youtube_key.strip():
-        trailer_url = _lookup_youtube_trailer(title, year, youtube_key=youtube_key, timeout=timeout)
+        trailer_url = _lookup_youtube_trailer(title, matched_year, youtube_key=youtube_key, timeout=timeout)
 
     return {
         "verified": verified,
         "source": "wikipedia" if verified else "fallback",
+        "title": matched_title,
+        "creator": matched_director,
+        "release_year": matched_year,
+        "genres": genres,
+        "subgenre": subgenre,
         "cover_url": cover_url,
         "trailer_url": trailer_url,
         "overview": overview,
@@ -431,6 +688,9 @@ def verify_candidate(
 
     enriched["verified"] = bool(info.get("verified"))
     enriched["verify_source"] = str(info.get("source") or "")
+    matched_title = str(info.get("title") or "").strip()
+    if matched_title and title and matched_title.casefold() == title.casefold():
+        enriched["title"] = matched_title
     if info.get("cover_url"):
         enriched["cover_url"] = info["cover_url"]
     if info.get("lookup_url"):
@@ -439,13 +699,19 @@ def verify_candidate(
     if real_trailer:
         enriched["trailer_url"] = real_trailer
     if info.get("overview") and not str(enriched.get("description") or "").strip():
-        enriched["description"] = str(info["overview"]).strip()
+        enriched["description"] = truncate_clean(str(info["overview"]), 650)
     if info.get("runtime_or_pages") and not enriched.get("runtime_or_pages"):
         enriched["runtime_or_pages"] = info["runtime_or_pages"]
     if info.get("release_year") and not enriched.get("release_year"):
         enriched["release_year"] = info["release_year"]
     if info.get("creator") and not enriched.get("creator"):
         enriched["creator"] = info["creator"]
+    if not enriched.get("genres"):
+        ext_genres = info.get("genres") or _map_external_genres(list(info.get("tmdb_genres") or []), medium)
+        if ext_genres:
+            enriched["genres"] = list(ext_genres)[:3]
+    if not str(enriched.get("subgenre") or "").strip() and info.get("subgenre"):
+        enriched["subgenre"] = str(info["subgenre"]).strip()[:100]
     return enriched
 
 

@@ -48,6 +48,12 @@ class TripsMixin(DatabaseBase):
         trip["artifact_count"] = int(
             conn.execute("SELECT COUNT(*) FROM artifacts WHERE trip_id = ?", (tid,)).fetchone()[0]
         )
+        trip["schedule_count"] = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM schedule_items WHERE trip_id = ? AND (day_date != '' OR day_index IS NOT NULL)",
+                (tid,),
+            ).fetchone()[0]
+        )
         return trip
 
     def list_trips_for_user(self, *, email: str, role: str) -> list[dict[str, Any]]:

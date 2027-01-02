@@ -267,8 +267,13 @@ export function initEditDialog() {
         });
       }
       closeDialog($("edit-dialog"));
-      showToast(`Updated "${name}".`, { tone: "ok" });
-      await appHooks.refreshAllData();
+      const tasks = [appHooks.refreshAllData()];
+      if (kind === "place" && $("place-detail-dialog")?.open && state.activeDetailPlaceId === editId) {
+        tasks.push(appHooks.openPlaceDetailDialog(editId));
+      } else if (kind === "event" && $("event-detail-dialog")?.open && state.activeDetailEventId === editId) {
+        tasks.push(appHooks.openEventDetailDialog(editId));
+      }
+      await Promise.all(tasks);
     } catch (err) {
       showToast(err.message || "Could not update item.", { tone: "danger" });
     } finally {

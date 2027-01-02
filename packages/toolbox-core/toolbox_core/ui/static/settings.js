@@ -549,7 +549,7 @@ export class TbSettingsModalElement extends BaseElement {
       const tabBtn = document.createElement("button");
       tabBtn.type = "button";
       tabBtn.id = `tb-settings-tab-${def.id}`;
-      tabBtn.className = "tab-btn";
+      tabBtn.className = "tb-settings-tab";
       tabBtn.setAttribute("role", "tab");
       tabBtn.dataset.settingsTab = def.id;
       const isInitial = def.id === this._activeTab;
@@ -559,10 +559,17 @@ export class TbSettingsModalElement extends BaseElement {
       const labelSpan = document.createElement("span");
       labelSpan.textContent = def.label;
       tabBtn.append(labelSpan);
-      tabBtn.addEventListener("click", () => this.setTab(def.id));
+      tabBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        this.setTab(def.id);
+      });
       tablist.append(tabBtn);
       this._tabBtns[def.id] = tabBtn;
     }
+
+    tablist.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+    });
 
     tablist.addEventListener("keydown", (e) => {
       const keyEv = /** @type {KeyboardEvent} */ (e);
@@ -1136,7 +1143,6 @@ export class TbSettingsModalElement extends BaseElement {
             }
           }
           this._setFooterStatus("Saved.");
-          showToast("App settings saved", { tone: "ok" });
           this._opts.onAppSaved?.(resp);
           this.dispatchEvent(
             new CustomEvent("tb-settings-saved", {
@@ -1823,7 +1829,6 @@ export class TbSettingsModalElement extends BaseElement {
         void this._pushCtrl?.refresh();
         void this._shareCtrl?.refresh();
         this._setFooterStatus("Saved.");
-        showToast("Suite defaults saved", { tone: "ok" });
         this._opts.onSuiteSaved?.(savedPrefs, resp);
         this.dispatchEvent(
           new CustomEvent("tb-settings-saved", {
@@ -2407,7 +2412,6 @@ export class TbSettingsModalElement extends BaseElement {
             this._data.admin.custom_prompt.exists = Boolean(resp?.exists);
           }
           this._setFooterStatus("Saved.");
-          showToast("Custom prompt saved", { tone: "ok" });
           this.dispatchEvent(
             new CustomEvent("tb-settings-saved", {
               bubbles: true,
@@ -2504,7 +2508,10 @@ export class TbSettingsModalElement extends BaseElement {
         copyBtn.append(tbIcon("copy"));
         copyBtn.addEventListener("click", async () => {
           await copyText(cmd);
-          showToast("Copied command", { tone: "ok" });
+          copyBtn.replaceChildren(tbIcon("check"));
+          window.setTimeout(() => {
+            copyBtn.replaceChildren(tbIcon("copy"));
+          }, 1500);
         });
 
         well.append(copy, copyBtn);

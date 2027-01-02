@@ -14,10 +14,13 @@ import { PROPOSAL_FENCE, STORAGE_PREFIX, appHooks, loadBoard, runtime, state } f
 let _controller = null;
 
 const SCHEDULE_STARTER_PROMPTS = [
-  { label: "Plan 2 days", prompt: "Plan today and tomorrow" },
-  { label: "Rebalance 3d", prompt: "Rebalance the next 3 days" },
-  { label: "Fit downtime", prompt: "Fit in downtime without falling behind" },
-  { label: "Split big task", prompt: "Break my biggest task into 20–30 min pieces" },
+  { label: "Plan today and tomorrow", prompt: "Plan today and tomorrow" },
+  { label: "Rebalance the next 3 days", prompt: "Rebalance the next 3 days" },
+  { label: "Fit in downtime without falling behind", prompt: "Fit in downtime without falling behind" },
+  {
+    label: "Break my biggest task into 20–30 min pieces",
+    prompt: "Break my biggest task into 20–30 min pieces",
+  },
 ];
 
 /**
@@ -113,7 +116,7 @@ export function initAdvisor() {
     fenceTag: PROPOSAL_FENCE,
     useThreads: true,
     defaultThreadTitle: "New planning chat",
-    hideThreadBarWhenSingle: true,
+    hideThreadBarWhenSingle: false,
     streamUrl: "/api/advisor/stream",
     cancelUrl: "/api/advisor/cancel",
     applyProposalUrl: "/api/advisor/proposals/apply",

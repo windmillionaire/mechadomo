@@ -83,6 +83,21 @@
     inline-size: 100%;
   }
 
+  .drill-dialog-primary-slot {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  @supports (appearance: base-select) {
+    select.tb-select:not(:has(> button)) {
+      padding-inline-end: 2rem;
+    }
+
+    .advisor-thread-bar select:not(:has(> button)) {
+      padding-inline-end: 1.75rem;
+    }
+  }
+
   /* ===== AI Tutor Pane Extras ===== */
   .advisor-head-copy {
     display: flex;
@@ -96,19 +111,6 @@
     align-items: center;
     gap: 0.35rem;
     flex-shrink: 0;
-  }
-
-  .advisor-prompts {
-    padding: 0.45rem 0.85rem;
-    border-top: 1px solid var(--border);
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
-    flex-shrink: 0;
-  }
-
-  .advisor-prompts::-webkit-scrollbar {
-    display: none;
   }
 
   .chat-proposals-stack {
@@ -913,19 +915,24 @@
     display: block;
   }
 
+  .video-thumb-btn.is-fallback {
+    aspect-ratio: auto;
+    background: transparent;
+    border-bottom: 1px solid var(--border);
+  }
+
   .video-thumb-fallback {
     inline-size: 100%;
-    block-size: 100%;
-    padding: 0.85rem 0.95rem;
+    padding: 0.55rem 0.85rem;
+    min-block-size: 42px;
     display: flex;
-    flex-direction: column;
+    flex-direction: row;
     justify-content: space-between;
-    align-items: flex-start;
+    align-items: center;
     text-align: start;
-    gap: 0.35rem;
+    gap: 0.5rem;
     background:
-      radial-gradient(120% 90% at 10% 0%, color-mix(in oklab, var(--accent) 16%, transparent), transparent 65%),
-      var(--surface-2);
+      linear-gradient(90deg, color-mix(in oklab, var(--accent) 12%, var(--surface-2)), var(--surface-2) 68%);
     color: var(--text);
   }
 
@@ -935,22 +942,47 @@
     text-transform: uppercase;
     letter-spacing: 0.05em;
     color: var(--accent);
-  }
-
-  .video-thumb-title {
-    font-size: 0.98rem;
-    font-weight: 700;
-    line-height: 1.28;
-    padding-inline-end: 3.1rem;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
+    min-inline-size: 0;
     overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
-  .video-thumb-sub {
-    font-size: 0.76rem;
+  .video-thumb-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex-shrink: 0;
+  }
+
+  .video-thumb-dur {
+    padding: 0.12rem 0.4rem;
+    border-radius: 4px;
+    background: var(--surface);
+    border: 1px solid var(--border);
     color: var(--muted);
+    font-size: 0.72rem;
+    font-weight: 600;
+  }
+
+  .video-thumb-play {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 24px;
+    block-size: 24px;
+    border-radius: 999px;
+    background: var(--accent-tint);
+    border: 1px solid var(--accent-border);
+    color: var(--accent);
+  }
+
+  .video-card > .tb-card-actions > .tb-card-act {
+    flex: 1 1 auto;
+  }
+
+  .video-card > .tb-card-actions > .tb-card-act:last-child {
+    border-inline-end: 0;
   }
 
   .video-dur-tag {
@@ -1173,6 +1205,18 @@
     gap: 0.35rem;
     flex-wrap: wrap;
     min-inline-size: 0;
+  }
+
+  .profile-memory-disconnected {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    min-inline-size: 0;
+  }
+
+  .profile-memory-hint {
+    opacity: 0.85;
+    line-height: 1.35;
   }
 
   .profile-deck-count,

@@ -2,6 +2,217 @@ import { renderMarkdown, showToast } from "toolbox-ui";
 import { els } from "./dom.js";
 import { cleanPreviewText, state } from "./state.js";
 
+function renderKatexElement(tex, display) {
+  const el = document.createElement(display ? "div" : "span");
+  el.className = display ? "math-block" : "math-inline";
+  if (window.katex && typeof window.katex.render === "function") {
+    try {
+      window.katex.render(tex, el, {
+        displayMode: Boolean(display),
+        throwOnError: false,
+        strict: "ignore",
+      });
+    } catch {
+      el.textContent = display ? `$$${tex}$$` : `$${tex}$`;
+    }
+  } else {
+    el.textContent = display ? `$$${tex}$$` : `$${tex}$`;
+  }
+  return el;
+}
+
+/**
+ * Safely render inline/display KaTeX math inside a plain-text user chat bubble.
+ * Non-math text (including any raw HTML) is inserted strictly as Text nodes.
+ * @param {HTMLElement | null | undefined} container
+ * @param {string} source
+ */
+export function renderUserPromptMath(container, source) {
+  if (!container) return;
+  container.replaceChildren();
+  const raw = String(source || "").replace(/\r\n/g, "\n");
+  if (!raw) return;
+
+  const tokens = [];
+  const pushToken = (item) => {
+    const idx = tokens.length;
+    tokens.push(item);
+    return `\uE000TBUTOK${idx}\uE001`;
+  };
+
+  const fenceSplit = raw.split(/(```[\s\S]*?```|```[\s\S]*$)/g);
+  const tokenized = fenceSplit
+    .map((segment, segIdx) => {
+      if (segIdx % 2 === 1) return segment;
+      const codeSplit = segment.split(/(`[^`\n]+`)/g);
+      return codeSplit
+        .map((chunk, cIdx) => {
+          if (cIdx % 2 === 1) return chunk;
+          let s = chunk;
+          s = s.replace(/\\\$/g, () => pushToken({ type: "dollar" }));
+          s = s.replace(/\$\$([\s\S]+?)\$\$/g, (_, tex) => pushToken({ type: "math", tex: tex.trim(), display: true }));
+          s = s.replace(/\\\[([\s\S]+?)\\\]/g, (_, tex) => pushToken({ type: "math", tex: tex.trim(), display: true }));
+          s = s.replace(/\\\(([^)\n]+?)\\\)/g, (_, tex) => pushToken({ type: "math", tex: tex.trim(), display: false }));
+          s = s.replace(/(?<!\$)\$(?!\s|\$)([^$\n]+?)(?<!\s|\$)\$(?!\$)/g, (_, tex) =>
+            pushToken({ type: "math", tex: tex.trim(), display: false }),
+          );
+          return s;
+        })
+        .join("");
+    })
+    .join("");
+
+  if (tokens.length === 0) {
+    container.textContent = raw;
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  const tokenRe = /\uE000TBUTOK(\d+)\uE001/g;
+  let last = 0;
+  let m;
+  while ((m = tokenRe.exec(tokenized)) !== null) {
+    if (m.index > last) {
+      frag.append(document.createTextNode(tokenized.slice(last, m.index)));
+    }
+    const tok = tokens[Number(m[1])];
+    if (!tok) {
+      frag.append(document.createTextNode(m[0]));
+    } else if (tok.type === "dollar") {
+      frag.append(document.createTextNode("$"));
+    } else if (tok.type === "math") {
+      frag.append(renderKatexElement(tok.tex, tok.display));
+    }
+    last = tokenRe.lastIndex;
+  }
+  if (last < tokenized.length) {
+    frag.append(document.createTextNode(tokenized.slice(last)));
+  }
+  container.append(frag);
+}
+
+/**
+ * Keep ordered and unordered lists contiguous around display-math blocks and
+ * preserve explicit `<ol start="N">` numbering when an ordered list resumes after a block.
+ * @param {string} tokenized
+ * @param {Array<Record<string, any>>} tokens
+ * @param {(item: Record<string, any>) => string} pushToken
+ * @returns {string}
+ */
+export function preserveMarkdownListsAroundMath(tokenized, tokens, pushToken) {
+  const isDisplayMathLine = (line) => {
+    const trimmed = String(line || "").trim();
+    if (!trimmed) return false;
+    const parts = trimmed.split(/\s+/);
+    return parts.every((part) => {
+      const m = /^\uE000TBTOK(\d+)\uE001$/.exec(part);
+      if (!m) return false;
+      const tok = tokens[Number(m[1])];
+      return Boolean(tok && tok.type === "math" && tok.display);
+    });
+  };
+
+  const lines = String(tokenized || "").split("\n");
+  /** @type {string[]} */
+  const merged = [];
+  let inFence = false;
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    if (line.trimStart().startsWith("```")) {
+      inFence = !inFence;
+      merged.push(line);
+      i += 1;
+      continue;
+    }
+    if (inFence) {
+      merged.push(line);
+      i += 1;
+      continue;
+    }
+
+    const ordMatch = /^(\s*)(\d+)\.\s+(.*)$/.exec(line);
+    const ulMatch = !ordMatch ? /^(\s*)[-*]\s+(.*)$/.exec(line) : null;
+    if (!ordMatch && !ulMatch) {
+      merged.push(line);
+      i += 1;
+      continue;
+    }
+
+    const isOrdered = Boolean(ordMatch);
+    let combined = line;
+    let j = i + 1;
+
+    // 1. Fold immediately following indented display-math continuation lines into this list item
+    while (j < lines.length && /^\s+/.test(lines[j]) && isDisplayMathLine(lines[j])) {
+      combined += ` ${lines[j].trim()}`;
+      j += 1;
+    }
+
+    // 2. Fold loose display-math lines separated by blank lines when followed by another list item of the same kind
+    while (j < lines.length) {
+      let k = j;
+      while (k < lines.length && lines[k].trim() === "") k += 1;
+      const mathStart = k;
+      /** @type {string[]} */
+      const mathChunks = [];
+      while (k < lines.length && isDisplayMathLine(lines[k])) {
+        mathChunks.push(lines[k].trim());
+        k += 1;
+        while (k < lines.length && lines[k].trim() === "") k += 1;
+      }
+      if (mathChunks.length === 0 || k >= lines.length) break;
+      const nextSameList = isOrdered
+        ? /^\s*\d+\.\s+/.test(lines[k])
+        : /^\s*[-*]\s+/.test(lines[k]);
+      const wasIndentedMath = mathStart < lines.length && /^\s+/.test(lines[mathStart]);
+      if (nextSameList || wasIndentedMath) {
+        combined += ` ${mathChunks.join(" ")}`;
+        j = k;
+      } else {
+        break;
+      }
+    }
+
+    merged.push(combined);
+    i = j;
+  }
+
+  // Stamp explicit `<ol start="N">` markers on any ordered list that begins at N > 1
+  const out = [];
+  let inFence2 = false;
+  let inOrderedList = false;
+  for (const line of merged) {
+    if (line.trimStart().startsWith("```")) {
+      inFence2 = !inFence2;
+      inOrderedList = false;
+      out.push(line);
+      continue;
+    }
+    if (inFence2) {
+      out.push(line);
+      continue;
+    }
+    const ord = /^(\s*)(\d+)\.\s+(.*)$/.exec(line);
+    if (ord) {
+      const num = Number(ord[2]);
+      if (!inOrderedList && Number.isFinite(num) && num > 1) {
+        const startTok = pushToken({ type: "olstart", start: num });
+        out.push(`${ord[1]}${ord[2]}. ${startTok}${ord[3]}`);
+      } else {
+        out.push(line);
+      }
+      inOrderedList = true;
+    } else {
+      inOrderedList = false;
+      out.push(line);
+    }
+  }
+
+  return out.join("\n");
+}
+
 export function renderStudyMarkdown(container, source) {
   if (!container) return;
   const tokens = [];
@@ -14,7 +225,7 @@ export function renderStudyMarkdown(container, source) {
   const raw = String(source || "").replace(/\r\n/g, "\n");
   // Split around fenced code blocks so code content is never touched by math/link tokenizers
   const fenceSplit = raw.split(/(```[\s\S]*?```|```[\s\S]*$)/g);
-  const tokenized = fenceSplit
+  const tokenizedRaw = fenceSplit
     .map((segment, segIdx) => {
       if (segIdx % 2 === 1) return segment;
       // Preserve inline code spans first
@@ -43,6 +254,7 @@ export function renderStudyMarkdown(container, source) {
         .join("");
     })
     .join("");
+  const tokenized = preserveMarkdownListsAroundMath(tokenizedRaw, tokens, pushToken);
 
   const renderMath = (root) => {
     if (tokens.length > 0) {
@@ -71,6 +283,13 @@ export function renderStudyMarkdown(container, source) {
           const tok = tokens[Number(m[1])];
           if (!tok) {
             frag.append(document.createTextNode(m[0]));
+          } else if (tok.type === "olstart") {
+            const li = tn.parentElement?.closest("li");
+            const ol = li?.parentElement;
+            if (ol && ol.tagName === "OL" && ol.firstElementChild === li) {
+              ol.setAttribute("start", String(tok.start));
+              /** @type {HTMLOListElement} */ (ol).start = tok.start;
+            }
           } else if (tok.type === "dollar") {
             frag.append(document.createTextNode("$"));
           } else if (tok.type === "wslink") {
@@ -81,22 +300,7 @@ export function renderStudyMarkdown(container, source) {
             btn.textContent = tok.label || tok.relPath;
             frag.append(btn);
           } else if (tok.type === "math") {
-            const el = document.createElement(tok.display ? "div" : "span");
-            el.className = tok.display ? "math-block" : "math-inline";
-            if (window.katex && typeof window.katex.render === "function") {
-              try {
-                window.katex.render(tok.tex, el, {
-                  displayMode: Boolean(tok.display),
-                  throwOnError: false,
-                  strict: "ignore",
-                });
-              } catch {
-                el.textContent = tok.display ? `$$${tok.tex}$$` : `$${tok.tex}$`;
-              }
-            } else {
-              el.textContent = tok.display ? `$$${tok.tex}$$` : `$${tok.tex}$`;
-            }
-            frag.append(el);
+            frag.append(renderKatexElement(tok.tex, tok.display));
           }
           last = tokenRe.lastIndex;
         }

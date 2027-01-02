@@ -3,9 +3,9 @@ import { formatMoney } from "../dates.js";
 import { makeUiIcon } from "../travel_utils.js";
 import { apiJson } from "./api.js";
 import { consumeSsePost } from "./chat.js";
-import { $, showToast } from "./dom.js";
+import { $, clearFormValidation, showToast, wireFormValidation } from "./dom.js";
 import { createScreenshotExtractor } from "./extractor.js";
-import { setMobilePanel } from "./layout.js";
+import { openChatDrawer } from "./layout.js";
 import { BOOT, getDefaultCurrency, getDefaultHomeOrigin, setCurrencySelectValue, state } from "./state.js";
 import { loadTrips, renderUploads } from "./workspace.js";
 
@@ -16,6 +16,7 @@ const artTemplateSelect = $("art-template-select");
 const artTemplateDesc = $("art-template-desc");
 const artLegSelect = $("art-leg-select");
 const optionDialog = $("option-dialog");
+const optionForm = $("option-form");
 
 let editingTripId = "";
 let refiningArtifact = null;
@@ -48,6 +49,7 @@ export async function openTripDialog(existingTrip = null) {
 
   const checklist = $("trip-members-checklist");
   checklist.replaceChildren("Loading allowlist…");
+  clearFormValidation(tripForm);
   openDialog(tripDialog, { initialFocus: "#trip-title-input" });
 
   try {
@@ -154,6 +156,9 @@ export function openManualOptionDialog(artifact, { option = null, groupId = "", 
   $("opt-submit-btn").textContent = isEdit
     ? "Save Changes"
     : (isChecklist ? "Add Item" : "Add to Board");
+  $("opt-name-input").dataset.requiredMsg = isChecklist
+    ? "Enter a checklist item."
+    : "Enter an option name.";
 
   const subLabels = {
     prep_checklist: "Timing / due (optional)",
@@ -209,6 +214,7 @@ export function openManualOptionDialog(artifact, { option = null, groupId = "", 
       option?.tagline || option?.summary || option?.why_go || option?.notes || "";
   }
   optExtractor?.reset();
+  clearFormValidation(optionForm);
   optExtractor?.setMode(isEdit ? "manual" : "autofill");
   openDialog(optionDialog, {
     initialFocus: isEdit ? "#opt-name-input" : "#opt-snippet-input",
@@ -218,6 +224,9 @@ export function openManualOptionDialog(artifact, { option = null, groupId = "", 
 // ── Event Binding ───────────────────────────────────────────────────────
 
 export function initTripAndBoardDialogs() {
+  wireFormValidation(tripForm);
+  wireFormValidation(optionForm);
+
   optExtractor = createScreenshotExtractor({
     dialog: optionDialog,
     prefix: "opt",
@@ -284,6 +293,7 @@ export function initTripAndBoardDialogs() {
   tripDialog.addEventListener("close", async () => {
     const rv = tripDialog.returnValue;
     tripDialog.returnValue = "";
+    clearFormValidation(tripForm);
     if (rv !== "save") return;
     const memberEmails = Array.from(
       /** @type {NodeListOf<HTMLInputElement>} */ (tripForm.querySelectorAll('input[name="member_email"]:checked')),
@@ -303,18 +313,16 @@ export function initTripAndBoardDialogs() {
           method: "PATCH",
           body: JSON.stringify(payload),
         });
-        await loadTrips(editingTripId);
-        showToast("Trip updated.");
+        await loadTrips(state.activeTripId === editingTripId ? editingTripId : "");
       } else {
         const res = await apiJson("/api/trips", {
           method: "POST",
           body: JSON.stringify(payload),
         });
         await loadTrips(res.trip.id);
-        showToast("Trip created.");
       }
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   });
 
@@ -341,11 +349,11 @@ export function initTripAndBoardDialogs() {
       option_count: Number($("art-count-select").value || 4),
       focus: $("art-focus-input").value.trim(),
     };
-    setMobilePanel("chat");
+    openChatDrawer();
     try {
       await consumeSsePost(`/api/trips/${encodeURIComponent(state.activeTripId)}/artifacts/generate`, body);
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   });
 
@@ -366,7 +374,6 @@ export function initTripAndBoardDialogs() {
 
     const nextData = structuredClone(art.data || {});
     const tpl = art.template_type;
-    const isEdit = Boolean(existingOpt || existingItem);
 
     if (tpl === "prep_checklist") {
       nextData.groups = nextData.groups || [];
@@ -434,9 +441,8 @@ export function initTripAndBoardDialogs() {
       const idx = state.tripDetail.artifacts.findIndex((a) => a.id === art.id);
       if (idx >= 0) state.tripDetail.artifacts[idx] = res.artifact;
       dialogHandlers.renderBoardPane();
-      showToast(isEdit ? "Changes saved." : (tpl === "prep_checklist" ? "Checklist item added." : "Option added."));
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   });
 }

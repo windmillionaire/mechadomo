@@ -144,16 +144,20 @@ function renderPlaceDetail(place, linkedEvents) {
   const notesForm = $("place-notes-form");
   const notesInput = $("place-notes-input");
   const notesToggleLabel = $("place-notes-toggle-label");
+  const notesToggleIcon =
+    $("place-notes-toggle-icon") || $("place-notes-toggle-btn")?.querySelector?.("tb-icon");
   notesForm.hidden = true;
   notesInput.value = place.notes || "";
   if (place.notes) {
     notesDisplay.textContent = place.notes;
     notesDisplay.hidden = false;
     notesToggleLabel.textContent = "Edit Notes";
+    notesToggleIcon?.setAttribute("name", "edit");
   } else {
     notesDisplay.textContent = "";
     notesDisplay.hidden = true;
     notesToggleLabel.textContent = "Add Notes";
+    notesToggleIcon?.setAttribute("name", "plus");
   }
 
   const evSec = $("place-detail-events-section");
@@ -250,7 +254,6 @@ function renderPlaceDetail(place, linkedEvents) {
   }
 
   $("place-detail-edit-btn").onclick = () => {
-    closeDialog($("place-detail-dialog"));
     appHooks.openEditDialog({ editPlace: place });
   };
   $("place-detail-delete-btn").onclick = async () => {
@@ -263,7 +266,6 @@ function renderPlaceDetail(place, linkedEvents) {
     if (!ok) return;
     await apiJson(`/api/places/${encodeURIComponent(place.id)}`, { method: "DELETE" });
     closeDialog($("place-detail-dialog"));
-    showToast(`Deleted "${place.name}".`, { tone: "accent" });
     await appHooks.refreshAllData();
   };
 }
@@ -307,7 +309,6 @@ export function initPlaceDetailDialog() {
       });
       const detail = await apiJson(`/api/places/${encodeURIComponent(state.activeDetailPlaceId)}`);
       renderPlaceDetail(detail.place, detail.events || []);
-      showToast("Saved pass reason.", { tone: "ok" });
       await appHooks.refreshAllData();
     } catch (err) {
       showToast(err?.message || "Could not save pass reason.", { tone: "danger" });
@@ -324,10 +325,11 @@ export function initPlaceDetailDialog() {
       });
       const detail = await apiJson(`/api/places/${encodeURIComponent(state.activeDetailPlaceId)}`);
       renderPlaceDetail(detail.place, detail.events || []);
-      showToast(
-        res.warning || (res.verified ? "Refreshed place details." : "Could not verify location."),
-        { tone: res.warning ? "warm" : res.verified ? "ok" : "accent" },
-      );
+      if (res.warning) {
+        showToast(res.warning, { tone: "warm" });
+      } else if (!res.verified) {
+        showToast("Could not verify location.", { tone: "warm" });
+      }
       await appHooks.refreshAllData();
     } catch (err) {
       showToast(err.message || "Refresh failed.", { tone: "danger" });

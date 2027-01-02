@@ -156,21 +156,14 @@ export function updateHash({ push = false } = {}) {
   }
 }
 
-export async function switchTab(tab, { skipHash = false, pushHistory = true } = {}) {
-  const safeTab = tab === "atlas" ? "atlas" : "explore";
-  const changed = state.activeTab !== safeTab;
-  state.activeTab = safeTab;
-  swapPanel(
-    els.workspaceMain,
-    () => {
-      els.panelExplore.hidden = safeTab !== "explore";
-      els.panelAtlas.hidden = safeTab !== "atlas";
-    },
-    { revealSelector: ".tab-panel" },
-  );
+export function syncNavTabHighlight() {
+  const highlightedTab =
+    state.activeTab === "explore" && state.lessonReturnTab === "atlas"
+      ? "atlas"
+      : state.activeTab;
 
   /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".tab-btn, .bottom-nav-btn")).forEach((btn) => {
-    const active = btn.dataset.tab === safeTab;
+    const active = btn.dataset.tab === highlightedTab;
     btn.classList.toggle("active", active);
     if (btn.getAttribute("role") === "tab") {
       btn.setAttribute("aria-selected", String(active));
@@ -181,8 +174,35 @@ export async function switchTab(tab, { skipHash = false, pushHistory = true } = 
       btn.removeAttribute("aria-current");
     }
   });
+}
 
-  if (!skipHash) updateHash({ push: pushHistory && changed });
+export async function switchTab(tab, { skipHash = false, pushHistory = true, resetExplore = false } = {}) {
+  const safeTab = tab === "atlas" ? "atlas" : "explore";
+  const changed = state.activeTab !== safeTab;
+  const resetFromLesson =
+    safeTab === "explore" &&
+    resetExplore &&
+    Boolean(state.activeLesson || !els.lessonReader?.hidden || !els.lessonLoading?.hidden);
+
+  if (safeTab === "atlas") {
+    state.lessonReturnTab = "";
+  }
+  state.activeTab = safeTab;
+  if (resetFromLesson) {
+    appHooks.showExploreHome({ skipHash: true, pushHistory: false });
+  }
+  swapPanel(
+    els.workspaceMain,
+    () => {
+      els.panelExplore.hidden = safeTab !== "explore";
+      els.panelAtlas.hidden = safeTab !== "atlas";
+    },
+    { revealSelector: ".tab-panel" },
+  );
+
+  syncNavTabHighlight();
+
+  if (!skipHash) updateHash({ push: pushHistory && (changed || resetFromLesson) });
   syncTopbarShareVisibility();
   appHooks.syncAdvisorContext();
   els.workspaceMain.scrollTo({ top: 0, behavior: "instant" });

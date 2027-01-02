@@ -113,7 +113,7 @@ function wireEvents() {
     btn.addEventListener("click", () => {
       const targetTab = btn.dataset.tab;
       if (!targetTab) return;
-      switchTab(targetTab);
+      switchTab(targetTab, { resetExplore: targetTab === "explore" });
     });
   }
 
@@ -141,7 +141,7 @@ function wireEvents() {
       ev.preventDefault();
       goNewTopic();
     } else if (ev.key === "1") {
-      switchTab("explore");
+      switchTab("explore", { resetExplore: true });
     } else if (ev.key === "2") {
       switchTab("atlas");
     }

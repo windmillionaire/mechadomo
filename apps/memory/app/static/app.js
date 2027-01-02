@@ -19,7 +19,7 @@ import { initMemoryAdvisor, loadAdvisorThreads } from "./js/advisor.js";
 import { initCardDialogEvents, openCardDialog } from "./js/modals/card_dialog.js";
 import { reviewOfflineQueue, syncPendingReviews } from "./js/offline.js";
 import { consumePendingShareTarget } from "./js/share_target.js";
-import { $, actions, state } from "./js/state.js";
+import { $, actions, setCountBadge, state } from "./js/state.js";
 import { initDecksEvents, loadDecksAndCards, syncDeckSelects } from "./js/views/decks.js";
 import {
   gradeCurrentCard,
@@ -64,9 +64,13 @@ function switchTab(tab, { updateHash = true } = {}) {
     const btn = /** @type {HTMLElement} */ (node);
     const active = btn.dataset.tab === next;
     btn.classList.toggle("active", active);
-    btn.setAttribute("aria-selected", String(active));
-    if (active) btn.setAttribute("aria-current", "page");
-    else btn.removeAttribute("aria-current");
+    if (btn.getAttribute("role") === "tab") {
+      btn.setAttribute("aria-selected", String(active));
+    } else {
+      btn.removeAttribute("aria-selected");
+      if (active) btn.setAttribute("aria-current", "page");
+      else btn.removeAttribute("aria-current");
+    }
   });
 
   if (updateHash) syncUrlHash();
@@ -122,10 +126,19 @@ async function bootAuthenticated() {
     return;
   }
   const raw = boot.raw || {};
+  const caps = boot.capabilities || raw.capabilities || {};
   state.bootstrap = raw;
+  state.capabilities = caps;
+  state.geminiConfigured = caps.gemini_configured !== false;
   state.user = boot.user;
   state.dialects = raw.dialects || {};
+  state.dueTotal = Number(raw.due_total || 0);
   reviewOfflineQueue.setUserScope(state.user?.id);
+
+  setCountBadge($("tab-due-badge"), state.dueTotal);
+  setCountBadge($("mobile-due-badge"), state.dueTotal);
+  setCountBadge($("tab-decks-badge"), Number(raw.deck_count || 0));
+  setCountBadge($("mobile-decks-badge"), Number(raw.deck_count || 0));
 
   $("auth-view").hidden = true;
   $("app-view").hidden = false;

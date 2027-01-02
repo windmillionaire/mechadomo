@@ -367,11 +367,26 @@ function _watchSwRegistration(reg, swContainer, options = {}) {
   /** @param {ServiceWorker | null | undefined} worker */
   const promptForWorker = (worker) => {
     if (!worker || !swContainer.controller || _promptedWorkers.has(worker)) return;
+    const workerUrl = String(worker.scriptURL || "");
+    if (workerUrl && typeof sessionStorage !== "undefined") {
+      try {
+        if (sessionStorage.getItem("tb_sw_dismissed_url") === workerUrl) return;
+      } catch {
+        // ignore storage restrictions
+      }
+    }
     _promptedWorkers.add(worker);
     state.hadController = true;
 
     const applyUpdate = () => {
       state.reloadRequested = true;
+      if (typeof sessionStorage !== "undefined") {
+        try {
+          sessionStorage.removeItem("tb_sw_dismissed_url");
+        } catch {
+          // ignore
+        }
+      }
       try {
         worker.postMessage({ type: "SKIP_WAITING" });
       } catch {
@@ -389,6 +404,16 @@ function _watchSwRegistration(reg, swContainer, options = {}) {
       actionLabel: reloadLabel,
       onAction: applyUpdate,
       persistent: true,
+      dedupeKey: "tb-sw-update",
+      onDismiss: ({ manual }) => {
+        if (manual && workerUrl && typeof sessionStorage !== "undefined") {
+          try {
+            sessionStorage.setItem("tb_sw_dismissed_url", workerUrl);
+          } catch {
+            // ignore
+          }
+        }
+      },
     });
   };
 

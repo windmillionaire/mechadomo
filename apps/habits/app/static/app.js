@@ -204,6 +204,7 @@ function updateNavBadges() {
   const pendingCheckins = buildPendingCheckinMap();
   const pendingSessions = buildPendingSessionCountMap();
   let expAttentionCount = 0;
+  let expReviewCount = 0;
   let queuedCount = 0;
   let habitsCount = 0;
 
@@ -214,7 +215,10 @@ function updateNavBadges() {
     }
     if (e.status === "queued") {
       queuedCount += 1;
-      if (e.queue_ready) expAttentionCount += 1;
+      if (e.queue_ready) {
+        expAttentionCount += 1;
+        expReviewCount += 1;
+      }
       continue;
     }
     const needsReview = Boolean(e.ready_for_verdict || e.rotate_ready);
@@ -230,6 +234,9 @@ function updateNavBadges() {
         needsTodayCheckin = !effectiveStatus;
       }
     }
+    if (needsReview) {
+      expReviewCount += 1;
+    }
     if (needsReview || needsTodayCheckin) {
       expAttentionCount += 1;
     }
@@ -239,6 +246,7 @@ function updateNavBadges() {
   if (revEl) {
     setCountPill(revEl, expAttentionCount);
     revEl.hidden = expAttentionCount === 0;
+    revEl.classList.toggle("is-warn", expReviewCount > 0);
   }
 
   const qEl = $("badge-queued");
@@ -275,14 +283,23 @@ function syncNavPlacement() {
       else topbar.append(nav);
     }
   }
+  syncNavSliderUi();
 }
 
 function syncNavSliderUi() {
-  const navGroup = state.activeView === "habits" ? "habits" : "experiments";
+  const navGroup =
+    state.activeView === "habits" ||
+    (state.activeView === "detail" && state.detailReturnView === "habits")
+      ? "habits"
+      : "experiments";
   for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
     document.querySelectorAll("#nav-switch [data-nav]")
   )) {
-    btn.setAttribute("aria-pressed", String(btn.dataset.nav === navGroup));
+    const isActive = btn.dataset.nav === navGroup;
+    btn.setAttribute("aria-pressed", String(isActive));
+    btn.classList.toggle("active", isActive);
+    if (isActive) btn.setAttribute("aria-current", "page");
+    else btn.removeAttribute("aria-current");
   }
   const addBtn = $("topbar-new-btn");
   if (addBtn) {
@@ -293,11 +310,13 @@ function syncNavSliderUi() {
 }
 
 function renderCurrentView() {
+  syncNavSliderUi();
   renderDailyCheckinButton();
   if (state.activeView === "detail") {
     if (!experimentById(state.activeExperimentId)) {
       state.activeView = "experiments";
       state.activeExperimentId = "";
+      syncNavSliderUi();
       applyPanelVisibility("experiments");
       renderExperimentsView();
       return;
@@ -334,16 +353,18 @@ function switchView(viewName, { syncHash = true } = {}) {
   renderCurrentView();
 }
 
-function openExperimentDetail(expId, { syncHash = true, returnTo = "" } = {}) {
+function openExperimentDetail(expId, { syncHash = true, returnTo = "", evidenceScope = "" } = {}) {
   if (!expId) {
     switchView("experiments", { syncHash });
     return;
   }
+  const exp = experimentById(expId);
   state.detailReturnView =
     returnTo || (state.activeView === "habits" ? "habits" : "experiments");
   state.activeExperimentId = expId;
   state.detailMobileTab = "analysis";
   state.detailChartView = "primary";
+  state.detailEvidenceScope = evidenceScope || (exp?.trial_evidence ? "trial" : "recent");
   state.activeView = "detail";
   syncNavSliderUi();
   applyPanelVisibility("detail");

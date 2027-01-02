@@ -274,6 +274,33 @@ def sse_event(payload: dict[str, Any]) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
+def sanitize_user_ai_error(raw_error: object, *, context: str = "advisor") -> str:
+    """Log raw AI/sandbox/infrastructure errors server-side and return a calm user-facing message."""
+    raw = str(raw_error or "").strip()
+    if raw:
+        logger.warning("AI %s failure (redacted from client response): %s", context, raw[:800])
+    lower = raw.lower()
+    if "timed out" in lower or "timeout" in lower:
+        if context == "omni_fallback":
+            return "AI parsing timed out"
+        return "The AI request timed out. Please try again."
+    if "budget" in lower or "monthly limit" in lower or "usage limit" in lower:
+        if context == "omni_fallback":
+            return "monthly AI usage limit reached"
+        return "Monthly AI usage limit reached. Check usage in Settings."
+    if "rate limit" in lower or "too many requests" in lower:
+        if context == "omni_fallback":
+            return "AI service is temporarily busy"
+        return "AI service is temporarily busy. Please try again shortly."
+    if context == "weekly_review":
+        return "AI review is unavailable right now. Check server AI configuration."
+    if context == "omni_fallback":
+        return "AI parsing is unavailable right now"
+    if context == "omni_file":
+        return "Could not extract data from that file. AI extraction is unavailable right now."
+    return "AI Advisor is unavailable right now. Check server AI configuration."
+
+
 class PushBackgroundDispatcher:
     """Bounded, coalescing background executor for fire-and-forget Web Push syncs."""
 

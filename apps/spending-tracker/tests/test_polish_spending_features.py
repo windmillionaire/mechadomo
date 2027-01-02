@@ -659,3 +659,77 @@ def test_wave5_card_actions_and_shared_overflow_menu_contracts() -> None:
         for m in re.finditer(r"\bicon:\s*([^,\n}]+)", src):
             for icon_name in re.findall(r'["\']([a-z0-9-]+)["\']', m.group(1)):
                 assert icon_name in allowed_icons, f"Invalid action menu icon {icon_name!r} in {fname}"
+
+
+def test_playtest_ux_polish_and_toast_audit_contracts() -> None:
+    static_dir = APP_DIR / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    advisor_js = (static_dir / "js" / "advisor.js").read_text(encoding="utf-8")
+    charts_js = (static_dir / "charts.js").read_text(encoding="utf-8")
+    dialogs_js = (static_dir / "js" / "modals" / "dialogs.js").read_text(encoding="utf-8")
+    inspect_js = (static_dir / "js" / "modals" / "inspect.js").read_text(encoding="utf-8")
+    overview_js = (static_dir / "js" / "views" / "overview.js").read_text(encoding="utf-8")
+    tx_js = (static_dir / "js" / "views" / "transactions.js").read_text(encoding="utf-8")
+
+    # X1: Tab switching & click listeners strictly scoped to Spending's #tabs-bar and workspace panels
+    assert 'class="tabs-bar" id="tabs-bar"' in html
+    assert '#tabs-bar .tab-btn[data-tab]' in app_js
+    assert '#workspace-main > section[role="tabpanel"]' in app_js
+    assert "if (!tabName || !TAB_ORDER.includes(tabName)) return;" in app_js
+
+    # X6: Advisor boots collapsed, standardized robot header, + New button, stacked starter prompts
+    assert 'id="workspace-layout" class="workspace-layout advisor-collapsed"' in html
+    assert 'class="advisor-header advisor-head"' in html
+    assert '<tb-icon name="robot" size="md" class="robot-icon"></tb-icon>' in html
+    assert "<span>+ New</span>" in html
+    assert 'id="advisor-prompts" class="advisor-prompts" hidden' in html
+    assert 'starterPromptsEl: $("advisor-prompts")' in advisor_js
+    assert 'threadBarEl: $("advisor-thread-bar")' in advisor_js
+    assert ".advisor-prompts {" not in css
+
+    # 2.3: Category Share donut stacks cleanly above legend on narrow screens; Monthly Trend avg label margin
+    assert "#category-donut-container" in css
+    assert "aspect-ratio: 1 / 1;" in css
+    assert "flex-direction: column;" in css
+    assert "Math.max(100, Math.ceil(avgText.length * 8.5) + 18)" in charts_js
+
+    # 2.4: Shortcuts dialog closes on Esc and formats Cmd/Ctrl + . and a as distinct keys
+    assert 'id="shortcuts-dialog"' in html
+    assert 'dialog: $("shortcuts-dialog")' in app_js
+    assert 'keys: ["Cmd/Ctrl + .", "a"]' in app_js
+    assert 'e.key === "Escape" && controllers.shortcutsCtrl?.dialog?.open' in app_js
+
+    # 2.5: Merchant History modal widened to tb-dialog-xl with 5-column layout (Account moved under Description)
+    assert 'id="inspect-rows-dialog" class="tb-dialog tb-dialog-xl"' in html
+    assert 'class="tx-table inspect-rows-table"' in html
+    assert "inspect-acct-sub" in inspect_js
+    assert "td.colSpan = 5;" in inspect_js
+
+    # 2.8: Compact desktop card actions & single-column mobile Personal vs. LLC split
+    assert "@container main-pane (min-width: 820px)" in css
+    assert ".split-grid {\n      grid-template-columns: minmax(0, 1fr);" in css
+
+    # 2.9: Mixed-scope category bars render neutral Mixed text instead of LLC pill
+    assert 'c.entity_scope === "mixed"' in charts_js
+
+    # 2.11: Inline novalidate form validation + non-truncated recurring dates
+    for fid in ("account-form", "category-form", "rule-form", "transaction-form"):
+        form_tag = re.search(rf'<form[^>]+id="{fid}"[^>]*>', html)
+        assert form_tag is not None and "novalidate" in form_tag.group(0)
+    assert ".field-error {" in css
+    assert "recurring-next-date" in overview_js
+    assert ".recurring-next-date" in css
+
+    # X8: Redundant immediate-feedback toasts removed
+    for noisy in (
+        "Manual transaction added.",
+        "Account updated.",
+        "Category updated.",
+        "Transaction updated.",
+        "Note saved.",
+        "Category set to",
+    ):
+        assert noisy not in dialogs_js
+        assert noisy not in tx_js

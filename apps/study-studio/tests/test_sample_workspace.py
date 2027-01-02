@@ -195,3 +195,64 @@ def test_study_sample_workspace_launch_scenarios_roles_reset_and_isolation(tmp_p
     csv_export = client.get("/api/usage?format=csv")
     assert csv_export.status_code == 200
     assert "admin+sample@example.com" not in csv_export.text
+
+
+def test_study_near_cap_bootstrap_exposes_synthetic_limits_when_host_caps_unset(tmp_path: Path) -> None:
+    """Finding #22: near_cap /api/bootstrap matches /api/usage synthetic cap when host caps are 0."""
+    clear_sample_caches()
+    al_dir = tmp_path / "allowlists"
+    al_dir.mkdir(exist_ok=True)
+    (al_dir / ".wake-hub").write_text("managed\n", encoding="utf-8")
+    al_file = al_dir / "study.json"
+    # Intentionally omit member limits (0 / unset on host)
+    al_file.write_text(
+        json.dumps({"admins": ["admin@example.com"], "members": ["student@example.com"]}),
+        encoding="utf-8",
+    )
+    launch_key = derive_sample_launch_key("study-near-cap-no-host-limit")
+    (al_dir / SAMPLE_LAUNCH_KEY_FILENAME).write_text(launch_key + "\n", encoding="utf-8")
+
+    cfg = replace(
+        make_settings(tmp_path, study_origin="http://127.0.0.1:8080", member_limit=0),
+        allowlist_file=al_file,
+    )
+    app = create_studio_app(cfg, runner=FakeAgentRunner())
+    client = TestClient(app, base_url="http://127.0.0.1:8080", follow_redirects=False)
+
+    ticket = sign_sample_launch_ticket(
+        launch_key,
+        app_key="study",
+        actor_email="admin@example.com",
+        actor_name="Admin",
+        role="member",
+        scenario="near_cap",
+    )
+    assert client.get(f"/api/auth/sample-launch?ticket={ticket}").status_code == 303
+
+    boot = client.get("/api/bootstrap").json()
+    usage_api = client.get("/api/usage").json()
+    assert boot["sample_workspace"]["scenario"] == "near_cap"
+    assert boot["limits"]["member_monthly_usd_limit"] == 5.0
+    assert boot["limits"]["member_monthly_token_limit"] == 2_000_000
+    assert boot["monthly_limit"] == 2_000_000
+    assert 4.0 <= float(boot["usage"]["estimated_cost_usd"]) <= 4.5
+    # Matches Settings -> Data & AI (/api/usage) synthetic cap exactly
+    assert boot["limits"]["member_monthly_usd_limit"] == usage_api["me"]["usd_limit"]
+    assert boot["limits"]["member_monthly_token_limit"] == usage_api["me"]["token_limit"]
+
+    # Rich scenario must NOT fabricate a synthetic cap when host caps are unset
+    assert client.post("/api/sample-workspace/switch", json={"scenario": "rich"}).status_code == 200
+    rich_boot = client.get("/api/bootstrap").json()
+    assert float(rich_boot["limits"]["member_monthly_usd_limit"]) == 0.0
+    assert int(rich_boot["limits"]["member_monthly_token_limit"]) == 0
+    assert int(rich_boot["monthly_limit"]) == 0
+
+    # Topics Hub payload on rich scenario includes mastery, open mistakes, and pinned counts
+    topics = client.get("/api/topics").json()["topics"]
+    calc = next(t for t in topics if "AP Calculus" in t["title"])
+    assert calc["pinned_count"] == 1
+    assert calc["practice_test_count"] == 2
+    assert calc["graded_test_count"] == 1
+    assert calc["practice_test_avg"] == 80
+    assert calc["open_mistakes_count"] == 2
+

@@ -844,8 +844,25 @@ export function renderRecurringCharges(ov, lbl) {
     }
 
     const sub = document.createElement("div");
-    sub.className = "merchant-row-sub num";
-    sub.textContent = `${item.category_name || "Uncategorized"} · Next est. ${item.next_expected_date} · ${item.occurrences} charges`;
+    sub.className = "merchant-row-sub recurring-row-sub num";
+    const catSpan = document.createElement("span");
+    catSpan.className = "recurring-cat-name";
+    catSpan.textContent = item.category_name || "Uncategorized";
+    const sep1 = document.createElement("span");
+    sep1.className = "merchant-sub-sep";
+    sep1.setAttribute("aria-hidden", "true");
+    sep1.textContent = "·";
+    const nextSpan = document.createElement("span");
+    nextSpan.className = "recurring-next-date";
+    nextSpan.textContent = `Next est. ${item.next_expected_date}`;
+    const sep2 = document.createElement("span");
+    sep2.className = "merchant-sub-sep";
+    sep2.setAttribute("aria-hidden", "true");
+    sep2.textContent = "·";
+    const occSpan = document.createElement("span");
+    occSpan.className = "recurring-occ";
+    occSpan.textContent = `${item.occurrences} charges`;
+    sub.append(catSpan, sep1, nextSpan, sep2, occSpan);
     main.append(titleRow, sub);
 
     const right = document.createElement("div");

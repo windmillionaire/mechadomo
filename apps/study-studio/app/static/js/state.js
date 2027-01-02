@@ -21,7 +21,7 @@ export function initSentry() {
   }
 }
 
-export const VISIBLE_TOPICS_LIMIT = 5;
+export const VISIBLE_TOPICS_LIMIT = 24;
 export const ERROR_LOG_PATH = "__error-log__";
 export const STUDY_SHEET_PATH = "__study-sheet__";
 
@@ -102,6 +102,8 @@ export const state = {
   bgRunning: false,
   creatingTopic: false,
   dialogMode: "create",
+  editingTopicId: "",
+  activeWorkspaceTab: "overview",
   showAllTopics: false,
   defaultModel: "",
   defaultLevel: "college",

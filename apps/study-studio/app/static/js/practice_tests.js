@@ -38,7 +38,7 @@ export async function generatePracticeTest({ questionCount, difficulty, question
     },
     initialPrompt: `Generate Practice Test (${questionCount} questions · ${difficulty})`,
     badgeLabel: "Practice Test",
-    doneToast: "Practice test ready in Study Tool pane",
+    doneToast: "Practice test ready in Study Tools",
   });
 }
 
@@ -54,11 +54,6 @@ export async function retakePracticeTest({ slug, mode = "missed" }) {
     await openPreview(res.path, res.title || res.slug, Date.now(), { force: true });
     renderArtifacts();
     setMobileView("artifact");
-    const qCount = Number(res.question_count || 0);
-    showToast(
-      `Ready: instant retake (${qCount} question${qCount === 1 ? "" : "s"})`,
-      { tone: "ok" },
-    );
   } catch (err) {
     const msg = err?.message || "Could not create retake test.";
     showToast(msg, { tone: "danger" });
@@ -92,7 +87,6 @@ export async function submitPracticeTestFromIframe({ slug, answers = {}, photos 
 
   const uploadedFilenames = [];
   if (!retry && Array.isArray(photos) && photos.length > 0) {
-    showToast(`Uploading ${photos.length} photo(s)…`);
     try {
       for (const item of photos) {
         const qid = String(item?.questionId || "");
@@ -114,7 +108,7 @@ export async function submitPracticeTestFromIframe({ slug, answers = {}, photos 
       renderUploads();
     } catch (err) {
       const msg = err?.message || "Failed to upload photo.";
-      showToast(msg);
+      showToast(msg, { tone: "danger" });
       state.activeTestDraft = priorDraftState;
       postToArtifactFrame({ type: "study-studio:submit-rejected", reason: msg });
       return;
@@ -133,7 +127,6 @@ export async function submitPracticeTestFromIframe({ slug, answers = {}, photos 
       state.activeTestDraft = null;
       setArtifactExpanded(false);
       setMobileView("chat");
-      showToast(retry ? "Retrying grading in Chat" : "Submitted test for grading in Chat");
     },
     body: {
       answers: normalizedAnswers,

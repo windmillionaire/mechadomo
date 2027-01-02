@@ -1,10 +1,10 @@
 import {
-  focusIfFinePointer,
+  initAdvisorDrawer,
   initPaneResizer,
   rafThrottle,
   swapPanel,
 } from "toolbox-ui";
-import { state, truncateAtWord } from "./state.js";
+import { isTypingTarget, state, truncateAtWord } from "./state.js";
 
 /** @param {string} id @returns {any} */
 const $ = (id) => document.getElementById(id);
@@ -14,26 +14,40 @@ export const els = {
   authError: $("auth-error"),
   googleSlot: $("google-signin-slot"),
   appShell: $("app-shell"),
-  workspace: /** @type {HTMLElement | null} */ (document.querySelector(".workspace")),
-  sidebar: $("sidebar"),
-  sidebarToggleBtn: $("sidebar-toggle-btn"),
-  drawerClose: $("drawer-close"),
-  drawerScrim: $("drawer-scrim"),
+  workspaceLayout: $("workspace-layout"),
+  advisorPane: $("advisor-pane"),
+  toggleAdvisorBtn: $("toggle-advisor-btn"),
+  advisorCloseBtn: $("advisor-close-btn"),
   paneResizer: $("pane-resizer"),
-  activeTopicTitle: $("active-topic-title"),
+  drawerScrim: $("drawer-scrim"),
+  workspaceMain: $("workspace-main"),
+  topbarNewTopicBtn: $("topbar-new-topic-btn"),
   suiteMenu: $("suite-menu"),
   shortcutsDialog: $("shortcuts-dialog"),
+  topicsHubView: $("topics-hub-view"),
+  hubToolbar: $("hub-toolbar"),
   newTopicBtn: $("new-topic-btn"),
-  mobileNewTopicBtn: $("mobile-new-topic-btn"),
+  emptyState: $("empty-state"),
   emptyNewTopicBtn: $("empty-new-topic-btn"),
   topicSearchInput: $("topic-search-input"),
   topicLevelFilters: $("topic-level-filters"),
   topicList: $("topic-list"),
   searchResultsPanel: $("search-results-panel"),
-  sidebarActiveTopicGroup: $("sidebar-active-topic-group"),
-  sidebarActiveTopicName: $("sidebar-active-topic-name"),
-  sidebarActiveTopicDesc: $("sidebar-active-topic-desc"),
+  hubQuotaMeter: $("hub-quota-meter"),
+  topicWorkspaceView: $("topic-workspace-view"),
+  backToTopicsBtn: $("back-to-topics-btn"),
+  activeTopicTitle: $("active-topic-title"),
+  openStudySheetBtn: $("open-study-sheet-btn"),
+  pinnedTurnsCount: $("pinned-turns-count"),
   topicActionsBtn: $("topic-actions-btn"),
+  workspaceTabOverview: $("workspace-tab-overview"),
+  workspaceTabTools: $("workspace-tab-tools"),
+  workspaceToolsCount: $("workspace-tools-count"),
+  mobileBottomNav: $("mobile-bottom-nav"),
+  mobileToolsCount: $("mobile-tools-count"),
+  topicOverviewPanel: $("topic-overview-panel"),
+  topicToolsPanel: $("topic-tools-panel"),
+  topicOverviewDesc: $("topic-overview-desc"),
   topicNotesDisclosure: $("topic-notes-disclosure"),
   topicNotesBadge: $("topic-notes-badge"),
   topicNotesForm: $("topic-notes-form"),
@@ -41,18 +55,18 @@ export const els = {
   topicNotesStatus: $("topic-notes-status"),
   topicNotesClearBtn: $("topic-notes-clear-btn"),
   topicNotesSaveBtn: $("topic-notes-save-btn"),
-  sidebarReviewSection: $("sidebar-review-section"),
-  sidebarReviewList: $("sidebar-review-list"),
-  sidebarTestsSection: $("sidebar-tests-section"),
-  sidebarTestMastery: $("sidebar-test-mastery"),
-  sidebarTestList: $("sidebar-test-list"),
+  overviewReviewSection: $("overview-review-section"),
+  overviewReviewList: $("overview-review-list"),
+  overviewTestsSection: $("overview-tests-section"),
+  overviewTestMastery: $("overview-test-mastery"),
+  overviewTestList: $("overview-test-list"),
   newTestBtn: $("new-test-btn"),
-  sidebarArtifactsSection: $("sidebar-artifacts-section"),
+  overviewArtifactsSection: $("overview-artifacts-section"),
   newArtifactBtn: $("new-artifact-btn"),
   newArtifactPopover: $("new-artifact-popover"),
-  sidebarArtifactList: $("sidebar-artifact-list"),
-  sidebarFilesSection: $("sidebar-files-section"),
-  sidebarUploadBtn: $("sidebar-upload-btn"),
+  overviewArtifactList: $("overview-artifact-list"),
+  overviewFilesSection: $("overview-files-section"),
+  overviewUploadBtn: $("overview-upload-btn"),
   uploadList: $("upload-list"),
   quotaMeter: $("quota-meter"),
   quotaMeterLabel: $("quota-meter-label"),
@@ -60,15 +74,10 @@ export const els = {
   quotaBarTrack: $("quota-bar-track"),
   quotaBarFill: $("quota-bar-fill"),
   topicBar: $("topic-bar"),
-  openStudySheetBtn: $("open-study-sheet-btn"),
-  pinnedTurnsCount: $("pinned-turns-count"),
-  openStudyToolsBtn: $("open-study-tools-btn"),
   levelSelect: $("level-select"),
   tutorModeSwitch: $("tutor-mode-switch"),
   tutorModeExplainBtn: $("tutor-mode-explain"),
   tutorModeCoachBtn: $("tutor-mode-coach"),
-  emptyState: $("empty-state"),
-  chatPane: /** @type {HTMLElement | null} */ (document.querySelector(".chat-pane")),
   chatScroll: $("chat-scroll"),
   starterCards: $("starter-cards"),
   turnList: $("turn-list"),
@@ -87,7 +96,11 @@ export const els = {
   uploadStatus: $("upload-status"),
   sendBtn: $("send-btn"),
   stopBtn: $("stop-btn"),
+  artifactTabsShell: $("artifact-tabs-shell"),
   artifactTabs: $("artifact-tabs"),
+  artifactTabsPrev: $("artifact-tabs-prev"),
+  artifactTabsNext: $("artifact-tabs-next"),
+  artifactTabsMenuBtn: $("artifact-tabs-menu-btn"),
   artifactSwitcherBtn: $("artifact-switcher-btn"),
   artifactSwitcherLabel: $("artifact-switcher-label"),
   artifactMoreBtn: $("artifact-more-btn"),
@@ -100,17 +113,13 @@ export const els = {
   artifactPrintBtn: $("artifact-print-btn"),
   practicePrintPopover: $("practice-print-popover"),
   printGradedReportBtn: $("print-graded-report-btn"),
-  artifactExpandBtn: $("artifact-expand-btn"),
   artifactReloadBtn: $("artifact-reload-btn"),
-  artifactCollapseBtn: $("artifact-collapse-btn"),
   artifactEmpty: $("artifact-empty"),
   artifactCreateChips: $("artifact-create-chips"),
   artifactFrame: $("artifact-frame"),
   errorLogView: $("error-log-view"),
   studySheetView: $("study-sheet-view"),
   selectionAskPopover: $("selection-ask-popover"),
-  mobileArtifactCount: $("mobile-artifact-count"),
-  mobileFilesCount: $("mobile-files-count"),
   topicDialog: $("topic-dialog"),
   topicForm: $("topic-form"),
   topicDialogTitle: $("topic-dialog-title"),
@@ -126,6 +135,17 @@ export const els = {
   testMixSelect: $("test-mix-select"),
   testFocusInput: $("test-focus-input"),
 };
+
+const TUTOR_OPEN_KEY = "study.tutorOpen";
+const TUTOR_WIDTH_KEY = "study.tutorWidthPx";
+const MOBILE_BP = 960;
+
+/** @type {{ isOpen: () => boolean, setOpen: (open: boolean, opts?: { persist?: boolean, restoreFocus?: boolean }) => void, toggle: () => void, destroy: () => void } | null} */
+let _tutorDrawer = null;
+
+export function isMobileViewport() {
+  return window.innerWidth <= MOBILE_BP;
+}
 
 export function setCountBadge(el, count) {
   if (!el) return;
@@ -159,66 +179,133 @@ export function previewUrl(relPath, cacheBust = "", { embed = false } = {}) {
   return qs ? `${base}?${qs}` : base;
 }
 
-export function setArtifactExpanded(expanded) {
-  els.appShell.classList.toggle("artifact-expanded", expanded);
-  setBtnLabel(els.artifactExpandBtn, expanded ? "Split view" : "Expand");
-  els.artifactExpandBtn.setAttribute("aria-pressed", String(expanded));
+export function isTutorOpen() {
+  return Boolean(_tutorDrawer?.isOpen?.());
 }
 
-export function setArtifactPaneCollapsed(collapsed) {
-  const next = Boolean(collapsed);
-  if (next && els.appShell.classList.contains("artifact-expanded")) {
-    setArtifactExpanded(false);
+export function setTutorOpen(open, { persist = false, restoreFocus = false } = {}) {
+  if (!_tutorDrawer) return;
+  if (open && !state.activeTopicId) return;
+  _tutorDrawer.setOpen(Boolean(open), { persist, restoreFocus });
+}
+
+export function openTutorChat({ persist = false } = {}) {
+  if (!state.activeTopicId) return;
+  setTutorOpen(true, { persist });
+}
+
+export function closeTutorChat({ persist = false, restoreFocus = false } = {}) {
+  setTutorOpen(false, { persist, restoreFocus });
+}
+
+export function syncTutorForTopicEntry() {
+  if (els.toggleAdvisorBtn) {
+    els.toggleAdvisorBtn.hidden = !state.activeTopicId;
   }
-  els.workspace.classList.toggle("artifact-collapsed", next);
-}
-
-export function setDrawerOpen(open) {
-  const isTablet = window.innerWidth <= 1180;
-  if (!isTablet) return;
-  const wasOpen = els.workspace.classList.contains("drawer-open");
-  els.workspace.classList.toggle("drawer-open", open);
-  els.drawerScrim.hidden = !open;
-  els.sidebarToggleBtn?.setAttribute("aria-expanded", String(open));
-  if (!open && wasOpen) {
-    focusIfFinePointer(els.sidebarToggleBtn);
+  if (!state.activeTopicId) {
+    closeTutorChat({ persist: false });
+    return;
   }
+  if (isMobileViewport()) {
+    // Mobile always lands cleanly on Overview with Tutor Chat collapsed
+    closeTutorChat({ persist: false });
+    return;
+  }
+  let shouldOpen = true;
+  try {
+    const saved = localStorage.getItem(TUTOR_OPEN_KEY);
+    if (saved === "0" || saved === "false") shouldOpen = false;
+  } catch { /* ignore */ }
+  setTutorOpen(shouldOpen, { persist: false });
 }
 
-export function setMobileView(panel) {
-  setDrawerOpen(false);
-  const changed = els.workspace.dataset.mobileView !== panel;
+/**
+ * Switch active Topic Workspace tab between `"overview"` and `"tools"`.
+ * @param {"overview" | "tools"} tab
+ * @param {{ animate?: boolean }} [opts]
+ */
+export function setWorkspaceTab(tab, { animate = true } = {}) {
+  const next = tab === "tools" ? "tools" : "overview";
+  const changed = state.activeWorkspaceTab !== next;
+  state.activeWorkspaceTab = next;
+
   const apply = () => {
-    els.workspace.dataset.mobileView = panel;
-    els.appShell.classList.toggle("mobile-view-files", panel === "files");
-    for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-mobile-panel]"))) {
-      const active = btn.dataset.mobilePanel === panel;
+    if (els.topicOverviewPanel) els.topicOverviewPanel.hidden = next !== "overview";
+    if (els.topicToolsPanel) els.topicToolsPanel.hidden = next !== "tools";
+
+    for (const btn of /** @type {NodeListOf<HTMLElement>} */ (
+      document.querySelectorAll("[data-workspace-tab]")
+    )) {
+      const active = btn.dataset.workspaceTab === next;
       btn.classList.toggle("active", active);
-      if (active) {
+      if (btn.getAttribute("role") === "tab") {
+        btn.setAttribute("aria-selected", String(active));
+      } else if (active) {
         btn.setAttribute("aria-current", "page");
       } else {
         btn.removeAttribute("aria-current");
       }
     }
   };
-  if (changed && window.innerWidth <= 960) {
-    const targetPane =
-      panel === "files"
-        ? els.sidebar
-        : panel === "artifact"
-          ? els.workspace.querySelector(".artifact-pane")
-          : els.chatPane;
-    targetPane?.removeAttribute("data-tb-reveal");
-    swapPanel(els.workspace, apply, { revealSelector: ".tb-panel-swap" });
-    if (targetPane && !targetPane.hasAttribute("data-tb-reveal")) {
-      const cleanup = () => targetPane.removeAttribute("data-tb-reveal");
-      targetPane.addEventListener("animationend", cleanup, { once: true });
-      targetPane.addEventListener("animationcancel", cleanup, { once: true });
-      targetPane.setAttribute("data-tb-reveal", "");
+
+  if (changed && animate && els.topicWorkspaceView && !els.topicWorkspaceView.hidden) {
+    const targetPanel = next === "tools" ? els.topicToolsPanel : els.topicOverviewPanel;
+    targetPanel?.removeAttribute("data-tb-reveal");
+    swapPanel(els.topicWorkspaceView, apply, { revealSelector: ".tb-panel-swap" });
+    if (targetPanel && !targetPanel.hasAttribute("data-tb-reveal")) {
+      const cleanup = () => targetPanel.removeAttribute("data-tb-reveal");
+      targetPanel.addEventListener("animationend", cleanup, { once: true });
+      targetPanel.addEventListener("animationcancel", cleanup, { once: true });
+      targetPanel.setAttribute("data-tb-reveal", "");
     }
   } else {
     apply();
   }
+
+  if (next === "tools") {
+    window.dispatchEvent(new CustomEvent("study:artifact-pane-change", { detail: { collapsed: false } }));
+  }
+}
+
+/**
+ * Compatibility bridge for cross-module calls (`"chat"`, `"artifact"`, `"files"` / `"overview"`).
+ * @param {string} panel
+ */
+export function setMobileView(panel) {
+  if (panel === "chat") {
+    openTutorChat({ persist: false });
+    return;
+  }
+  if (panel === "artifact" || panel === "tools") {
+    if (isMobileViewport()) closeTutorChat({ persist: false });
+    setWorkspaceTab("tools");
+    return;
+  }
+  if (panel === "files" || panel === "overview") {
+    if (isMobileViewport()) closeTutorChat({ persist: false });
+    setWorkspaceTab("overview");
+  }
+}
+
+/** Compatibility no-op for legacy callers that collapsed the old left sidebar drawer. */
+export function setDrawerOpen(open) {
+  if (!open && isMobileViewport()) {
+    closeTutorChat({ persist: false });
+  }
+}
+
+/** Compatibility helper (used by practice_tests.js / tests/app_workflows.mjs). */
+export function setArtifactExpanded(expanded) {
+  if (!els.appShell) return;
+  els.appShell.classList.toggle("artifact-expanded", Boolean(expanded));
+}
+
+/** Compatibility helper for Study Tools pane state events. */
+export function setArtifactPaneCollapsed(collapsed) {
+  if (!collapsed) {
+    setWorkspaceTab("tools", { animate: false });
+  }
+  window.dispatchEvent(new CustomEvent("study:artifact-pane-change", { detail: { collapsed: Boolean(collapsed) } }));
 }
 
 export function getActiveTutorMode() {
@@ -286,6 +373,7 @@ export function renderLevelOptions(levels, defaultLevel) {
       { id: "graduate", label: "Grad / Research" },
     ];
   for (const sel of [els.levelSelect, els.topicLevelSelect]) {
+    if (!sel) continue;
     sel.replaceChildren();
     for (const lvl of list) {
       const opt = document.createElement("option");
@@ -396,84 +484,64 @@ export function toggleAnchoredPopover(btn, pop) {
   if (nextOpen) pop._positionFallback?.();
 }
 
-export function wireStudioSplitPane(appPrefix, defaultChatPct) {
-  const ws = els.workspace;
+export function wireStudyTutorShell() {
+  const layout = els.workspaceLayout;
+  const pane = els.advisorPane;
   const resizer = els.paneResizer;
-  const toggleBtn = els.sidebarToggleBtn;
-  const scrim = els.drawerScrim;
-  if (!ws) return;
+  if (!layout || !pane) return;
 
-  const SIDEBAR_KEY = `${appPrefix}.sidebarCollapsed`;
-  const PCT_KEY = `${appPrefix}.chatPanePct`;
-  const TABLET_BP = 1180;
-  const MOBILE_BP = 960;
-  const isTablet = () => window.innerWidth <= TABLET_BP;
-
-  const setSidebarOpen = (open, { persist = true } = {}) => {
-    const next = Boolean(open);
-    if (isTablet()) {
-      const wasOpen = ws.classList.contains("drawer-open");
-      ws.classList.toggle("drawer-open", next);
-      if (scrim) scrim.hidden = !next;
-      if (!next && wasOpen) focusIfFinePointer(toggleBtn);
-    } else {
-      ws.classList.remove("drawer-open");
-      ws.classList.toggle("sidebar-collapsed", !next);
-      if (scrim) scrim.hidden = true;
-      if (persist) {
-        try { localStorage.setItem(SIDEBAR_KEY, next ? "0" : "1"); } catch { /* ignore */ }
-      }
+  // Guard keyboard shortcuts (Cmd/Ctrl+. and 'a') so Tutor Chat never opens on Topics Hub
+  document.addEventListener("keydown", (e) => {
+    if (els.appShell?.hidden || state.activeTopicId) return;
+    if (isTypingTarget(e.target)) return;
+    if (
+      ((e.metaKey || e.ctrlKey) && e.key === ".")
+      || (e.key === "a" && !e.metaKey && !e.ctrlKey && !e.altKey)
+    ) {
+      e.stopImmediatePropagation();
     }
-    toggleBtn?.setAttribute("aria-expanded", next ? "true" : "false");
+  });
+
+  const emitLayoutChange = () => {
+    window.dispatchEvent(new CustomEvent("study:artifact-pane-change"));
   };
 
-  try {
-    const collapsed = localStorage.getItem(SIDEBAR_KEY) === "1";
-    setSidebarOpen(isTablet() ? false : !collapsed, { persist: false });
-  } catch {
-    setSidebarOpen(!isTablet(), { persist: false });
-  }
-
-  toggleBtn?.addEventListener("click", () => {
-    const openNow = isTablet()
-      ? ws.classList.contains("drawer-open")
-      : !ws.classList.contains("sidebar-collapsed");
-    setSidebarOpen(!openNow);
+  _tutorDrawer = initAdvisorDrawer({
+    layout,
+    pane,
+    scrim: els.drawerScrim,
+    toggleBtn: els.toggleAdvisorBtn,
+    closeBtn: els.advisorCloseBtn,
+    appShell: els.appShell,
+    storageKeyOpen: TUTOR_OPEN_KEY,
+    defaultOpen: false,
+    breakpointPx: MOBILE_BP,
+    onOpen: emitLayoutChange,
+    onClose: emitLayoutChange,
   });
-  els.drawerClose?.addEventListener("click", () => setSidebarOpen(false, { persist: false }));
-  scrim?.addEventListener("click", () => setSidebarOpen(false, { persist: false }));
+
+  // Always start collapsed until an active topic is entered
+  _tutorDrawer.setOpen(false, { persist: false });
 
   if (resizer) {
-    // Subtract visible sidebar width so percent dragging matches the [chat | artifact] split cleanly
-    const resizerContainer = {
-      style: ws.style,
-      getBoundingClientRect() {
-        const wsRect = ws.getBoundingClientRect();
-        const sidebarHidden = isTablet() || ws.classList.contains("sidebar-collapsed");
-        const sidebarW = sidebarHidden ? 0 : (els.sidebar?.getBoundingClientRect().width || 272);
-        return {
-          left: wsRect.left + sidebarW,
-          width: Math.max(1, wsRect.width - sidebarW),
-        };
-      },
-    };
     initPaneResizer({
       resizer,
-      container: /** @type {any} */ (resizerContainer),
-      cssVar: "--chat-pane-pct",
-      storageKey: PCT_KEY,
-      mode: "percent",
-      minPct: 32,
-      maxPct: 68,
-      defaultPct: defaultChatPct,
+      container: layout,
+      cssVar: "--advisor-width",
+      storageKey: TUTOR_WIDTH_KEY,
+      minPx: 340,
+      maxRatio: 0.65,
+      minMainPx: 340,
+      onResize: emitLayoutChange,
     });
+
     const setResizing = (active) => {
-      ws.classList.toggle("resizing", active);
+      layout.classList.toggle("resizing", active);
       document.body.style.cursor = active ? "col-resize" : "";
       document.body.style.userSelect = active ? "none" : "";
     };
     resizer.addEventListener("pointerdown", (e) => {
-      if ((e.button === 0 || e.pointerType !== "mouse") && window.innerWidth > MOBILE_BP) {
+      if ((e.button === 0 || e.pointerType !== "mouse") && !isMobileViewport()) {
         setResizing(true);
       }
     });
@@ -482,33 +550,20 @@ export function wireStudioSplitPane(appPrefix, defaultChatPct) {
     }
   }
 
-  document.addEventListener("keydown", (e) => {
-    if (els.appShell.hidden || document.querySelector("dialog[open]")) return;
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b") {
-      e.preventDefault();
-      const openNow = isTablet()
-        ? ws.classList.contains("drawer-open")
-        : !ws.classList.contains("sidebar-collapsed");
-      setSidebarOpen(!openNow);
-    } else if (e.key === "Escape") {
-      if (document.querySelector('[popover]:is(:popover-open, .\\:popover-open)')) return;
-      if (isTablet() && ws.classList.contains("drawer-open")) {
-        setSidebarOpen(false, { persist: false });
-      } else if (els.appShell.classList.contains("artifact-expanded")) {
-        setArtifactExpanded(false);
-      }
+  let prevMobile = isMobileViewport();
+  const onBreakpointSync = () => {
+    const nowMobile = isMobileViewport();
+    if (nowMobile && !prevMobile && _tutorDrawer?.isOpen?.()) {
+      // Crossing desktop -> mobile snaps the full-screen sheet closed without clobbering desktop preference
+      _tutorDrawer.setOpen(false, { persist: false });
+    } else if (!nowMobile && prevMobile && state.activeTopicId) {
+      syncTutorForTopicEntry();
     }
-  });
-
-  window.addEventListener("resize", () => {
-    if (!isTablet()) {
-      if (scrim) scrim.hidden = true;
-      ws.classList.remove("drawer-open");
-      const openDesktop = !ws.classList.contains("sidebar-collapsed");
-      toggleBtn?.setAttribute("aria-expanded", openDesktop ? "true" : "false");
-    } else {
-      const openDrawer = ws.classList.contains("drawer-open");
-      toggleBtn?.setAttribute("aria-expanded", openDrawer ? "true" : "false");
-    }
-  }, { passive: true });
+    prevMobile = nowMobile;
+  };
+  window.addEventListener("resize", onBreakpointSync, { passive: true });
+  const mql = typeof window.matchMedia === "function"
+    ? window.matchMedia(`(max-width: ${MOBILE_BP}px)`)
+    : null;
+  mql?.addEventListener?.("change", onBreakpointSync);
 }

@@ -86,3 +86,102 @@ def test_overview_baseline_vs_oneoff_taxes_entity_split_and_transfer_pair_dedup(
     )
     assert ov_llc["kpis"]["total_spend_usd"] == 4000.0
     assert ov_llc["kpis"]["taxes_usd"] == 0.0
+
+
+def test_uncategorized_mixed_scope_never_shows_llc_badge_in_combined_scope() -> None:
+    cats = [{**c, "id": new_id("cat")} for c in DEFAULT_CATEGORIES]
+    cat_id = {c["slug"]: c["id"] for c in cats}
+    accounts = [
+        {"id": "a_p", "name": "Chase Personal", "entity_scope": "personal", "notes": ""},
+        {"id": "a_l", "name": "Chase LLC", "entity_scope": "llc", "notes": ""},
+    ]
+    # LLC uncategorized row appears FIRST to confirm aggregation doesn't stick to first row's scope
+    mixed_txs = [
+        {
+            "id": "u_llc",
+            "account_id": "a_l",
+            "account_name": "Chase LLC",
+            "tx_date": "2026-03-05",
+            "raw_description": "NORTHSTAR LABS",
+            "merchant_name": "Northstar Labs",
+            "merchant_key": "NORTHSTAR LABS",
+            "amount_usd": -1650.0,
+            "flow_kind": "expense",
+            "transfer_subtype": "",
+            "entity_scope": "llc",
+            "category_id": None,
+            "is_one_off": False,
+            "is_opaque": False,
+            "triage_reviewed": False,
+        },
+        {
+            "id": "u_pers",
+            "account_id": "a_p",
+            "account_name": "Chase Personal",
+            "tx_date": "2026-03-10",
+            "raw_description": "CHECK #1042",
+            "merchant_name": "Check #1042",
+            "merchant_key": "CHECK 1042",
+            "amount_usd": -850.0,
+            "flow_kind": "expense",
+            "transfer_subtype": "",
+            "entity_scope": "personal",
+            "category_id": None,
+            "is_one_off": False,
+            "is_opaque": True,
+            "triage_reviewed": False,
+        },
+        {
+            "id": "c_llc",
+            "account_id": "a_l",
+            "account_name": "Chase LLC",
+            "tx_date": "2026-03-12",
+            "raw_description": "AWS",
+            "merchant_name": "AWS",
+            "merchant_key": "AWS",
+            "amount_usd": -500.0,
+            "flow_kind": "expense",
+            "transfer_subtype": "",
+            "entity_scope": "llc",
+            "category_id": cat_id["llc_software"],
+            "is_one_off": False,
+            "is_opaque": False,
+            "triage_reviewed": True,
+        },
+    ]
+
+    ov_comb = compute_overview(
+        all_transactions=mixed_txs,
+        accounts=accounts,
+        categories=cats,
+        user_settings={},
+        scope="combined",
+        timeframe="12m",
+    )
+    by_cid = {c["category_id"]: c for c in ov_comb["categories"]}
+    assert by_cid["__uncategorized__"]["entity_scope"] == "mixed"
+    assert by_cid["__uncategorized__"]["personal_usd"] == 850.0
+    assert by_cid["__uncategorized__"]["llc_usd"] == 1650.0
+    assert by_cid[cat_id["llc_software"]]["entity_scope"] == "llc"
+
+    m_by_cid = {c["category_id"]: c for c in ov_comb["monthly_trend"][0]["top_categories"]}
+    assert m_by_cid["__uncategorized__"]["entity_scope"] == "mixed"
+    assert m_by_cid[cat_id["llc_software"]]["entity_scope"] == "llc"
+
+    # Under single-entity scopes, Uncategorized adopts the active scope cleanly
+    ov_p = compute_overview(
+        all_transactions=mixed_txs, accounts=accounts, categories=cats, user_settings={}, scope="personal", timeframe="12m"
+    )
+    assert ov_p["categories"][0]["entity_scope"] == "personal"
+
+    ov_l = compute_overview(
+        all_transactions=mixed_txs, accounts=accounts, categories=cats, user_settings={}, scope="llc", timeframe="12m"
+    )
+    by_cid_l = {c["category_id"]: c for c in ov_l["categories"]}
+    assert by_cid_l["__uncategorized__"]["entity_scope"] == "llc"
+
+    # Purely LLC uncategorized spend in Combined scope DOES keep entity_scope == "llc"
+    ov_pure_llc = compute_overview(
+        all_transactions=[mixed_txs[0]], accounts=accounts, categories=cats, user_settings={}, scope="combined", timeframe="12m"
+    )
+    assert ov_pure_llc["categories"][0]["entity_scope"] == "llc"

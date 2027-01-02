@@ -113,6 +113,19 @@ class MarketChatMixin(AdvisorStoreMixin, BasePortfolioDB):
 
     # ── Canonical AdvisorStoreMixin Overrides ────────────────────────────────
 
+    def _hydrate_message_row(
+        self,
+        row: Any,
+        *,
+        proposals: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        d = super()._hydrate_message_row(row, proposals=proposals)
+        if not d.get("model"):
+            ctx = d.get("context")
+            if isinstance(ctx, dict) and ctx.get("model"):
+                d["model"] = str(ctx["model"])
+        return d
+
     def list_threads(
         self,
         owner: str,

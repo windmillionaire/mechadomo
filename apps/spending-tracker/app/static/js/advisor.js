@@ -127,8 +127,10 @@ function ensureAdvisorCtrl() {
     activityEl: $("advisor-live-activity"),
     statusEl: $("advisor-status"),
     threadSelectEl: $("chat-thread-select"),
+    threadBarEl: $("advisor-thread-bar"),
     newThreadBtn: $("chat-reset-btn"),
     deleteThreadBtn: $("chat-delete-thread-btn"),
+    starterPromptsEl: $("advisor-prompts"),
     drawerCtrl: controllers.advisorPaneCtrl,
     fenceTag: "spending-proposal",
     useThreads: true,
@@ -172,8 +174,27 @@ function ensureAdvisorCtrl() {
       welcome.textContent = `Ask about Personal or ${llcLabel()} spending, merchants, rules, or runway scenarios.`;
       return welcome;
     },
-    quickPromptSelector: "[data-quick-prompt]",
-    quickPromptRoot: $("advisor-pane"),
+    starterPrompts: () => {
+      const lbl = llcLabel();
+      return [
+        {
+          label: "Baseline spend",
+          prompt: `Break down my true baseline annual living spend (Personal vs. ${lbl}) excluding one-offs and taxes, and highlight the biggest drivers.`,
+        },
+        {
+          label: `Runway & ${lbl} impact`,
+          prompt: `Using my Portfolio Planner net worth and fixed-income runway, compare my implied withdrawal rate and runway with vs. without ${lbl} spend.`,
+        },
+        {
+          label: "Spot spikes & subs",
+          prompt: "Scan my transactions for recurring subscriptions, creeping categories, or unusual spikes over the last few months.",
+        },
+        {
+          label: "Cleanup check",
+          prompt: "Check for any miscategorized, uncategorized, or suspiciously large items that should be flagged as one-offs or turned into merchant rules.",
+        },
+      ];
+    },
     formatToolStep: friendlyToolLabel,
     formatToolSummary: (steps, live) =>
       live
@@ -216,7 +237,6 @@ function ensureAdvisorCtrl() {
       const pos = start + insert.length;
       ta.setSelectionRange(pos, pos);
       ta.dispatchEvent(new Event("input", { bubbles: true }));
-      showToast("Formatted pasted table as Markdown.", { tone: "ok" });
     },
     onUnauthorized: () => {
       actions.showAuthGate("Session expired — please sign in again.");
@@ -246,6 +266,20 @@ export function renderAdvisorSidebar() {
   if (advisorCtrl.getMessages().length === 0) {
     advisorCtrl.clear();
   }
+}
+
+export function refreshAdvisorPrompts() {
+  advisorCtrl?.renderStarterPrompts();
+}
+
+export function onAdvisorOpened() {
+  const msgsEl = $("advisor-messages");
+  if (!msgsEl) return;
+  window.requestAnimationFrame(() => {
+    if (msgsEl.scrollHeight > msgsEl.clientHeight) {
+      msgsEl.scrollTop = msgsEl.scrollHeight;
+    }
+  });
 }
 
 export async function sendAdvisorMessage(text) {

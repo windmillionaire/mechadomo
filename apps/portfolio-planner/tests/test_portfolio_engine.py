@@ -1016,3 +1016,29 @@ def test_whatif_basis_derived_from_legacy_mode_and_excludes_legacy_under_carveou
     after_sum_inc = sum(row["after_pct"] for row in wif_inc["allocation_impact"])
     assert abs(after_sum_inc - 100.0) <= 0.05, f"Expected ~100%, got {after_sum_inc}"
     assert wif_inc["overlap"]["sector_after_pct"] > wif_inc["overlap"]["sector_before_pct"]
+
+
+def test_empty_portfolio_reports_neutral_empty_status_and_zero_drift(tmp_path: Path) -> None:
+    db = Database(tmp_path / "empty_portfolio.db")
+    user = db.upsert_user(email="empty@example.com", name="Empty User", picture="", role="member")
+    uid = user["id"]
+    buckets = db.list_target_buckets(uid)
+    policy = db.get_policy(uid)
+
+    ov = compute_portfolio_overview(
+        latest_account_snaps=db.get_latest_snapshots_per_account(uid),
+        all_snapshots=db.list_snapshots(uid),
+        target_buckets=buckets,
+        classifications={},
+        policy=policy,
+        market_cache={},
+    )
+    assert ov["total_value_usd"] == 0.0
+    assert ov["allocation_base_usd"] == 0.0
+    assert ov["drift_count"] == 0
+    assert len(ov["leaf_allocations"]) > 0
+    for row in ov["allocations"]:
+        assert row["status"] == "empty"
+        assert row["drift_pct"] == 0.0
+        assert row["drift_usd"] == 0.0
+        assert row["breached"] is False

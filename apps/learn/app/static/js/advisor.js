@@ -16,6 +16,88 @@ let _lastLoadedLessonId = "";
 /** @type {{ lesson: any, buildArtifact: boolean } | null} */
 let _activeSendCtx = null;
 
+const MEMORY_PROPOSAL_ACTIONS = new Set(["add_card", "save_memory_card"]);
+const MEMORY_BRIDGE_REQUIRED_HINT = "Requires Memory app bridge";
+
+/**
+ * Gracefully disable flashcard proposal Apply / Edit controls when the Memory
+ * app bridge is not configured so users never hit a failing HTTP 503 request.
+ * @param {HTMLElement} card
+ * @param {Record<string, any>} prop
+ * @param {string} propState
+ */
+export function decorateLearnProposalCard(card, prop, propState) {
+  const action = String(prop?.action || prop?.action_type || prop?.proposal_type || "")
+    .trim()
+    .toLowerCase();
+  if (!MEMORY_PROPOSAL_ACTIONS.has(action)) return;
+  if (state.memoryEnabled) return;
+  if (propState !== "ready" && propState !== "failed") return;
+
+  const actionsEl = card.querySelector(".tb-proposal-actions");
+  const applyBtn = /** @type {HTMLButtonElement | null} */ (
+    actionsEl?.querySelector(".btn-primary") || null
+  );
+  const editBtn = /** @type {HTMLButtonElement | null} */ (
+    actionsEl?.querySelector(".btn-secondary") || null
+  );
+  const deckSel = /** @type {HTMLSelectElement | null} */ (
+    card.querySelector(".tb-memory-deck-select")
+  );
+
+  if (applyBtn) {
+    applyBtn.disabled = true;
+    applyBtn.setAttribute("aria-disabled", "true");
+    applyBtn.title = MEMORY_BRIDGE_REQUIRED_HINT;
+  }
+  if (editBtn) {
+    editBtn.disabled = true;
+    editBtn.setAttribute("aria-disabled", "true");
+    editBtn.title = MEMORY_BRIDGE_REQUIRED_HINT;
+  }
+  if (deckSel) {
+    deckSel.disabled = true;
+    deckSel.title = MEMORY_BRIDGE_REQUIRED_HINT;
+  }
+
+  const noteId = `prop-mem-bridge-${String(prop?.id || "card").replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  const note = document.createElement("p");
+  note.id = noteId;
+  note.className = "proposal-bridge-note muted tiny";
+  note.textContent = MEMORY_BRIDGE_REQUIRED_HINT;
+  if (actionsEl && typeof card.insertBefore === "function") {
+    card.insertBefore(note, actionsEl);
+  } else {
+    card.append(note);
+  }
+  if (applyBtn) {
+    applyBtn.setAttribute("aria-describedby", noteId);
+  }
+
+  queueMicrotask(() => {
+    const host = card.parentElement;
+    if (!host) return;
+    const batchBar = host.querySelector(".tb-proposal-batch");
+    if (!batchBar) return;
+    const readyCards = Array.from(host.querySelectorAll(".tb-proposal")).filter(
+      (el) => el.dataset?.state === "ready" || el.dataset?.state === "failed",
+    );
+    const allDisabled =
+      readyCards.length > 0 &&
+      readyCards.every(
+        (el) => /** @type {HTMLButtonElement | null} */ (el.querySelector(".tb-proposal-actions .btn-primary"))?.disabled,
+      );
+    const applyAllBtn = /** @type {HTMLButtonElement | null} */ (
+      batchBar.querySelector(".tb-proposal-actions .btn-primary")
+    );
+    if (applyAllBtn && allDisabled) {
+      applyAllBtn.disabled = true;
+      applyAllBtn.setAttribute("aria-disabled", "true");
+      applyAllBtn.title = MEMORY_BRIDGE_REQUIRED_HINT;
+    }
+  });
+}
+
 /** @param {Record<string, any> | null | undefined} res */
 function applyLearnProposalSideEffects(res) {
   if (!res) return;
@@ -123,9 +205,9 @@ function buildProposalActionLabel(prop) {
   return map[prop?.action] || prop?.action || "Action";
 }
 
-export function setAdvisorOpen(open) {
+export function setAdvisorOpen(open, { persist = true } = {}) {
   state.advisorOpen = Boolean(open);
-  _advisorDrawerCtrl?.setOpen(state.advisorOpen);
+  _advisorDrawerCtrl?.setOpen(state.advisorOpen, { persist });
   els.toggleAdvisorBtn.setAttribute("aria-label", state.advisorOpen ? "Close AI Guide" : "Open AI Guide");
   els.toggleAdvisorBtn.title = state.advisorOpen
     ? "Close AI Guide (Ctrl/⌘+. or A)"
@@ -216,6 +298,7 @@ export function initAdvisorControllers() {
     closeBtn: els.chatCloseBtn,
     appShell: els.appShell,
     storageKeyOpen: STORAGE_KEYS.advisorOpen,
+    defaultOpen: false,
     onOpen: () => {
       state.advisorOpen = true;
       els.toggleAdvisorBtn.setAttribute("aria-label", "Close AI Guide");
@@ -244,7 +327,7 @@ export function initAdvisorControllers() {
     fenceTag: PROPOSAL_FENCE_TAG,
     useThreads: true,
     defaultThreadTitle: "Guide",
-    hideThreadBarWhenSingle: true,
+    hideThreadBarWhenSingle: false,
     renderMarkdownFn: renderMarkdown,
     streamUrl: "/api/advisor/stream",
     cancelUrl: "/api/advisor/cancel",
@@ -314,6 +397,7 @@ export function initAdvisorControllers() {
       ...prop,
       actionLabel: buildProposalActionLabel(prop),
     }),
+    decorateProposalCard: decorateLearnProposalCard,
     getApplyBody: (prop) => ({
       proposal_id: prop.id || "",
       action: prop.action,
@@ -322,11 +406,18 @@ export function initAdvisorControllers() {
       payload: prop.payload || {},
       lesson_id: getContextLesson()?.id || null,
     }),
-    getBatchApplyBody: (props) => ({
-      proposal_ids: props.map((p) => p.id).filter(Boolean),
-      proposals: props,
-      lesson_id: getContextLesson()?.id || null,
-    }),
+    getBatchApplyBody: (props) => {
+      const eligible = state.memoryEnabled
+        ? props
+        : props.filter(
+            (p) => !MEMORY_PROPOSAL_ACTIONS.has(String(p?.action || "").trim().toLowerCase()),
+          );
+      return {
+        proposal_ids: eligible.map((p) => p.id).filter(Boolean),
+        proposals: eligible,
+        lesson_id: getContextLesson()?.id || null,
+      };
+    },
     onProposalApplied: (prop, res) => {
       if (prop?.action === "batch_apply") {
         for (const item of res?.results || []) {

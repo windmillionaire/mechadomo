@@ -93,12 +93,21 @@ export function wireFocusShortcuts({ onTabIndex, onNewExperiment, focusSearch })
     if (isTypingTarget(e.target)) return;
     if (document.querySelector("dialog:modal")) return;
 
+    if (
+      e.key === "?" ||
+      (e.key === "/" && e.shiftKey) ||
+      (e.code === "Slash" && e.shiftKey)
+    ) {
+      e.preventDefault();
+      shortcutsCtl.open();
+      return;
+    }
     if ((e.key === "n" || e.key === "N") && typeof onNewExperiment === "function") {
       e.preventDefault();
       onNewExperiment();
       return;
     }
-    if (e.key === "/" && typeof focusSearch === "function") {
+    if (e.key === "/" && !e.shiftKey && typeof focusSearch === "function") {
       e.preventDefault();
       focusSearch();
       return;

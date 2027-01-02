@@ -42,21 +42,43 @@ function _channelDisplayLabel(ch) {
   return { all: "All channels", daf: "DAF only", direct: "Direct only", employer_match: "Employer match" }[ch] || ch;
 }
 
-function _renderLedgerScopeNote(grantsCount, contribsCount) {
+function _getFilteredGrants() {
+  const q = state.ledgerSearch.trim().toLowerCase();
+  return state.grants.filter((g) => {
+    if (!q) return true;
+    return `${g.org_name} ${g.cause_name || ""} ${g.designation || ""} ${g.memo || ""} ${g.grant_date} ${g.paid_date || ""} ${g.is_recurring ? "recurring" : ""}`
+      .toLowerCase()
+      .includes(q);
+  });
+}
+
+function _getFilteredContributions() {
+  const q = state.ledgerSearch.trim().toLowerCase();
+  return state.contributions.filter((c) => {
+    if (!q) return true;
+    return `${c.symbol || ""} ${c.asset_description || ""} ${c.contrib_date} ${c.memo || ""}`
+      .toLowerCase()
+      .includes(q);
+  });
+}
+
+export function renderLedgerScopeNote(grantsCount = null, contribsCount = null) {
   const note = $("ledger-scope-note");
   const ov = state.overview;
-  if (!note || !ov) return;
+  if (!note) return;
   const sub = state.ledgerSubview;
-  if (sub !== "grants" && sub !== "contributions") {
+  if (!ov || (sub !== "grants" && sub !== "contributions")) {
     note.hidden = true;
     return;
   }
+  const gCount = grantsCount === null ? _getFilteredGrants().length : grantsCount;
+  const cCount = contribsCount === null ? _getFilteredContributions().length : contribsCount;
   note.hidden = false;
   const winStr = ov.date_from && ov.date_to ? `${ov.timeframe_label} (${ov.date_from} to ${ov.date_to})` : ov.timeframe_label;
   if (sub === "grants") {
-    note.textContent = `Showing ${winStr} · ${_channelDisplayLabel(state.channel)} · ${grantsCount} grant${grantsCount === 1 ? "" : "s"}`;
+    note.textContent = `Showing ${winStr} · ${_channelDisplayLabel(state.channel)} · ${gCount} grant${gCount === 1 ? "" : "s"}`;
   } else {
-    note.textContent = `Showing ${winStr} · ${contribsCount} DAF contribution${contribsCount === 1 ? "" : "s"}`;
+    note.textContent = `Showing ${winStr} · ${cCount} DAF contribution${cCount === 1 ? "" : "s"}`;
   }
 }
 
@@ -93,9 +115,6 @@ function _makeInlineBasisInput(contrib, { onSaved = null } = {}) {
         body: { cost_basis_usd: parsed },
       });
       state.editingTaxBasisIds.delete(contrib.id);
-      const gainStr =
-        updated?.avoided_gain_usd != null ? ` (+${fmtUsd(updated.avoided_gain_usd)} gain avoided)` : "";
-      showToast({ message: `Saved cost basis for ${contrib.symbol || "lot"}${gainStr}.`, tone: "ok" });
       if (typeof onSaved === "function") await onSaved(updated);
       else await appHooks.refreshAll();
     } catch (err) {
@@ -115,22 +134,15 @@ function _makeInlineBasisInput(contrib, { onSaved = null } = {}) {
 }
 
 function _renderLedgerTablesInner() {
-  const q = state.ledgerSearch.trim().toLowerCase();
-
   // Grants Ledger (scoped to topbar timeframe & channel)
   const gBody = $("grants-tbody");
   gBody.replaceChildren();
-  const filteredGrants = state.grants.filter((g) => {
-    if (!q) return true;
-    return `${g.org_name} ${g.cause_name || ""} ${g.designation || ""} ${g.memo || ""} ${g.grant_date} ${g.paid_date || ""} ${g.is_recurring ? "recurring" : ""}`
-      .toLowerCase()
-      .includes(q);
-  });
+  const filteredGrants = _getFilteredGrants();
 
   if (!filteredGrants.length) {
     const tr = document.createElement("tr");
     const tdEmpty = document.createElement("td");
-    tdEmpty.colSpan = 5;
+    tdEmpty.colSpan = 6;
     tdEmpty.className = "muted";
     const ov = state.overview;
     tdEmpty.textContent = ov
@@ -143,7 +155,7 @@ function _renderLedgerTablesInner() {
       const tr = document.createElement("tr");
       const th = document.createElement("th");
       th.scope = "row";
-      th.className = "num";
+      th.className = "tnum";
       const grantDtSpan = document.createElement("div");
       grantDtSpan.textContent = g.grant_date;
       th.append(grantDtSpan);
@@ -205,7 +217,73 @@ function _renderLedgerTablesInner() {
       tdAmt.className = "num strong";
       tdAmt.textContent = fmtExactUsd(g.amount_usd);
 
-      tr.append(th, tdOrg, tdCause, tdCh, tdAmt);
+      const handleDeleteGrant = () => {
+        const snapshot = [...state.grants];
+        scheduleUndoableDelete(`grant:${g.id}`, {
+          label: `${fmtUsd(g.amount_usd)} grant to ${g.org_name}`,
+          url: `/api/grants/${g.id}`,
+          onOptimisticRemove: () => {
+            state.grants = state.grants.filter((x) => x.id !== g.id);
+            renderLedgerTables();
+          },
+          onRestore: () => {
+            state.grants = snapshot;
+            renderLedgerTables();
+          },
+        });
+      };
+
+      /** @type {import("toolbox-ui").ActionMenuItem[]} */
+      const grantMenuItems = [
+        {
+          label: "Edit",
+          icon: "edit",
+          onSelect: () => appHooks.openGrantModal(g),
+        },
+        { divider: true },
+        {
+          label: "Delete",
+          icon: "trash",
+          tone: "danger",
+          onSelect: handleDeleteGrant,
+        },
+      ];
+
+      /** @type {import("toolbox-ui").CardPrimaryAction[]} */
+      const grantCardPrimary = [
+        {
+          label: "Edit",
+          icon: "edit",
+          ariaLabel: `Edit ${g.grant_date} grant to ${g.org_name}`,
+          onClick: () => appHooks.openGrantModal(g),
+        },
+        {
+          icon: "trash",
+          variant: "danger",
+          ariaLabel: `Delete ${g.grant_date} grant to ${g.org_name}`,
+          title: "Delete grant",
+          onClick: handleDeleteGrant,
+        },
+      ];
+
+      const tdAct = document.createElement("td");
+      tdAct.dataset.label = "Actions";
+      tdAct.className = "num actions-col table-actions-cell";
+      tdAct.append(
+        createOverflowButton({
+          items: grantMenuItems,
+          ariaLabel: `Actions for ${g.grant_date} grant to ${g.org_name}`,
+          title: "Grant actions",
+          className: "table-row-more-desktop",
+        }),
+        createCardActions({
+          primary: grantCardPrimary,
+          ariaLabel: `Actions for ${g.grant_date} grant to ${g.org_name}`,
+          className: "table-row-actions-mobile",
+        }),
+      );
+
+      tr.append(th, tdOrg, tdCause, tdCh, tdAmt, tdAct);
       gBody.append(tr);
     }
   }
@@ -213,12 +291,7 @@ function _renderLedgerTablesInner() {
   // Contributions Ledger (scoped to topbar timeframe, with inline cost-basis entry)
   const cBody = $("contributions-tbody");
   cBody.replaceChildren();
-  const filteredContribs = state.contributions.filter((c) => {
-    if (!q) return true;
-    return `${c.symbol || ""} ${c.asset_description || ""} ${c.contrib_date} ${c.memo || ""}`
-      .toLowerCase()
-      .includes(q);
-  });
+  const filteredContribs = _getFilteredContributions();
 
   if (!filteredContribs.length) {
     const tr = document.createElement("tr");
@@ -236,7 +309,7 @@ function _renderLedgerTablesInner() {
       const tr = document.createElement("tr");
       const th = document.createElement("th");
       th.scope = "row";
-      th.className = "num";
+      th.className = "tnum";
       if (c.date_estimated) {
         const wrap = document.createElement("div");
         wrap.className = "row-inline";
@@ -249,12 +322,15 @@ function _renderLedgerTablesInner() {
         dIn.title = "Schwab exported 01/01/2001 placeholder date — pick exact date to save immediately";
         dIn.addEventListener("change", async () => {
           if (!dIn.value) return;
-          await apiFetch(`/api/contributions/${c.id}`, {
-            method: "PATCH",
-            body: { contrib_date: dIn.value, date_estimated: false },
-          });
-          showToast({ message: `Updated contribution date to ${dIn.value}.` });
-          await appHooks.refreshAll();
+          try {
+            await apiFetch(`/api/contributions/${c.id}`, {
+              method: "PATCH",
+              body: { contrib_date: dIn.value, date_estimated: false },
+            });
+            await appHooks.refreshAll();
+          } catch (err) {
+            showToast({ message: err.message, tone: "danger" });
+          }
         });
         const badge = document.createElement("span");
         badge.className = "pill pill-warn";
@@ -300,10 +376,10 @@ function _renderLedgerTablesInner() {
         const basisStack = document.createElement("div");
         basisStack.className = "cell-stack";
         const bDiv = document.createElement("div");
-        bDiv.textContent = `${fmtUsd(c.cost_basis_usd)} basis`;
+        bDiv.textContent = `${fmtExactUsd(c.cost_basis_usd)} basis`;
         const gDiv = document.createElement("div");
         gDiv.className = "meta-inline text-ok";
-        gDiv.textContent = `+${fmtUsd(c.avoided_gain_usd)} avoided`;
+        gDiv.textContent = `+${fmtExactUsd(c.avoided_gain_usd)} avoided`;
         basisStack.append(bDiv, gDiv);
         tdBasis.append(basisStack);
       } else if (isNoncash) {
@@ -386,7 +462,7 @@ function _renderLedgerTablesInner() {
     }
   }
 
-  _renderLedgerScopeNote(filteredGrants.length, filteredContribs.length);
+  renderLedgerScopeNote(filteredGrants.length, filteredContribs.length);
 
   // DAF Checkpoints Ledger
   const ckBody = $("checkpoints-tbody");
@@ -405,7 +481,7 @@ function _renderLedgerTablesInner() {
       const tr = document.createElement("tr");
       const th = document.createElement("th");
       th.scope = "row";
-      th.className = "num";
+      th.className = "tnum";
       th.textContent = ck.as_of_date;
 
       const tdSrc = document.createElement("td");
@@ -417,7 +493,7 @@ function _renderLedgerTablesInner() {
 
       const tdNote = document.createElement("td");
       tdNote.dataset.label = "Holdings";
-      const hSummary = (ck.holdings || []).map((h) => `${h.symbol}: ${fmtUsd(h.market_value_usd)}`).join(" · ");
+      const hSummary = (ck.holdings || []).map((h) => `${h.symbol}: ${fmtExactUsd(h.market_value_usd)}`).join(" · ");
       tdNote.textContent = hSummary || ck.notes || "—";
 
       const tdBal = document.createElement("td");
@@ -1143,7 +1219,6 @@ function _buildSlateDocketCard(s) {
         }
         try {
           await flushDraft();
-          showToast({ message: `Saved ${fmtUsd(it.amount_usd)} for ${it.org_name}.` });
         } catch (err) {
           showToast({ message: err.message, tone: "danger" });
         }
@@ -1167,7 +1242,6 @@ function _buildSlateDocketCard(s) {
           if (!ok) return;
           try {
             await apiFetch(`/api/grants/${encodeURIComponent(it.submitted_grant_id)}`, { method: "DELETE" });
-            showToast({ message: `Reverted ${it.org_name} back to pending.` });
             await appHooks.refreshAll();
           } catch (err) {
             showToast({ message: err.message, tone: "danger" });
@@ -1191,10 +1265,6 @@ function _buildSlateDocketCard(s) {
             await apiFetch(`/api/slates/${s.id}/execute`, {
               method: "POST",
               body: { item_ids: [it.id], grant_date: gDate, channel: ch },
-            });
-            showToast({
-              message: `Recorded ${fmtUsd(it.amount_usd)} ${ch === "daf" ? "DAF" : ch === "direct" ? "direct" : "match"} grant to ${it.org_name}.`,
-              tone: "ok",
             });
             await appHooks.refreshAll();
           } catch (err) {
@@ -1221,7 +1291,6 @@ function _buildSlateDocketCard(s) {
     renderDocketItems();
     try {
       await flushDraft();
-      showToast({ message: "Rebalanced remaining docket lines toward underweight causes.", tone: "ok" });
       await appHooks.refreshAll();
     } catch (err) {
       showToast({ message: err.message, tone: "danger" });
@@ -1369,15 +1438,24 @@ export function renderTaxSheet() {
   $("tax-noncash-badge").hidden = noncashLots.length === 0;
 
   // Pre-Filing Substantiation Checklist
+  const hasTaxYearActivity = contribs.length > 0 || grants.length > 0;
+  const hasDeductibleActivity = contribs.length > 0 || directGifts.length > 0;
   const estDateCount = contribs.filter((c) => Boolean(c.date_estimated)).length;
   const missingBasisCount = noncashLots.filter(
     (c) => c.cost_basis_usd === null || c.cost_basis_usd === undefined,
   ).length;
+  const cwaRequiredCount = directGifts.filter((g) => Number(g.amount_usd || 0) >= 250).length;
   const missingCwaCount = directGifts.filter((g) => Number(g.amount_usd || 0) >= 250 && !g.cwa_received).length;
   const openIssues = estDateCount + missingBasisCount + missingCwaCount;
 
   const pill = $("tax-readiness-pill");
-  if (openIssues === 0) {
+  if (!hasTaxYearActivity) {
+    pill.className = "tb-badge";
+    pill.textContent = "No activity";
+  } else if (!hasDeductibleActivity) {
+    pill.className = "tb-badge";
+    pill.textContent = "No deductible activity";
+  } else if (openIssues === 0) {
     pill.className = "tb-badge tb-badge-ok";
     pill.textContent = "CPA-Ready · Reconciled";
   } else {
@@ -1386,27 +1464,33 @@ export function renderTaxSheet() {
   }
 
   const checks = [
-    {
-      ok: estDateCount === 0,
-      text:
-        estDateCount === 0
-          ? "All DAF transfer dates confirmed (zero Schwab 01/01/2001 placeholders)"
-          : `${estDateCount} DAF lot${estDateCount === 1 ? "" : "s"} had 01/01/2001 placeholder date — pick exact date below`,
-    },
-    {
-      ok: missingBasisCount === 0,
-      text:
-        missingBasisCount === 0
-          ? "Original cost basis recorded for every noncash stock lot (Form 8283 Sec. A complete)"
-          : `${missingBasisCount} stock lot${missingBasisCount === 1 ? "" : "s"} missing original cost basis — enter inline below`,
-    },
-    {
-      ok: missingCwaCount === 0,
-      text:
-        missingCwaCount === 0
-          ? "All direct gifts ≥ $250 have IRC §170(f)(8) written acknowledgment confirmed"
-          : `${missingCwaCount} direct gift${missingCwaCount === 1 ? "" : "s"} ≥ $250 awaiting written acknowledgment confirmation`,
-    },
+    contribs.length === 0
+      ? { status: "na", text: `No DAF contributions recorded in ${activeYr}` }
+      : {
+          status: estDateCount === 0 ? "ok" : "warn",
+          text:
+            estDateCount === 0
+              ? "All DAF transfer dates confirmed (zero Schwab 01/01/2001 placeholders)"
+              : `${estDateCount} DAF lot${estDateCount === 1 ? "" : "s"} had 01/01/2001 placeholder date — pick exact date below`,
+        },
+    noncashLots.length === 0
+      ? { status: "na", text: `No noncash stock transfers in ${activeYr}` }
+      : {
+          status: missingBasisCount === 0 ? "ok" : "warn",
+          text:
+            missingBasisCount === 0
+              ? "Original cost basis recorded for every noncash stock lot (Form 8283 Sec. A complete)"
+              : `${missingBasisCount} stock lot${missingBasisCount === 1 ? "" : "s"} missing original cost basis — enter inline below`,
+        },
+    cwaRequiredCount === 0
+      ? { status: "na", text: `No direct gifts ≥ $250 in ${activeYr}` }
+      : {
+          status: missingCwaCount === 0 ? "ok" : "warn",
+          text:
+            missingCwaCount === 0
+              ? "All direct gifts ≥ $250 have IRC §170(f)(8) written acknowledgment confirmed"
+              : `${missingCwaCount} direct gift${missingCwaCount === 1 ? "" : "s"} ≥ $250 awaiting written acknowledgment confirmation`,
+        },
   ];
 
   const chHost = $("tax-checklist-rows");
@@ -1418,16 +1502,17 @@ export function renderTaxSheet() {
     left.className = "row-inline";
     left.style.flexWrap = "nowrap";
     const dot = document.createElement("span");
-    dot.className = `check-dot ${c.ok ? "dot-ok" : "dot-warn"}`;
+    dot.className = `check-dot ${c.status === "ok" ? "dot-ok" : c.status === "warn" ? "dot-warn" : "dot-muted"}`;
     dot.setAttribute("aria-hidden", "true");
-    dot.append(tbIcon(c.ok ? "check" : "alert", "sm"));
+    dot.append(tbIcon(c.status === "ok" ? "check" : c.status === "warn" ? "alert" : "info", "sm"));
     const txt = document.createElement("span");
     txt.textContent = c.text;
     left.append(dot, txt);
 
     const badge = document.createElement("span");
-    badge.className = `tb-badge ${c.ok ? "tb-badge-ok" : "tb-badge-warm"}`;
-    badge.textContent = c.ok ? "Ready" : "Needs Input";
+    badge.className =
+      c.status === "ok" ? "tb-badge tb-badge-ok" : c.status === "warn" ? "tb-badge tb-badge-warm" : "tb-badge";
+    badge.textContent = c.status === "ok" ? "Ready" : c.status === "warn" ? "Needs Input" : "None";
     row.append(left, badge);
     chHost.append(row);
   }
@@ -1453,7 +1538,7 @@ export function renderTaxSheet() {
       // Transfer Date
       const th = document.createElement("th");
       th.scope = "row";
-      th.className = "num";
+      th.className = "tnum";
       if (lot.date_estimated) {
         const wrap = document.createElement("div");
         wrap.className = "row-inline tb-no-print";
@@ -1465,12 +1550,15 @@ export function renderTaxSheet() {
         dIn.setAttribute("aria-label", `Exact transfer date for ${lot.symbol || "lot"}`);
         dIn.addEventListener("change", async () => {
           if (!dIn.value) return;
-          await apiFetch(`/api/contributions/${lot.id}`, {
-            method: "PATCH",
-            body: { contrib_date: dIn.value, date_estimated: false },
-          });
-          showToast({ message: `Confirmed transfer date ${dIn.value}.`, tone: "ok" });
-          await appHooks.refreshAll();
+          try {
+            await apiFetch(`/api/contributions/${lot.id}`, {
+              method: "PATCH",
+              body: { contrib_date: dIn.value, date_estimated: false },
+            });
+            await appHooks.refreshAll();
+          } catch (err) {
+            showToast({ message: err.message, tone: "danger" });
+          }
         });
         const tag = document.createElement("span");
         tag.className = "tb-badge tb-badge-warm";
@@ -1562,7 +1650,7 @@ export function renderTaxSheet() {
         const g = Math.max(0, Number(lot.fmv_usd || 0) - Number(lot.cost_basis_usd || 0));
         const gSpan = document.createElement("span");
         gSpan.className = "text-ok strong";
-        gSpan.textContent = `+${fmtUsd(g)}`;
+        gSpan.textContent = `+${fmtExactUsd(g)}`;
         tdGain.append(gSpan);
       } else {
         const m = document.createElement("span");
@@ -1594,7 +1682,7 @@ export function renderTaxSheet() {
       const tr = document.createElement("tr");
       const th = document.createElement("th");
       th.scope = "row";
-      th.className = "num";
+      th.className = "tnum";
       th.textContent = g.grant_date;
 
       const tdOrg = document.createElement("td");
@@ -1633,12 +1721,6 @@ export function renderTaxSheet() {
             await apiFetch(`/api/grants/${g.id}`, {
               method: "PATCH",
               body: { cwa_received: nextVal },
-            });
-            showToast({
-              message: nextVal
-                ? `Confirmed IRC §170(f)(8) acknowledgment for ${g.org_name}.`
-                : `Marked acknowledgment pending for ${g.org_name}.`,
-              tone: nextVal ? "ok" : "accent",
             });
             await appHooks.refreshAll();
           } catch (err) {

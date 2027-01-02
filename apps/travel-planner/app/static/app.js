@@ -24,53 +24,57 @@ import {
 } from "./js/dialogs_trip_boards.js";
 import {
   appShell,
-  boardExpandBtn,
+  backToTripsBtn,
   composerForm,
-  confirmAction,
+  contextTripSettingsBtn,
   deleteTripBtn,
   editTripBtn,
   emptyNewTripBtn,
   fileInput,
+  hubFilterBar,
+  hubSearchInput,
+  mobileBottomNav,
   newTripBtn,
   promptInput,
-  resetBoardScroll,
   showToast,
   stopBtn,
   suiteMenu,
+  tripTabsBar,
   turnListEl,
-  workspaceEl,
 } from "./js/dom.js";
 import {
-  closeDrawer,
-  initStudioSplit,
-  setBoardExpanded,
-  setMobilePanel,
+  closeChatDrawerIfMobile,
+  initTravelShellLayout,
+  openChatDrawer,
 } from "./js/layout.js";
 import {
-  STAGE_ORDER,
+  TAB_ORDER,
   initSentry,
   isTypingInField,
   state,
-  syncUrlHash,
 } from "./js/state.js";
 import {
   applyHashState,
   applyScheduleBundle,
   closeEventSource,
   configureWorkspaceHandlers,
+  deleteTripById,
   loadTrips,
   renderPendingUpdates,
   renderSidebarArtifacts,
-  renderStageBar,
-  renderTripHeaderAndSidebar,
-  renderTripList,
+  renderTripHeaderAndDetails,
+  renderTripTabs,
+  renderTripsHub,
   renderUploads,
+  selectTrip,
+  setActiveTripTab,
+  showTripsHub,
 } from "./js/workspace.js";
 
 // ── Boot & Cross-Module Wiring ──────────────────────────────────────────
 
 initSentry();
-initStudioSplit("travel", 42);
+initTravelShellLayout();
 const shortcutsCtrl = initShortcuts();
 initSettingsModal({
   appShell,
@@ -83,7 +87,7 @@ initSettingsModal({
       if (state.tripDetail?.trip) {
         openTripDialog(state.tripDetail.trip);
       } else {
-        showToast("Select a trip first.");
+        showToast("Select a trip first.", { tone: "warm" });
       }
     } else if (detail.action === "open-pocket-plan") {
       const tripId = state.activeTripId || state.tripDetail?.trip?.id || "";
@@ -109,18 +113,27 @@ configureAuthHandlers({
 });
 
 configureChatHandlers({
-  renderTripList,
-  renderTripHeaderAndSidebar,
-  renderStageBar,
+  renderTripsHub,
+  renderTripHeaderAndDetails,
+  renderTripTabs,
   renderSidebarArtifacts,
   renderUploads,
   renderPendingUpdates,
   renderBoardPane,
   applyScheduleBundle,
+  setActiveTripTab,
+  ensureTripSelected: async () => {
+    if (state.activeTripId) return true;
+    const firstId = state.trips[0]?.id || "";
+    if (!firstId) return false;
+    await selectTrip(firstId, { pushHash: false });
+    return Boolean(state.activeTripId);
+  },
 });
 
 configureWorkspaceHandlers({
   renderBoardPane,
+  openTripDialog,
 });
 
 configureTripBoardDialogs({
@@ -133,66 +146,83 @@ configureTripBoardDialogs({
 suiteMenu?.addEventListener("tb-logout", logout);
 suiteMenu?.addEventListener("tb-shortcuts", () => shortcutsCtrl.open());
 
-newTripBtn.addEventListener("click", () => { closeDrawer(); openTripDialog(null); });
-emptyNewTripBtn.addEventListener("click", () => openTripDialog(null));
-editTripBtn.addEventListener("click", () => { closeDrawer(); openTripDialog(state.tripDetail?.trip); });
-deleteTripBtn.addEventListener("click", async () => {
-  if (!state.activeTripId) return;
-  const tripTitle = state.tripDetail?.trip?.title || "this trip";
-  const ok = await confirmAction({
-    title: `Delete "${tripTitle}"?`,
-    body: "This permanently removes the trip, all stage boards, shared chat history, schedule items, and uploaded files.",
-    confirmLabel: "Delete trip",
-    danger: true,
-  });
-  if (!ok) return;
-  try {
-    await apiJson(`/api/trips/${encodeURIComponent(state.activeTripId)}`, { method: "DELETE" });
-    state.activeTripId = "";
-    await loadTrips();
-    showToast(`Deleted "${tripTitle}".`);
-  } catch (err) {
-    showToast(err.message);
-  }
+newTripBtn?.addEventListener("click", () => openTripDialog(null));
+emptyNewTripBtn?.addEventListener("click", () => openTripDialog(null));
+backToTripsBtn?.addEventListener("click", () => {
+  showTripsHub({ pushHash: true });
+});
+contextTripSettingsBtn?.addEventListener("click", () => openTripDialog(state.tripDetail?.trip));
+editTripBtn?.addEventListener("click", () => openTripDialog(state.tripDetail?.trip));
+deleteTripBtn?.addEventListener("click", () => {
+  if (state.tripDetail?.trip) deleteTripById(state.tripDetail.trip);
 });
 
-document.getElementById("sidebar-new-artifact-btn").addEventListener("click", () => {
-  closeDrawer();
+// Trips Hub Filters & Search
+hubFilterBar?.addEventListener("click", (ev) => {
+  const btn = ev.target instanceof Element
+    ? /** @type {HTMLElement | null} */ (ev.target.closest("[data-hub-filter]"))
+    : null;
+  if (!btn?.dataset.hubFilter) return;
+  state.hubFilter = btn.dataset.hubFilter;
+  renderTripsHub();
+});
+
+hubSearchInput?.addEventListener("input", () => {
+  state.hubSearch = hubSearchInput.value || "";
+  renderTripsHub();
+});
+
+document.getElementById("sidebar-new-artifact-btn")?.addEventListener("click", () => {
   openArtifactDialog({ stage: state.activeStage });
 });
-document.getElementById("composer-generate-btn").addEventListener("click", () => {
+document.getElementById("composer-generate-btn")?.addEventListener("click", () => {
   openArtifactDialog({ stage: state.activeStage });
 });
-document.getElementById("sidebar-upload-btn").addEventListener("click", () => fileInput.click());
-document.getElementById("attach-btn").addEventListener("click", () => fileInput.click());
-fileInput.addEventListener("change", () => {
+document.getElementById("sidebar-upload-btn")?.addEventListener("click", () => fileInput?.click());
+document.getElementById("attach-btn")?.addEventListener("click", () => fileInput?.click());
+fileInput?.addEventListener("change", () => {
   handleFileUpload(fileInput.files);
   fileInput.value = "";
 });
 
-// Stage Bar navigation
-for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".stage-pill"))) {
-  btn.addEventListener("click", () => {
-    const st = btn.dataset.stage;
-    if (!st || !state.tripDetail) return;
-    state.activeStage = st;
-    state.viewMode = "list";
-    state.boardSort = "default";
-    state.boardSortDir = "descending";
-    state.boardHideNo = false;
-    state.boardExpandedOptId = "";
-    const stageArt = (state.tripDetail.artifacts || []).find((a) => a.stage === st);
-    state.activeArtifactId = stageArt ? stageArt.id : "";
-    renderStageBar();
-    renderSidebarArtifacts();
-    renderBoardPane();
-    resetBoardScroll();
-    syncUrlHash({ replace: false });
-  });
-}
+// Primary 5 Tabs (Desktop Hairline Tabs + Mobile Bottom Nav)
+const handleTabTriggerClick = (ev) => {
+  const btn = ev.target instanceof Element
+    ? /** @type {HTMLElement | null} */ (ev.target.closest("[data-trip-tab]"))
+    : null;
+  const nextTab = btn?.dataset.tripTab;
+  if (!nextTab || !state.tripDetail) return;
+  closeChatDrawerIfMobile();
+  setActiveTripTab(nextTab, { pushHash: true, resetScroll: true });
+};
+
+tripTabsBar?.addEventListener("click", handleTabTriggerClick);
+mobileBottomNav?.addEventListener("click", handleTabTriggerClick);
+
+// Accessible arrow-key navigation across desktop tablist
+tripTabsBar?.addEventListener("keydown", (ev) => {
+  const tabs = Array.from(
+    /** @type {NodeListOf<HTMLElement>} */ (tripTabsBar.querySelectorAll('[role="tab"]')),
+  );
+  if (!tabs.length) return;
+  const curIdx = tabs.indexOf(/** @type {HTMLElement} */ (document.activeElement));
+  if (curIdx < 0) return;
+  let nextIdx = -1;
+  if (ev.key === "ArrowRight") nextIdx = (curIdx + 1) % tabs.length;
+  else if (ev.key === "ArrowLeft") nextIdx = (curIdx - 1 + tabs.length) % tabs.length;
+  else if (ev.key === "Home") nextIdx = 0;
+  else if (ev.key === "End") nextIdx = tabs.length - 1;
+  if (nextIdx < 0) return;
+  ev.preventDefault();
+  const nextBtn = tabs[nextIdx];
+  nextBtn.focus();
+  if (nextBtn.dataset.tripTab && state.tripDetail) {
+    setActiveTripTab(nextBtn.dataset.tripTab, { pushHash: true, resetScroll: true });
+  }
+});
 
 // Clickable [Open Board](artifact://slug) buttons inside chat Markdown
-turnListEl.addEventListener("click", (ev) => {
+turnListEl?.addEventListener("click", (ev) => {
   const btn =
     ev.target instanceof Element
       ? /** @type {HTMLElement | null} */ (ev.target.closest(".inline-artifact-link"))
@@ -201,19 +231,14 @@ turnListEl.addEventListener("click", (ev) => {
   const slug = btn.dataset.artifactSlug;
   const art = (state.tripDetail.artifacts || []).find((a) => a.slug === slug);
   if (art) {
-    state.activeStage = art.stage;
     state.activeArtifactId = art.id;
     if (art.stage === "schedule") state.scheduleSubTab = `art:${art.id}`;
-    setMobilePanel("board");
-    renderStageBar();
-    renderSidebarArtifacts();
-    renderBoardPane();
-    resetBoardScroll();
-    syncUrlHash({ replace: false });
+    closeChatDrawerIfMobile();
+    setActiveTripTab(art.stage, { pushHash: true, resetScroll: true, preserveArtifactId: true });
   }
 });
 
-// Starter cards
+// Starter cards inside Shared Trip Chat
 for (const card of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".starter-card"))) {
   card.addEventListener("click", () => {
     const kind = card.dataset.starter;
@@ -226,66 +251,35 @@ for (const card of /** @type {NodeListOf<HTMLElement>} */ (document.querySelecto
 wireFileDropzone(composerForm, { attachToComposer: true });
 wireFileDropzone(document.getElementById("sidebar-uploads-section"), { attachToComposer: false });
 
-stopBtn.addEventListener("click", async () => {
+stopBtn?.addEventListener("click", async () => {
   if (!state.activeTripId) return;
   try {
     await apiJson(`/api/trips/${encodeURIComponent(state.activeTripId)}/cancel`, { method: "POST" });
   } catch (err) {
-    showToast(err.message);
+    showToast(err.message, { tone: "danger" });
   }
-});
-
-document.getElementById("drawer-close").addEventListener("click", closeDrawer);
-for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".mobile-tabs .tab-btn"))) {
-  btn.addEventListener("click", () => setMobilePanel(btn.dataset.mobilePanel));
-}
-
-boardExpandBtn.addEventListener("click", () => {
-  setBoardExpanded(!appShell.classList.contains("board-expanded"));
 });
 
 window.addEventListener("keydown", (event) => {
   if (appShell.hidden) return;
   const openModal = document.querySelector("dialog:modal, dialog[open]");
   if (openModal) return;
-  if (event.key === "Escape") {
-    if (workspaceEl.classList.contains("drawer-open")) return;
-    if (appShell.classList.contains("board-expanded")) {
-      setBoardExpanded(false);
-    }
-    return;
-  }
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   if (isTypingInField(event.target)) return;
 
   if (event.key === "/") {
-    if (!state.activeTripId || composerForm.hidden) return;
+    if (!state.activeTripId) return;
     event.preventDefault();
-    if (appShell.classList.contains("board-expanded")) {
-      setBoardExpanded(false);
-    }
-    setMobilePanel("chat");
-    promptInput.focus();
+    openChatDrawer();
+    promptInput?.focus();
     return;
   }
 
-  if (["1", "2", "3", "4"].includes(event.key) && state.tripDetail) {
-    const nextStage = STAGE_ORDER[Number(event.key) - 1];
-    if (!nextStage) return;
+  if (["1", "2", "3", "4", "5"].includes(event.key) && state.tripDetail) {
+    const nextTab = TAB_ORDER[Number(event.key) - 1];
+    if (!nextTab) return;
     event.preventDefault();
-    state.activeStage = nextStage;
-    state.viewMode = "list";
-    state.boardSort = "default";
-    state.boardSortDir = "descending";
-    state.boardHideNo = false;
-    state.boardExpandedOptId = "";
-    const stageArt = (state.tripDetail.artifacts || []).find((a) => a.stage === nextStage);
-    state.activeArtifactId = stageArt ? stageArt.id : "";
-    renderStageBar();
-    renderSidebarArtifacts();
-    renderBoardPane();
-    resetBoardScroll();
-    syncUrlHash({ replace: false });
+    setActiveTripTab(nextTab, { pushHash: true, resetScroll: true });
   }
 });
 

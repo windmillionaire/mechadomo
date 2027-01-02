@@ -16,7 +16,8 @@ export function fmtUsd(value, signed = false) {
   const formatted = abs.toLocaleString("en-US", {
     style: "currency",
     currency: "USD",
-    maximumFractionDigits: abs >= 1000 ? 0 : 2,
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0,
   });
   if (num < 0) return `-${formatted}`;
   if (signed && num > 0) return `+${formatted}`;

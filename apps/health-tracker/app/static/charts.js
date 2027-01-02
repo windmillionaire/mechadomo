@@ -530,6 +530,8 @@ export function renderLineChart(container, series, config) {
     yMax = null,
     rightYMin = null,
     rightYMax = null,
+    leftAxisLabel = "",
+    rightAxisLabel = "",
   } = config;
 
   const dates = series.map((d) => d.date);
@@ -579,10 +581,15 @@ export function renderLineChart(container, series, config) {
   );
   const [rMinV, rMaxV] = useDualAxis ? computeBounds(rightVals, rightYMin, rightYMax) : [minV, maxV];
 
+  const hasTarget = hasLeft && targetLine !== null && targetLine !== undefined;
+  const resolvedLeftAxisLabel = hasLeft ? leftAxisLabel : rightAxisLabel;
+  const resolvedRightAxisLabel = useDualAxis ? rightAxisLabel : "";
+  const hasTopChrome = Boolean(hasTarget || resolvedLeftAxisLabel || resolvedRightAxisLabel);
+
   const width = 560;
   const padL = 44;
-  const padR = useDualAxis ? 34 : 16;
-  const padT = 16;
+  const padR = useDualAxis ? 42 : 16;
+  const padT = hasTopChrome ? 28 : 16;
   const padB = 28;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
@@ -600,14 +607,49 @@ export function renderLineChart(container, series, config) {
 
   drawPhaseHighlight(svg, dates, highlightRange, xForIdx, padT, plotH);
 
-  // Grid lines (use exact 5 integer ticks for 1-5 rating scales, else 4 ticks)
+  // Grid lines (exact integer ticks for small integer scales like 1-3 or 1-5, else 4 ticks)
   const leftUnit = hasLeft ? unit : (lines.find((l) => l.axis === "right")?.unit || unit);
-  const isLeftOneToFive = minV === 1 && maxV === 5;
-  const isRightOneToFive = useDualAxis && rMinV === 1 && rMaxV === 5;
-  const tickSteps = isLeftOneToFive || isRightOneToFive ? 4 : 3;
-  const leftDecimals = isLeftOneToFive ? 0 : leftUnit === "hrs" || leftUnit === "/5" ? 1 : 0;
+  const isLeftIntScale =
+    Number.isInteger(minV) && Number.isInteger(maxV) && maxV > minV && maxV - minV <= 5;
+  const isRightIntScale =
+    useDualAxis &&
+    Number.isInteger(rMinV) &&
+    Number.isInteger(rMaxV) &&
+    rMaxV > rMinV &&
+    rMaxV - rMinV <= 5;
+  const tickSteps = isLeftIntScale
+    ? maxV - minV
+    : isRightIntScale
+      ? rMaxV - rMinV
+      : 3;
+  const leftDecimals = isLeftIntScale ? 0 : leftUnit === "hrs" || leftUnit === "/5" ? 1 : 0;
   const rightLine = lines.find((l) => l.axis === "right");
-  const rightDecimals = isRightOneToFive ? 0 : rightLine?.unit === "/5" || rightLine?.unit === "hrs" ? 1 : 0;
+  const rightDecimals = isRightIntScale ? 0 : rightLine?.unit === "/5" || rightLine?.unit === "hrs" ? 1 : 0;
+
+  if (resolvedLeftAxisLabel) {
+    svg.append(
+      svgEl(
+        "text",
+        { x: padL, y: 12, "text-anchor": "start", class: "chart-axis-title" },
+        resolvedLeftAxisLabel,
+      ),
+    );
+  }
+  if (resolvedRightAxisLabel) {
+    svg.append(
+      svgEl(
+        "text",
+        {
+          x: width - padR,
+          y: 12,
+          "text-anchor": "end",
+          class: "chart-axis-title",
+          fill: rightLine?.color || "var(--purple)",
+        },
+        resolvedRightAxisLabel,
+      ),
+    );
+  }
 
   for (let t = 0; t <= tickSteps; t += 1) {
     const frac = t / tickSteps;
@@ -649,9 +691,9 @@ export function renderLineChart(container, series, config) {
     }
   }
 
-  // Optional target line (drawn cleanly, with label rendered AFTER series lines so a surface halo keeps it legible)
-  let targetLabelEl = null;
-  if (hasLeft && targetLine !== null && targetLine !== undefined) {
+  // Optional target line (dashed line across plot + collision-free pill badge in the top margin)
+  let targetPillEl = null;
+  if (hasTarget) {
     const ty = yForLeft(Number(targetLine));
     svg.append(
       svgEl("line", {
@@ -660,23 +702,98 @@ export function renderLineChart(container, series, config) {
         y1: ty,
         y2: ty,
         stroke: "var(--ok)",
-        "stroke-width": 1.2,
+        "stroke-width": 1.25,
         "stroke-dasharray": "5 4",
         opacity: "0.85",
       }),
     );
-    targetLabelEl = svgEl(
-      "text",
-      { x: width - padR - 2, y: Math.max(padT + 9, ty - 5), "text-anchor": "end", class: "chart-tick chart-goal-label", fill: "var(--ok)" },
-      `Goal ${formatChartVal(targetLine, unit)}`,
+    const goalText = `Goal ${formatChartVal(targetLine, unit)}`;
+    const pillW = Math.max(76, Math.round(goalText.length * 6.3 + 26));
+    const pillH = 18;
+    const pillX = width - padR - pillW;
+    const pillY = 3;
+    targetPillEl = svgEl("g", { class: "chart-goal-pill" });
+    targetPillEl.append(
+      svgEl("rect", {
+        x: pillX.toFixed(1),
+        y: pillY,
+        width: pillW,
+        height: pillH,
+        rx: 5,
+        class: "chart-goal-pill-bg",
+      }),
+    );
+    targetPillEl.append(
+      svgEl("line", {
+        x1: (pillX + 7).toFixed(1),
+        x2: (pillX + 18).toFixed(1),
+        y1: (pillY + pillH / 2).toFixed(1),
+        y2: (pillY + pillH / 2).toFixed(1),
+        stroke: "var(--ok)",
+        "stroke-width": 1.5,
+        "stroke-dasharray": "3 2",
+      }),
+    );
+    targetPillEl.append(
+      svgEl(
+        "text",
+        {
+          x: (pillX + 22).toFixed(1),
+          y: (pillY + 12.5).toFixed(1),
+          "text-anchor": "start",
+          class: "chart-tick chart-goal-label",
+        },
+        goalText,
+      ),
     );
   }
 
   const markersByDate = indexMarkersByDate(markers);
   drawMarkers(svg, dates, markersByDate, xForIdx, padT, plotH);
 
+  // Render bar-styled background series first so foreground lines never tangle with them
+  const barSeries = lines.filter((ln) => ln.style === "bar");
+  const lineSeries = lines.filter((ln) => ln.style !== "bar");
+  const colSpan = dates.length > 1 ? plotW / (dates.length - 1) : plotW;
+  const barW = Math.max(5, Math.min(18, colSpan * 0.56));
+  const baselineY = padT + plotH;
+
+  for (const ln of barSeries) {
+    const yFn = useDualAxis && ln.axis === "right" ? yForRight : yForLeft;
+    for (let i = 0; i < series.length; i += 1) {
+      const raw = series[i][ln.key];
+      if (raw === null || raw === undefined || Number.isNaN(Number(raw))) continue;
+      const x = xForIdx(i);
+      const y = yFn(Number(raw));
+      const h = Math.max(4, baselineY - y);
+      svg.append(
+        svgEl("rect", {
+          x: (x - barW / 2).toFixed(1),
+          y: (baselineY - h).toFixed(1),
+          width: barW.toFixed(1),
+          height: h.toFixed(1),
+          rx: 3,
+          fill: ln.color,
+          opacity: String(ln.fillOpacity ?? 0.2),
+        }),
+      );
+      svg.append(
+        svgEl("line", {
+          x1: (x - barW / 2 + 1).toFixed(1),
+          x2: (x + barW / 2 - 1).toFixed(1),
+          y1: (baselineY - h).toFixed(1),
+          y2: (baselineY - h).toFixed(1),
+          stroke: ln.color,
+          "stroke-width": 2,
+          "stroke-linecap": "round",
+          opacity: "0.75",
+        }),
+      );
+    }
+  }
+
   // Series lines & points
-  for (const ln of lines) {
+  for (const ln of lineSeries) {
     const yFn = useDualAxis && ln.axis === "right" ? yForRight : yForLeft;
     const pts = [];
     for (let i = 0; i < series.length; i += 1) {
@@ -692,9 +809,10 @@ export function renderLineChart(container, series, config) {
           fill: "none",
           stroke: ln.color,
           "stroke-width": ln.width || 2.2,
-          "stroke-dasharray": ln.dashed ? "4 3" : "",
+          "stroke-dasharray": ln.dashed ? "5 3" : "",
           "stroke-linecap": "round",
           "stroke-linejoin": "round",
+          opacity: ln.opacity != null ? String(ln.opacity) : "1",
         }),
       );
     }
@@ -708,13 +826,14 @@ export function renderLineChart(container, series, config) {
             fill: ln.color,
             stroke: "var(--surface)",
             "stroke-width": 1.2,
+            opacity: ln.opacity != null ? String(ln.opacity) : "1",
           }),
         );
       }
     }
   }
 
-  if (targetLabelEl) svg.append(targetLabelEl);
+  if (targetPillEl) svg.append(targetPillEl);
 
   // X-axis date ticks (~5 labels)
   const tickCount = Math.min(5, dates.length);

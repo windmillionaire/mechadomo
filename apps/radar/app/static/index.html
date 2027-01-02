@@ -33,7 +33,7 @@
 </head>
 <body>
   <!-- Auth Gate -->
-  <main id="auth-view" class="auth-gate" hidden>
+  <div id="auth-view" class="auth-gate" hidden>
     <div class="auth-card">
       <div class="brand-mark-lg" aria-hidden="true">
         <img src="/static/icon.svg" alt="" width="48" height="48">
@@ -48,7 +48,7 @@
       </div>
       <p id="auth-error" class="error-banner" role="alert" hidden></p>
     </div>
-  </main>
+  </div>
 
   <!-- Authenticated App Shell -->
   <div id="app-shell" class="app-shell" hidden>
@@ -101,7 +101,7 @@
             <div id="advisor-context-subtitle" class="muted tiny">Nearby spots, upcoming events &amp; discovery</div>
           </div>
           <div class="advisor-header-actions">
-            <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh thread"><span>New</span></button>
+            <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh thread"><span>+ New</span></button>
             <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Scout" aria-label="Close AI Scout">
               <tb-icon name="close"></tb-icon>
             </button>
@@ -116,7 +116,7 @@
 
         <div id="advisor-messages" class="chat-messages" aria-live="polite"></div>
 
-        <div id="advisor-prompts" class="advisor-prompts tb-chip-bar"></div>
+        <div id="advisor-prompts" class="advisor-prompts"></div>
 
         <form id="advisor-form" class="chat-composer" autocomplete="off" aria-label="Message AI Scout">
           <label for="advisor-input" class="visually-hidden">Message AI Scout</label>
@@ -769,11 +769,25 @@
           </section>
         </div>
 
-        <!-- Mobile Bottom Nav (3 Clean Tabs Matching Picks) -->
-        <nav class="mobile-bottom-nav tb-mobile-bottom-nav no-print" aria-label="Mobile sections">
-          <button type="button" class="mobile-nav-btn active" data-tab="now" aria-current="page"><span>Now</span></button>
-          <button type="button" class="mobile-nav-btn" data-tab="saved"><span>Saved</span></button>
-          <button type="button" class="mobile-nav-btn" data-tab="discover"><span>Discover</span></button>
+        <!-- Mobile Bottom Nav (<= 960px, compact single-row text-only) -->
+        <nav id="mobile-bottom-nav" class="tb-mobile-bottom-nav mobile-bottom-nav no-print" aria-label="Mobile sections">
+          <button type="button" class="mobile-nav-btn active" data-tab="now" aria-current="page">
+            <span class="tb-bnav-label">
+              <span>Now</span>
+              <span id="mobile-count-wrapup" class="tb-count tb-count-accent" hidden><span>0</span></span>
+            </span>
+          </button>
+          <button type="button" class="mobile-nav-btn" data-tab="saved">
+            <span class="tb-bnav-label">
+              <span>Saved</span>
+              <span id="mobile-saved-count" class="tb-count"><span>0</span></span>
+            </span>
+          </button>
+          <button type="button" class="mobile-nav-btn" data-tab="discover">
+            <span class="tb-bnav-label">
+              <span>Discover</span>
+            </span>
+          </button>
         </nav>
       </main>
     </div>
@@ -969,7 +983,7 @@
             <div class="form-grid-2">
               <label class="tb-field" for="add-manual-venue">
                 <span>Venue Name</span>
-                <input id="add-manual-venue" class="tb-input" type="text" placeholder="Brooklyn Museum" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                <input id="add-manual-venue" class="tb-input" type="text" placeholder="Venue name" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
               </label>
               <label class="tb-field" for="add-manual-place-link">
                 <span>Link Saved Place</span>
@@ -1020,15 +1034,15 @@
           <div class="form-grid-3">
             <label class="tb-field" for="add-manual-city">
               <span>City</span>
-              <input id="add-manual-city" class="tb-input" type="text" placeholder="New York" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <input id="add-manual-city" class="tb-input" type="text" placeholder="City" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             </label>
             <label class="tb-field" for="add-manual-area">
               <span>Area / Borough</span>
-              <input id="add-manual-area" class="tb-input" type="text" placeholder="Brooklyn" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <input id="add-manual-area" class="tb-input" type="text" placeholder="District or area" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             </label>
             <label class="tb-field" for="add-manual-neighborhood">
               <span>Neighborhood</span>
-              <input id="add-manual-neighborhood" class="tb-input" type="text" placeholder="Flatbush" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <input id="add-manual-neighborhood" class="tb-input" type="text" placeholder="Neighborhood" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             </label>
           </div>
 
@@ -1040,7 +1054,7 @@
           <div class="form-grid-2">
             <label class="tb-field" for="add-manual-tags">
               <span>Tags</span>
-              <input id="add-manual-tags" class="tb-input" type="text" placeholder="Jamaican, Casual" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <input id="add-manual-tags" class="tb-input" type="text" placeholder="Casual, Patio" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             </label>
             <label class="tb-field" for="add-manual-rec-by">
               <span>Recommended By</span>
@@ -1229,7 +1243,7 @@
           <div class="form-grid-2">
             <label class="tb-field" for="edit-venue-input">
               <span>Venue Name</span>
-              <input id="edit-venue-input" class="tb-input" type="text" placeholder="e.g. Brooklyn Museum" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <input id="edit-venue-input" class="tb-input" type="text" placeholder="Venue name" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             </label>
             <label class="tb-field" for="edit-place-link-select">
               <span>Link Saved Place (optional)</span>
@@ -1243,15 +1257,15 @@
         <div class="form-grid-3">
           <label class="tb-field" for="edit-city-input">
             <span>City</span>
-            <input id="edit-city-input" class="tb-input" type="text" placeholder="New York" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <input id="edit-city-input" class="tb-input" type="text" placeholder="City" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
           </label>
           <label class="tb-field" for="edit-area-input">
             <span>Area / Borough</span>
-            <input id="edit-area-input" class="tb-input" type="text" placeholder="Brooklyn" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <input id="edit-area-input" class="tb-input" type="text" placeholder="District or area" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
           </label>
           <label class="tb-field" for="edit-neighborhood-input">
             <span>Neighborhood</span>
-            <input id="edit-neighborhood-input" class="tb-input" type="text" placeholder="Flatbush" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <input id="edit-neighborhood-input" class="tb-input" type="text" placeholder="Neighborhood" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
           </label>
         </div>
 
@@ -1331,14 +1345,14 @@
         </div>
 
         <div class="form-stack">
-          <span class="field-label-inline">Rating (Picks Scale)</span>
-          <div id="edit-rating-picker" class="rating-strip" role="group" aria-label="Picks rating"></div>
+          <span class="field-label-inline">Rating</span>
+          <div id="edit-rating-picker" class="rating-strip" role="group" aria-label="Rating"></div>
         </div>
 
         <div class="form-grid-2">
           <label class="tb-field" for="edit-tags-input">
             <span>Tags (comma-separated)</span>
-            <input id="edit-tags-input" class="tb-input" type="text" placeholder="Jamaican, Casual, Date night" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <input id="edit-tags-input" class="tb-input" type="text" placeholder="Casual, Date night" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
           </label>
           <label class="tb-field" for="edit-rec-by-input">
             <span>Recommended By</span>
@@ -1425,7 +1439,7 @@
           <div class="detail-section-head">
             <h3>Notes</h3>
             <button type="button" id="place-notes-toggle-btn" class="btn btn-ghost btn-sm">
-              <tb-icon name="plus" size="sm"></tb-icon>
+              <tb-icon id="place-notes-toggle-icon" name="plus" size="sm"></tb-icon>
               <span id="place-notes-toggle-label">Add Notes</span>
             </button>
           </div>
@@ -1564,7 +1578,7 @@
           <div class="detail-section-head">
             <h3>Notes</h3>
             <button type="button" id="event-notes-toggle-btn" class="btn btn-ghost btn-sm">
-              <tb-icon name="plus" size="sm"></tb-icon>
+              <tb-icon id="event-notes-toggle-icon" name="plus" size="sm"></tb-icon>
               <span id="event-notes-toggle-label">Add Notes</span>
             </button>
           </div>

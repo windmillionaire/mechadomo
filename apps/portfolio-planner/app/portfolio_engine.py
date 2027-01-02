@@ -408,15 +408,22 @@ def compute_portfolio_overview(
     def _eval_bucket(b: dict[str, Any], actual_usd: float, target_pct: float, is_leaf: bool) -> dict[str, Any]:
         actual_pct = (actual_usd / allocation_base_usd * 100.0) if allocation_base_usd > 0 else 0.0
         target_usd = allocation_base_usd * (target_pct / 100.0)
-        drift_pct = actual_pct - target_pct
-        drift_usd = actual_usd - target_usd
-        rel_drift_pct = (abs(drift_pct) / target_pct * 100.0) if target_pct > 0 else (100.0 if actual_pct > 0 else 0.0)
+        drift_pct = (actual_pct - target_pct) if allocation_base_usd > 0 else 0.0
+        drift_usd = (actual_usd - target_usd) if allocation_base_usd > 0 else 0.0
+        rel_drift_pct = (
+            ((abs(drift_pct) / target_pct * 100.0) if target_pct > 0 else (100.0 if actual_pct > 0 else 0.0))
+            if allocation_base_usd > 0
+            else 0.0
+        )
         breached = allocation_base_usd > 0 and (
             abs(drift_pct) >= abs_band or (target_pct > 0 and rel_drift_pct >= rel_band)
         )
-        status = "on_target"
-        if breached:
+        if allocation_base_usd <= 0:
+            status = "empty"
+        elif breached:
             status = "overweight" if drift_pct > 0 else "underweight"
+        else:
+            status = "on_target"
         return {
             "id": b["id"],
             "parent_id": b.get("parent_id"),

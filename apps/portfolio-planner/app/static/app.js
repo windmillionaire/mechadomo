@@ -229,6 +229,7 @@ async function bootstrap() {
   const boot = await fetchBootstrap();
   if (boot.authenticated && boot.user) {
     state.user = boot.user;
+    state.defaultModel = boot.raw?.default_model || "";
     state.suitePrefs = boot.raw?.suite_prefs || null;
     state.sampleWorkspace = boot.sample_workspace || boot.raw?.sample_workspace || null;
     syncSampleBanner(boot);

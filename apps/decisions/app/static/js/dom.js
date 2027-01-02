@@ -100,8 +100,31 @@ export function addDaysIso(baseIso, days) {
 
 export function formatShortDate(iso) {
   if (!iso) return "";
-  const m = String(iso).match(/^(\d{4}-\d{2}-\d{2})/);
-  return m ? m[1] : String(iso).slice(0, 10);
+  const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return String(iso).slice(0, 10);
+  const dateOnly = `${m[1]}-${m[2]}-${m[3]}`;
+  if (typeof Temporal !== "undefined" && Temporal?.PlainDate) {
+    try {
+      return Temporal.PlainDate.from(dateOnly).toLocaleString(undefined, {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      });
+    } catch {
+      // fall through to Intl.DateTimeFormat
+    }
+  }
+  try {
+    const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+    return new Intl.DateTimeFormat(undefined, {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      timeZone: "UTC",
+    }).format(dt);
+  } catch {
+    return dateOnly;
+  }
 }
 
 export function makeChoiceChip(label, pressed, onClick) {

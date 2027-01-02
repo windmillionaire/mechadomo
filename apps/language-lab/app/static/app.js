@@ -292,8 +292,7 @@ async function init() {
   refs.shortcutsCtrl = initShortcutsDialog({
     appShell: $("app-shell"),
     shortcuts: [
-      { keys: ["Ctrl/Cmd", "."], description: "Toggle AI Tutor" },
-      { keys: ["A"], description: "Toggle AI Tutor" },
+      { keys: ["Ctrl/Cmd + .", "A"], description: "Toggle AI Tutor" },
       { keys: ["1", "3"], description: "Switch tabs (Speak, Watch, Profile)" },
       { keys: [","], description: "Open settings" },
       { keys: ["?"], description: "Show keyboard shortcuts" },
