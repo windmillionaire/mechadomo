@@ -461,6 +461,8 @@ export function buildEntryFetchHandler(entryKey, { authenticated = true, overrid
         if (pathname === "/api/entries") return jsonResponse({ entries: [] });
         if (pathname === "/api/vitals") return jsonResponse({ vitals: [] });
         if (pathname === "/api/meds") return jsonResponse({ meds: [], med_events: [] });
+        if (pathname === "/api/med-events") return jsonResponse({ events: [] });
+        if (pathname === "/api/trackers") return jsonResponse({ trackers: [], recent_logs: [] });
         if (/^\/api\/meds\/[^/]+\/response$/.test(pathname)) {
           return jsonResponse({
             med: { id: "med-1", name: "Sample Med", dose: "10 mg", schedule_slot: "morning" },

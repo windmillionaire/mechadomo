@@ -348,6 +348,20 @@ HEALTH_BRIDGE_FIELDS: dict[str, dict[str, Any]] = {
         "noise_floor": 0.2,
         "usable_as": ["variable"],
     },
+    "had_substance": {
+        "key": "had_substance",
+        "label": "Other Substance",
+        "category": "substances",
+        "value_type": "boolean",
+        "unit": "",
+        "direction": "neutral",
+        "lag_days": 0,
+        "step": 1.0,
+        "min_val": 0.0,
+        "max_val": 1.0,
+        "noise_floor": 0.2,
+        "usable_as": ["variable"],
+    },
     "symptom_count": {
         "key": "symptom_count",
         "label": "Symptoms",
@@ -442,7 +456,20 @@ def is_health_field_key(key: str) -> bool:
         return False
     if k in HEALTH_BRIDGE_FIELDS:
         return True
-    return k.startswith("med_") and (k.endswith("_taken") or k.endswith("_time_min"))
+    if k.startswith("tracker_") and len(k) > 8:
+        return True
+    if k.startswith("med_") and (k.endswith("_taken") or k.endswith("_time_min")):
+        return True
+    return k.startswith("substance_") and (k.endswith("_taken") or k.endswith("_time_min"))
+
+
+def is_health_outcome_key(key: str) -> bool:
+    k = slugify_metric_key(key)
+    if not k:
+        return False
+    if k in HEALTH_BRIDGE_METRICS:
+        return True
+    return k.startswith("tracker_") and len(k) > 8
 
 
 def lookup_health_field(
@@ -457,6 +484,22 @@ def lookup_health_field(
                 return f
     if k in HEALTH_BRIDGE_FIELDS:
         return HEALTH_BRIDGE_FIELDS[k]
+    if k.startswith("tracker_") and len(k) > 8:
+        slug = k[8:]
+        name = slug.replace("_", " ").title()
+        return {
+            "key": k,
+            "label": name,
+            "category": "trackers",
+            "value_type": "number",
+            "unit": "",
+            "direction": "higher",
+            "lag_days": 0,
+            "step": 1.0,
+            "min_val": 0.0,
+            "max_val": 100.0,
+            "usable_as": ["variable", "outcome"],
+        }
     if k.startswith("med_") and k.endswith("_taken"):
         slug = k[4:-6]
         name = slug.replace("_", " ").title()
@@ -480,6 +523,38 @@ def lookup_health_field(
             "key": k,
             "label": f"{name} time",
             "category": "medications",
+            "value_type": "time_min",
+            "unit": "time",
+            "direction": "lower",
+            "lag_days": 0,
+            "step": 15.0,
+            "min_val": 0.0,
+            "max_val": 1435.0,
+            "usable_as": ["variable"],
+        }
+    if k.startswith("substance_") and k.endswith("_taken"):
+        slug = k[10:-6]
+        name = slug.replace("_", " ").title()
+        return {
+            "key": k,
+            "label": f"{name} used",
+            "category": "substances",
+            "value_type": "boolean",
+            "unit": "",
+            "direction": "neutral",
+            "lag_days": 0,
+            "step": 1.0,
+            "min_val": 0.0,
+            "max_val": 1.0,
+            "usable_as": ["variable"],
+        }
+    if k.startswith("substance_") and k.endswith("_time_min"):
+        slug = k[10:-9]
+        name = slug.replace("_", " ").title()
+        return {
+            "key": k,
+            "label": f"{name} time",
+            "category": "substances",
             "value_type": "time_min",
             "unit": "time",
             "direction": "lower",
@@ -1010,7 +1085,12 @@ def preset_metrics(preset_key: str, *, health_bridge_available: bool = False) ->
     return metrics
 
 
-def normalize_metric(raw: dict[str, Any], *, index: int = 0) -> dict[str, Any] | None:
+def normalize_metric(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+    dynamic_health_fields: list[dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
     label = str(raw.get("label") or "").strip()[:32]
@@ -1036,7 +1116,7 @@ def normalize_metric(raw: dict[str, Any], *, index: int = 0) -> dict[str, Any] |
 
     enabled = bool(raw.get("enabled", True))
     health_field = slugify_metric_key(str(raw.get("health_field") or ""))
-    if health_field not in HEALTH_BRIDGE_METRICS:
+    if not is_health_outcome_key(health_field):
         health_field = ""
     source = str(raw.get("source") or "manual").strip().lower()
     if source == "health" and health_field and mtype == "number":
@@ -1054,21 +1134,36 @@ def normalize_metric(raw: dict[str, Any], *, index: int = 0) -> dict[str, Any] |
     }
 
     unit = str(raw.get("unit") or "").strip()[:12] if mtype == "number" else ""
-    hm = HEALTH_BRIDGE_METRICS.get(health_field) if health_field else None
+    hm = lookup_health_field(health_field, dynamic_health_fields) if health_field else None
     if mtype == "number" and hm and not unit:
-        unit = str(hm["unit"])
+        unit = str(hm.get("unit") or "")
 
     try:
-        step = float(raw.get("step") or (hm["step"] if hm else (0.5 if unit == "hrs" else 1.0)))
+        raw_step = raw.get("step")
+        hm_step = hm.get("step") if hm else None
+        if raw_step not in (None, ""):
+            step = float(raw_step)
+        elif hm_step is not None:
+            step = float(hm_step)
+        else:
+            step = 0.5 if unit == "hrs" else 1.0
         step = max(0.05, min(500.0, step))
     except (TypeError, ValueError):
         step = 0.5
     try:
-        min_val = float(raw["min_val"]) if raw.get("min_val") is not None else float(hm["min_val"] if hm else 0.0)
+        min_val = (
+            float(raw["min_val"])
+            if raw.get("min_val") is not None
+            else float(hm.get("min_val", 0.0) if hm else 0.0)
+        )
     except (TypeError, ValueError):
         min_val = 0.0
     try:
-        max_val = float(raw["max_val"]) if raw.get("max_val") is not None else float(hm["max_val"] if hm else 100.0)
+        max_val = (
+            float(raw["max_val"])
+            if raw.get("max_val") is not None
+            else float(hm.get("max_val", 100.0) if hm else 100.0)
+        )
     except (TypeError, ValueError):
         max_val = 100.0
     if max_val <= min_val:

@@ -519,6 +519,7 @@ def complete_daily_checkin(
     uid = user["id"]
     tz = user_tz(request, db, uid)
     today_str = today_in_tz(tz).isoformat()
+    db.mark_daily_checkin_completed(uid, today_str)
     th = db.get_checkin_thread(uid, today_str)
     if th:
         db.mark_checkin_thread_completed(uid, th["id"])

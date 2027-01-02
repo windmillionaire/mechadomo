@@ -32,6 +32,9 @@ def compute_dashboard(
     labs: list[dict[str, Any]],
     interventions: list[dict[str, Any]],
     checkins: list[dict[str, Any]],
+    trackers: list[dict[str, Any]] | None = None,
+    tracker_logs: list[dict[str, Any]] | None = None,
+    daily_checkin: dict[str, Any] | None = None,
     days: int = 30,
     today: date | None = None,
     local_hour: int = 12,
@@ -40,8 +43,18 @@ def compute_dashboard(
 ) -> dict[str, Any]:
     ref = today or date.today()
     today_str = ref.isoformat()
+    tracker_list = list(trackers or [])
+    tracker_log_list = list(tracker_logs or [])
     # Build 90-day series for robust correlations & baselines, slice requested window for charts
-    full_series = build_daily_series(entries, vitals, med_events, days=max(90, days), end_date=ref)
+    full_series = build_daily_series(
+        entries,
+        vitals,
+        med_events,
+        trackers=tracker_list,
+        tracker_logs=tracker_log_list,
+        days=max(90, days),
+        end_date=ref,
+    )
     chart_series = full_series[-days:]
     last7 = full_series[-7:]
     prev7 = full_series[-14:-7]
@@ -74,39 +87,83 @@ def compute_dashboard(
     sleep_prev7 = _window_avg(prev7, "sleep_hours", 2)
     active_7d_total = int(sum(r["active_min"] for r in last7))
 
-    # Top-8 frequent repeatable entries for 1-tap Quick-Repeat chips (H1)
-    repeatable_types = {"meal", "activity", "caffeine", "alcohol", "water"}
+    # Top-8 frequent repeatable entries (+ substances & repeated ad-hoc/PRN med events) for 1-tap Quick-Repeat chips
+    repeatable_types = {"meal", "activity", "caffeine", "alcohol", "substance", "water"}
     freq_buckets: dict[tuple[str, str], dict[str, Any]] = {}
     for e in entries:
         et = str(e.get("entry_type") or "").strip().lower()
         title = str(e.get("title") or "").strip()
         if et not in repeatable_types or not title:
             continue
-        fkey = (et, title.lower())
+        fkey = (f"entry:{et}", title.lower())
         rec_ts = str(e.get("occurred_at") or e.get("local_date") or "")
         bucket_f = freq_buckets.get(fkey)
         if bucket_f is None:
-            freq_buckets[fkey] = {"count": 1, "latest_ts": rec_ts, "latest": e}
+            freq_buckets[fkey] = {"kind": "entry", "count": 1, "latest_ts": rec_ts, "latest": e}
         else:
             bucket_f["count"] += 1
             if rec_ts >= bucket_f["latest_ts"]:
                 bucket_f["latest_ts"] = rec_ts
                 bucket_f["latest"] = e
-    freq_sorted = sorted(freq_buckets.values(), key=lambda b: (b["count"], b["latest_ts"]), reverse=True)
-    frequent_entries = [
-        {
-            "entry_type": b["latest"]["entry_type"],
-            "title": b["latest"]["title"],
-            "meal_slot": b["latest"].get("meal_slot") or "",
-            "tags": list(b["latest"].get("tags") or []),
-            "metrics": dict(b["latest"].get("metrics") or {}),
-            "count": b["count"],
-            "last_date": str(b["latest"].get("local_date") or "")[:10],
-        }
-        for b in freq_sorted[:8]
-    ]
 
-    correlations = compute_correlations(full_series)
+    # Repeated ad-hoc/PRN med_events (not in active med_regimen) also surface as quick-repeat chips when logged >=2x
+    prn_buckets: dict[str, dict[str, Any]] = {}
+    for me in med_events:
+        if me.get("regimen_id") or str(me.get("status") or "taken") != "taken":
+            continue
+        mname = str(me.get("med_name") or "").strip()
+        if not mname:
+            continue
+        mdose = str(me.get("dose") or "").strip()
+        pkey = f"{mname.lower()}|{mdose.lower()}"
+        rec_ts = str(me.get("taken_at") or me.get("local_date") or "")
+        pb = prn_buckets.get(pkey)
+        if pb is None:
+            prn_buckets[pkey] = {"kind": "med_event", "count": 1, "latest_ts": rec_ts, "latest": me}
+        else:
+            pb["count"] += 1
+            if rec_ts >= pb["latest_ts"]:
+                pb["latest_ts"] = rec_ts
+                pb["latest"] = me
+    for pkey, pb in prn_buckets.items():
+        if pb["count"] >= 2:
+            freq_buckets[(f"med_event:{pkey}", pkey)] = pb
+
+    freq_sorted = sorted(freq_buckets.values(), key=lambda b: (b["count"], b["latest_ts"]), reverse=True)
+    frequent_entries: list[dict[str, Any]] = []
+    for b in freq_sorted[:8]:
+        if b["kind"] == "med_event":
+            me = b["latest"]
+            mdose = str(me.get("dose") or "").strip()
+            frequent_entries.append(
+                {
+                    "kind": "med_event",
+                    "entry_type": "prn_med",
+                    "title": f"{me['med_name']} {mdose}".strip(),
+                    "med_name": me["med_name"],
+                    "dose": mdose,
+                    "meal_slot": "",
+                    "tags": [],
+                    "metrics": {},
+                    "count": b["count"],
+                    "last_date": str(me.get("local_date") or "")[:10],
+                }
+            )
+        else:
+            frequent_entries.append(
+                {
+                    "kind": "entry",
+                    "entry_type": b["latest"]["entry_type"],
+                    "title": b["latest"]["title"],
+                    "meal_slot": b["latest"].get("meal_slot") or "",
+                    "tags": list(b["latest"].get("tags") or []),
+                    "metrics": dict(b["latest"].get("metrics") or {}),
+                    "count": b["count"],
+                    "last_date": str(b["latest"].get("local_date") or "")[:10],
+                }
+            )
+
+    correlations = compute_correlations(full_series, trackers=tracker_list)
     eval_interventions, regression_alerts = evaluate_interventions(
         interventions,
         checkins,
@@ -250,7 +307,66 @@ def compute_dashboard(
         local_hour=local_hour,
         checkin_thread=checkin_thread,
         checkin_thread_msg_count=checkin_thread_msg_count,
+        trackers=tracker_list,
+        tracker_logs=tracker_log_list,
+        daily_checkin=daily_checkin,
     )
+
+    # Enrich custom trackers with today's readings, 7d average & intra-day window readings (for Trends Time-of-Day)
+    win_start_str = chart_series[0]["date"] if chart_series else today_str
+    logs_by_tracker: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for tlog in tracker_log_list:
+        logs_by_tracker[str(tlog.get("tracker_id") or "")].append(tlog)
+
+    enriched_trackers: list[dict[str, Any]] = []
+    for trk in tracker_list:
+        tid = str(trk["id"])
+        tkey = str(trk["key"])
+        tlogs = sorted(
+            logs_by_tracker.get(tid, []),
+            key=lambda x: (str(x.get("local_date") or ""), str(x.get("occurred_at") or "")),
+        )
+        today_logs = [lg for lg in tlogs if str(lg.get("local_date") or "")[:10] == today_str]
+        today_trk_rec = (today_rec.get("trackers") or {}).get(tkey)
+        last7_vals = [
+            float(r[f"tracker_{tkey}"])
+            for r in last7
+            if r.get(f"tracker_{tkey}") is not None
+        ]
+        avg_7d = round(mean(last7_vals), 2) if last7_vals else None
+        window_readings: list[dict[str, Any]] = []
+        for lg in tlogs:
+            ld = str(lg.get("local_date") or "")[:10]
+            if ld < win_start_str or ld > today_str:
+                continue
+            occ = str(lg.get("occurred_at") or "")
+            t_min: int | None = None
+            if "T" in occ:
+                tp = occ.split("T", 1)[1]
+                try:
+                    t_min = int(tp[:2]) * 60 + int(tp[3:5])
+                except (ValueError, IndexError):
+                    t_min = None
+            window_readings.append(
+                {
+                    "id": lg["id"],
+                    "local_date": ld,
+                    "occurred_at": occ,
+                    "time_min": t_min,
+                    "value": float(lg["value_num"]),
+                    "note": str(lg.get("note") or ""),
+                }
+            )
+        enriched_trackers.append(
+            {
+                **trk,
+                "today_logs": today_logs,
+                "today_count": len(today_logs),
+                "today_value": today_trk_rec["value"] if today_trk_rec else None,
+                "avg_7d": avg_7d,
+                "window_readings": window_readings,
+            }
+        )
 
     return {
         "today": today_str,
@@ -297,6 +413,7 @@ def compute_dashboard(
         "frequent_entries": frequent_entries,
         "med_stacks": med_stacks_list,
         "prn_meds": prn_meds,
+        "custom_trackers": enriched_trackers,
         "nudges": checkin_ctx["nudges"],
         "routine_baseline": checkin_ctx["routine_baseline"],
         "today_summary": checkin_ctx["today_summary"],

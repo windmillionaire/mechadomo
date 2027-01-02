@@ -26,7 +26,9 @@ def test_health_db_pragmas_version_and_downgrade_refusal(tmp_path: Path) -> None
         assert int(conn.execute("PRAGMA synchronous;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA foreign_keys;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA busy_timeout;").fetchone()[0]) > 0
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 3
+        tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        assert {"custom_trackers", "custom_tracker_logs", "daily_checkins"} <= tables
 
     with db.connect() as conn:
         conn.execute("PRAGMA user_version = 99;")
@@ -143,7 +145,9 @@ def test_health_legacy_user_version_zero_upgrade_backfill_and_idempotency(tmp_pa
         assert "is_sample" in _table_cols(db, tbl)
 
     with db.connect() as conn:
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 3
+        tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        assert {"custom_trackers", "custom_tracker_logs", "daily_checkins"} <= tables
         flags = {
             r["id"]: int(r["is_sample"])
             for r in conn.execute("SELECT id, is_sample FROM health_entries").fetchall()
@@ -303,9 +307,9 @@ def test_health_migration_v1_to_v2_trial_ledger_and_idempotency(tmp_path: Path) 
 
     db = Database(db_path)
     with db.connect() as conn:
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 3
         tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-        assert "med_dose_history" in tables
+        assert {"med_dose_history", "custom_trackers", "custom_tracker_logs", "daily_checkins"} <= tables
 
     assert "intended_effect" in _table_cols(db, "med_regimen")
     assert {"regimen_id", "target_biomarker"} <= _table_cols(db, "interventions")

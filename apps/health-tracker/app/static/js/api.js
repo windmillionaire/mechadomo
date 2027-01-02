@@ -88,12 +88,17 @@ export function buildTimelineQueryParams(includeSearch = true) {
 
 export async function loadTimelineOnly() {
   try {
-    const [entRes, vitRes] = await Promise.all([
+    const [entRes, vitRes, mevRes, trkRes] = await Promise.all([
       apiJson(`/api/entries?${buildTimelineQueryParams(true)}`),
       apiJson(`/api/vitals?${buildTimelineQueryParams(false)}`),
+      apiJson(`/api/med-events?${buildTimelineQueryParams(false)}`),
+      apiJson(`/api/trackers?${buildTimelineQueryParams(false)}`),
     ]);
     state.entries = (entRes.entries || []).filter((e) => !pendingDeletes.has(`entry:${e.id}`));
     state.vitals = (vitRes.vitals || []).filter((v) => !pendingDeletes.has(`vital:${v.id}`));
+    state.medEvents = (mevRes.events || []).filter((m) => !pendingDeletes.has(`med_event:${m.id}`));
+    state.trackers = (trkRes.trackers || []).filter((t) => !pendingDeletes.has(`tracker:${t.id}`));
+    state.trackerLogs = (trkRes.recent_logs || []).filter((tl) => !pendingDeletes.has(`tracker_log:${tl.id}`));
     appHooks.renderTimeline();
   } catch (err) {
     showToast(`Could not load timeline: ${err.message}`, { tone: "danger" });
@@ -103,11 +108,12 @@ export async function loadTimelineOnly() {
 export async function loadAllData() {
   const busyTok = beginAppBusy("Refreshing health data", { delayMs: 180 });
   try {
-    const [dash, entRes, vitRes, medRes, labRes, revRes] = await Promise.all([
+    const [dash, entRes, vitRes, medRes, trkRes, labRes, revRes] = await Promise.all([
       apiJson(`/api/dashboard?days=${state.days}`),
       apiJson(`/api/entries?${buildTimelineQueryParams(true)}`),
       apiJson(`/api/vitals?${buildTimelineQueryParams(false)}`),
       apiJson("/api/meds"),
+      apiJson(`/api/trackers?${buildTimelineQueryParams(false)}`),
       apiJson("/api/labs"),
       apiJson("/api/weekly-reviews"),
     ]);
@@ -118,7 +124,9 @@ export async function loadAllData() {
     state.entries = (entRes.entries || []).filter((e) => !pendingDeletes.has(`entry:${e.id}`));
     state.vitals = (vitRes.vitals || []).filter((v) => !pendingDeletes.has(`vital:${v.id}`));
     state.meds = (medRes.meds || []).filter((m) => !pendingDeletes.has(`med:${m.id}`));
-    state.medEvents = medRes.recent_events || [];
+    state.medEvents = (medRes.recent_events || []).filter((m) => !pendingDeletes.has(`med_event:${m.id}`));
+    state.trackers = (trkRes.trackers || []).filter((t) => !pendingDeletes.has(`tracker:${t.id}`));
+    state.trackerLogs = (trkRes.recent_logs || []).filter((tl) => !pendingDeletes.has(`tracker_log:${tl.id}`));
     state.labs = (labRes.labs || []).filter((lb) => !pendingDeletes.has(`lab:${lb.id}`));
     state.reviews = revRes.reviews || [];
     state.medResponseByMed.clear();

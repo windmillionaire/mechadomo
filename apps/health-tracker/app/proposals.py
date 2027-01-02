@@ -24,7 +24,43 @@ ALLOWED_HEALTH_PROPOSAL_ACTIONS: frozenset[str] = frozenset(
         "update_med_regimen",
         "log_checkin_items",
         "set_nudge",
+        "create_tracker",
+        "update_tracker",
     }
+)
+
+UPDATE_TRACKER_ALLOWED_FIELDS: frozenset[str] = frozenset(
+    {
+        "tracker_id",
+        "key",
+        "label",
+        "description",
+        "input_type",
+        "scale_max",
+        "scale_labels",
+        "unit",
+        "cadence",
+        "aggregation",
+        "good_dir",
+        "prompt_in_checkin",
+        "active",
+        "sort_order",
+    }
+)
+
+_UPDATE_TRACKER_UNDO_KEYS: tuple[str, ...] = (
+    "label",
+    "description",
+    "input_type",
+    "scale_max",
+    "scale_labels",
+    "unit",
+    "cadence",
+    "aggregation",
+    "good_dir",
+    "prompt_in_checkin",
+    "active",
+    "sort_order",
 )
 
 UPDATE_MED_REGIMEN_ALLOWED_FIELDS: frozenset[str] = frozenset(
@@ -139,11 +175,24 @@ def _default_commit_parsed_items(
     created_labs = [
         db.upsert_parsed_lab(user_id, {**lb, "attachment_name": attachment_name}) for lb in parsed.get("labs") or []
     ]
+
+    trackers_by_id = {t["id"]: t for t in db.list_trackers(user_id)}
+    trackers_by_key = {str(t["key"]).lower(): t for t in trackers_by_id.values()}
+    created_tracker_logs = []
+    for tl in parsed.get("tracker_logs") or []:
+        tid = str(tl.get("tracker_id") or "").strip()
+        tkey = str(tl.get("tracker_key") or "").strip().lower()
+        trk = trackers_by_id.get(tid) or trackers_by_key.get(tkey)
+        if not trk:
+            continue
+        created_tracker_logs.append(db.create_tracker_log(user_id, trk["id"], tl))
+
     return {
         "entries": created_entries,
         "vitals": created_vitals,
         "med_events": created_med_events,
         "labs": created_labs,
+        "tracker_logs": created_tracker_logs,
     }
 
 
@@ -614,18 +663,21 @@ def _apply_log_checkin_items(payload: dict[str, Any], ctx: HealthProposalContext
 
     raw_vitals = list(payload.get("vitals") or []) if isinstance(payload.get("vitals"), list) else []
 
+    active_trackers = ctx.db.list_trackers(uid, active_only=True)
     sanitized = sanitize_parsed_payload(
         {
             "entries": payload.get("entries") if isinstance(payload.get("entries"), list) else [],
             "vitals": raw_vitals,
             "med_events": payload.get("med_events") if isinstance(payload.get("med_events"), list) else [],
             "labs": payload.get("labs") if isinstance(payload.get("labs"), list) else [],
+            "tracker_logs": payload.get("tracker_logs") if isinstance(payload.get("tracker_logs"), list) else [],
             "summary": ctx.proposal_summary,
         },
         default_date=eff_date,
         default_occurred_at=eff_occ,
         default_source="advisor_checkin",
         raw_input=ctx.proposal_title,
+        active_trackers=active_trackers,
     )
     commit_fn = ctx.commit_parsed_items_fn or _default_commit_parsed_items
     committed = commit_fn(ctx.db, uid, sanitized, batch_id=new_id("chk"))
@@ -720,6 +772,7 @@ def _apply_log_checkin_items(payload: dict[str, Any], ctx: HealthProposalContext
         "med_event_ids": [m["id"] for m in committed.get("med_events") or []]
         + [m["id"] for m in logged_stack_events],
         "lab_ids": [lb["id"] for lb in committed.get("labs") or []],
+        "tracker_log_ids": [tl["id"] for tl in committed.get("tracker_logs") or []],
     }
     return ProposalApplyResult(
         summary=ctx.proposal_summary or "Logged check-in items.",
@@ -731,7 +784,7 @@ def _apply_log_checkin_items(payload: dict[str, Any], ctx: HealthProposalContext
                 "med_stack_events": logged_stack_events,
             }
         },
-        refresh_hints=["dashboard", "entries", "vitals", "meds"],
+        refresh_hints=["dashboard", "entries", "vitals", "meds", "trackers"],
     )
 
 
@@ -757,11 +810,14 @@ def _undo_log_checkin_items(undo_payload: dict[str, Any], ctx: HealthProposalCon
     for lid in undo_payload.get("lab_ids") or []:
         if ctx.db.delete_lab(uid, str(lid)):
             removed += 1
+    for tlid in undo_payload.get("tracker_log_ids") or []:
+        if ctx.db.delete_tracker_log(uid, str(tlid)):
+            removed += 1
 
     return ProposalApplyResult(
         summary=f"Undid {removed} logged check-in item(s).",
         data={"reverted_count": removed},
-        refresh_hints=["dashboard", "entries", "vitals", "meds"],
+        refresh_hints=["dashboard", "entries", "vitals", "meds", "trackers"],
     )
 
 
@@ -801,6 +857,114 @@ def _undo_set_nudge(undo_payload: dict[str, Any], ctx: HealthProposalContext) ->
         summary="Removed reminder chip." if deleted else "Reminder chip was already removed.",
         data={"deleted": deleted, "nudge_id": nid},
         refresh_hints=["dashboard"],
+    )
+
+
+def _apply_create_tracker(payload: dict[str, Any], ctx: HealthProposalContext) -> ProposalApplyResult:
+    label = str(payload.get("label") or payload.get("name") or ctx.proposal_title or "").strip()[:64]
+    if not label:
+        raise ProposalError("Tracker label is required.", status_code=400)
+    try:
+        created = ctx.db.create_tracker(
+            ctx.user_id,
+            {
+                "label": label,
+                "key": str(payload.get("key") or ""),
+                "description": str(payload.get("description") or ctx.proposal_summary or ""),
+                "input_type": str(payload.get("input_type") or "scale"),
+                "scale_max": payload.get("scale_max") or 5,
+                "scale_labels": payload.get("scale_labels"),
+                "unit": str(payload.get("unit") or ""),
+                "cadence": str(payload.get("cadence") or "daily"),
+                "aggregation": str(payload.get("aggregation") or ""),
+                "good_dir": str(payload.get("good_dir") or "higher"),
+                "prompt_in_checkin": (
+                    _coerce_optional_bool(payload.get("prompt_in_checkin"))
+                    if "prompt_in_checkin" in payload
+                    else str(payload.get("cadence") or "daily").lower() != "as_needed"
+                ),
+            },
+        )
+    except ValueError as exc:
+        raise ProposalError(str(exc), status_code=400) from exc
+    return ProposalApplyResult(
+        summary=f'Added tracker "{created["label"]}".',
+        undo_payload={"tracker_id": created["id"], "label": created["label"]},
+        data={"tracker": created},
+        refresh_hints=["dashboard", "trackers"],
+    )
+
+
+def _undo_create_tracker(undo_payload: dict[str, Any], ctx: HealthProposalContext) -> ProposalApplyResult:
+    tid = str(undo_payload.get("tracker_id") or "").strip()
+    if not tid:
+        raise ProposalError("Undo snapshot missing tracker_id.", status_code=400)
+    deleted = ctx.db.delete_tracker(ctx.user_id, tid)
+    label = str(undo_payload.get("label") or "tracker")
+    return ProposalApplyResult(
+        summary=f'Removed tracker "{label}".' if deleted else f'"{label}" was already removed.',
+        data={"deleted": deleted, "tracker_id": tid},
+        refresh_hints=["dashboard", "trackers"],
+    )
+
+
+def _apply_update_tracker(
+    payload: dict[str, Any],
+    ctx: HealthProposalContext,
+    *,
+    registry: ProposalRegistry | None = None,
+) -> ProposalApplyResult:
+    tid = str(payload.get("tracker_id") or "").strip()
+    prev = ctx.db.get_tracker(ctx.user_id, tid) if tid else None
+    if not prev and payload.get("key"):
+        prev = ctx.db.get_tracker_by_key(ctx.user_id, str(payload["key"]))
+    if not prev:
+        raise ProposalError("Target custom tracker not found.", status_code=404)
+
+    if registry is not None:
+        raw_upd = registry.filter_allowed_fields("update_tracker", payload, exclude=("tracker_id", "key"))
+    else:
+        raw_upd = {
+            k: v
+            for k, v in payload.items()
+            if k in UPDATE_TRACKER_ALLOWED_FIELDS and k not in {"tracker_id", "key"}
+        }
+
+    upd: dict[str, Any] = {}
+    for k, v in raw_upd.items():
+        if v is None:
+            continue
+        if k in {"active", "prompt_in_checkin"}:
+            parsed_b = _coerce_optional_bool(v)
+            if parsed_b is not None:
+                upd[k] = parsed_b
+        else:
+            upd[k] = v
+
+    updated = ctx.db.update_tracker(ctx.user_id, prev["id"], upd)
+    if not updated:
+        raise ProposalError("Target custom tracker not found.", status_code=404)
+    previous_snapshot = {k: prev.get(k) for k in _UPDATE_TRACKER_UNDO_KEYS}
+    return ProposalApplyResult(
+        summary=f'Updated tracker "{updated["label"]}".',
+        undo_payload={"tracker_id": prev["id"], "previous": previous_snapshot},
+        data={"tracker": updated},
+        refresh_hints=["dashboard", "trackers"],
+    )
+
+
+def _undo_update_tracker(undo_payload: dict[str, Any], ctx: HealthProposalContext) -> ProposalApplyResult:
+    tid = str(undo_payload.get("tracker_id") or "").strip()
+    previous = undo_payload.get("previous")
+    if not tid or not isinstance(previous, dict):
+        raise ProposalError("Undo snapshot is incomplete.", status_code=400)
+    restored = ctx.db.update_tracker(ctx.user_id, tid, previous)
+    if not restored:
+        raise ProposalError("Target tracker no longer exists.", status_code=404)
+    return ProposalApplyResult(
+        summary=f'Restored "{restored["label"]}" to previous settings.',
+        data={"tracker": restored},
+        refresh_hints=["dashboard", "trackers"],
     )
 
 
@@ -945,6 +1109,23 @@ def build_proposal_registry(*, undo_window_seconds: float = 10.0) -> HealthPropo
         undo_fn=_undo_set_nudge,
         risk="low",
         refresh_hints=("dashboard",),
+    )
+    registry.register(
+        "create_tracker",
+        description="Create an ongoing custom body/telemetry tracker (scale, number, or boolean; daily, multi-daily, or as-needed) that auto-exports to Habits.",
+        apply_fn=_apply_create_tracker,
+        undo_fn=_undo_create_tracker,
+        risk="low",
+        refresh_hints=("dashboard", "trackers"),
+    )
+    registry.register(
+        "update_tracker",
+        description="Update or pause an existing custom tracker's label, scale anchors, unit, cadence, aggregation, check-in prompt, or active state.",
+        apply_fn=lambda payload, ctx: _apply_update_tracker(payload, ctx, registry=registry),
+        undo_fn=_undo_update_tracker,
+        risk="low",
+        refresh_hints=("dashboard", "trackers"),
+        allowed_fields=UPDATE_TRACKER_ALLOWED_FIELDS,
     )
 
     return registry

@@ -346,6 +346,58 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
     UNIQUE(user_id, endpoint)
 );
 CREATE INDEX IF NOT EXISTS idx_push_subs_user ON push_subscriptions(user_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS custom_trackers (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    label TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    input_type TEXT NOT NULL DEFAULT 'scale',
+    scale_min INTEGER NOT NULL DEFAULT 1,
+    scale_max INTEGER NOT NULL DEFAULT 5,
+    scale_labels_json TEXT NOT NULL DEFAULT '{}',
+    unit TEXT NOT NULL DEFAULT '',
+    cadence TEXT NOT NULL DEFAULT 'daily',
+    aggregation TEXT NOT NULL DEFAULT 'avg',
+    good_dir TEXT NOT NULL DEFAULT 'higher',
+    prompt_in_checkin INTEGER NOT NULL DEFAULT 1,
+    active INTEGER NOT NULL DEFAULT 1,
+    sort_order INTEGER NOT NULL DEFAULT 100,
+    is_sample INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(user_id, key)
+);
+CREATE INDEX IF NOT EXISTS idx_custom_trackers_user
+    ON custom_trackers(user_id, active DESC, sort_order ASC, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS custom_tracker_logs (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    tracker_id TEXT NOT NULL REFERENCES custom_trackers(id) ON DELETE CASCADE,
+    local_date TEXT NOT NULL,
+    occurred_at TEXT NOT NULL,
+    value_num REAL NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'manual',
+    is_sample INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tracker_logs_user_date
+    ON custom_tracker_logs(user_id, local_date DESC, occurred_at DESC);
+CREATE INDEX IF NOT EXISTS idx_tracker_logs_tracker_date
+    ON custom_tracker_logs(user_id, tracker_id, local_date DESC, occurred_at DESC);
+
+CREATE TABLE IF NOT EXISTS daily_checkins (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    local_date TEXT NOT NULL,
+    completed_at TEXT NOT NULL DEFAULT '',
+    skipped_keys_json TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, local_date)
+);
 """
 
 
@@ -366,6 +418,8 @@ def _row_to_vital(row: sqlite3.Row) -> dict[str, Any]:
 
 
 _SAMPLE_TABLES = (
+    "custom_tracker_logs",
+    "custom_trackers",
     "med_events",
     "med_dose_history",
     "intervention_checkins",
@@ -424,6 +478,73 @@ def _row_to_protocol(row: sqlite3.Row) -> dict[str, Any]:
 
 
 VALID_INTERVENTION_STATUSES = frozenset({"playbook", "testing", "idea", "paused", "archived"})
+VALID_TRACKER_INPUT_TYPES = frozenset({"scale", "number", "boolean"})
+VALID_TRACKER_CADENCES = frozenset({"multi_daily", "daily", "as_needed"})
+VALID_TRACKER_AGGREGATIONS = frozenset({"avg", "sum", "max", "latest", "any"})
+VALID_TRACKER_GOOD_DIRS = frozenset({"higher", "lower", "neutral"})
+
+DEFAULT_SCALE_LABELS_3: dict[str, str] = {"1": "Low", "2": "Steady", "3": "High"}
+DEFAULT_SCALE_LABELS_5: dict[str, str] = {
+    "1": "Very low",
+    "2": "Low",
+    "3": "Steady",
+    "4": "Good",
+    "5": "High",
+}
+_TRACKER_KEY_RE = re.compile(r"[^a-z0-9]+")
+
+
+def slugify_tracker_key(raw: str) -> str:
+    return _TRACKER_KEY_RE.sub("_", str(raw or "").strip().lower()).strip("_")[:36]
+
+
+def normalize_scale_labels(raw: Any, scale_min: int = 1, scale_max: int = 5) -> dict[str, str]:
+    defaults = DEFAULT_SCALE_LABELS_3 if scale_max <= 3 else DEFAULT_SCALE_LABELS_5
+    out: dict[str, str] = {}
+    src_map: dict[str, Any] = {}
+    if isinstance(raw, list):
+        for idx, item in enumerate(raw):
+            src_map[str(scale_min + idx)] = item
+    elif isinstance(raw, dict):
+        for k, v in raw.items():
+            src_map[str(k).strip()] = v
+    for step in range(scale_min, scale_max + 1):
+        ks = str(step)
+        val = str(src_map.get(ks) or "").strip()[:24]
+        out[ks] = val or defaults.get(ks, ks)
+    return out
+
+
+def _row_to_tracker(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    scale_min = int(d.get("scale_min") or 1)
+    scale_max = int(d.get("scale_max") or 5)
+    raw_labels = _json_loads(d.pop("scale_labels_json", "{}"), {})
+    d["scale_min"] = scale_min
+    d["scale_max"] = scale_max
+    d["scale_labels"] = (
+        normalize_scale_labels(raw_labels, scale_min, scale_max)
+        if d.get("input_type") == "scale"
+        else {}
+    )
+    d["prompt_in_checkin"] = bool(d.get("prompt_in_checkin", 1))
+    d["active"] = bool(d.get("active", 1))
+    d["is_sample"] = bool(d.get("is_sample"))
+    return d
+
+
+def _row_to_tracker_log(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    d["value_num"] = float(d["value_num"])
+    d["is_sample"] = bool(d.get("is_sample"))
+    return d
+
+
+def _row_to_daily_checkin(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    raw_skips = _json_loads(d.pop("skipped_keys_json", "[]"), [])
+    d["skipped_keys"] = [str(k).strip() for k in raw_skips if str(k).strip()]
+    return d
 _SLEEP_LAG_RULES = frozenset(
     {
         "no_alcohol",

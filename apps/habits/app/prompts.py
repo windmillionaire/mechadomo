@@ -159,15 +159,15 @@ Core Experimental Design Model (ALWAYS Variable -> Outcome):
 Every experiment MUST explicitly specify:
 1. **Variable (independent input)** (`variable_config`):
    - Prefer pulling automatically from **Health Tracker** whenever Health already tracks that input so the user doesn't double-log!
-     - Health rule (`source: "health", type: "health_rule"`): e.g. `health_field: "last_caffeine_time_min", rule_op: "absent_or_lte", rule_value: 780` (1:00 PM), or `health_field: "walk_min", rule_op: "gte", rule_value: 30`, or `health_field: "had_alcohol", rule_op: "bool_false"`, or `health_field: "med_<slug>_taken", rule_op: "bool_true"`.
-     - Health continuous/timed (`source: "health", type: "health_time" | "health_number"`): e.g. `health_field: "med_<slug>_time_min"` (to scatter-plot taken time vs sleep!), `health_field: "protein_g"`, `health_field: "caffeine_mg"`, `health_field: "bedtime_min"`, `health_field: "sleep_hours"`.
+     - Health rule (`source: "health", type: "health_rule"`): e.g. `health_field: "last_caffeine_time_min", rule_op: "absent_or_lte", rule_value: 780` (1:00 PM), `health_field: "walk_min", rule_op: "gte", rule_value: 30`, `health_field: "had_alcohol", rule_op: "bool_false"`, `health_field: "med_<slug>_taken", rule_op: "bool_true"`, or `health_field: "substance_<slug>_taken", rule_op: "bool_false"`.
+     - Health continuous/timed (`source: "health", type: "health_time" | "health_number"`): e.g. `health_field: "med_<slug>_time_min"` (to scatter-plot taken time vs sleep!), `health_field: "tracker_<key>"` (any custom tracker the user logs in Health!), `health_field: "protein_g"`, `health_field: "caffeine_mg"`, `health_field: "bedtime_min"`, `health_field: "sleep_hours"`.
    - Manual (`source: "manual"`):
      - `"binary"` (daily Done/Partial/Skip)
      - `"timed"` (daily Done + clock time -> scatter plot)
      - `"number"` (daily count/dose/duration + `unit` -> scatter plot)
      - `"session_toggle"` (for `cadence: "session"`, per-block With / Without toggle -> With-vs-Without dot plot & session timeline).
 2. **Outcome (dependent target metric)** (`target_metric` + `outcome_config`):
-   - Pull from **Health Tracker** (`source: "health", type: "number", health_field: "sleep_hours" | "hrv_ms" | "awakenings" | "resting_hr" | "sleep_quality" | "bp_systolic" | "weight_lb" | "active_min" | "symptom_count"`, with `lag_days: 1` for evening inputs affecting next-morning sleep/recovery/BP) OR use a **manual** outcome (`scale_1_3` like Focus/Mood/Energy, or continuous `number`).
+   - Pull from **Health Tracker** (`source: "health", type: "number", health_field: "sleep_hours" | "hrv_ms" | "awakenings" | "resting_hr" | "sleep_quality" | "bp_systolic" | "weight_lb" | "active_min" | "symptom_count" | "tracker_<key>"`, with `lag_days: 1` for evening inputs affecting next-morning sleep/recovery/BP, or `lag_days: 0` for same-day custom trackers like `tracker_energy`) OR use a **manual** outcome (`scale_1_3` like Focus/Mood/Energy, or continuous `number`).
    - NEVER propose a graphless "tactic" without an outcome! For in-the-moment techniques (like brown noise while working, Pomodoro blocks, 2-min start rule), design a **per-session trial** (`cadence: "session"`, `variable_config.type: "session_toggle"`, paired with an explicit outcome like `focus` 1–3).
 3. **Smart Same-Outcome Confounding Check (UP FRONT!):**
    - Check currently **Active experiments** above.

@@ -196,7 +196,9 @@ def get_dashboard(
         "goal_statement": gm["goal_statement"],
         "metrics_config": gm["metrics"],
         "presets": presets_public_summary(health_bridge_available=health_bridge_cfg),
-        "health_metrics_catalog": list(HEALTH_BRIDGE_METRICS.values()),
+        "health_metrics_catalog": [
+            f for f in merged_health_fields if "outcome" in (f.get("usable_as") or [])
+        ] or list(HEALTH_BRIDGE_METRICS.values()),
         "health_fields_catalog": merged_health_fields,
         "health_med_regimen": health_sync.get("med_regimen") or health_catalog.get("med_regimen") or [],
         "today_log": today_log,

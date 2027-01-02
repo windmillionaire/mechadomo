@@ -150,6 +150,69 @@ class MedEventCreateRequest(BaseModel):
     notes: str = ""
 
 
+class MedEventUpdateRequest(BaseModel):
+    med_name: str | None = Field(default=None, min_length=1, max_length=120)
+    dose: str | None = Field(default=None, max_length=80)
+    schedule_slot: str | None = Field(default=None, max_length=20)
+    local_date: str | None = Field(default=None, max_length=10)
+    taken_at: str | None = Field(default=None, max_length=32)
+    status: str | None = Field(default=None, max_length=20)
+    notes: str | None = Field(default=None, max_length=500)
+
+
+class TrackerCreateRequest(BaseModel):
+    label: str = Field(..., min_length=1, max_length=64)
+    key: str = Field(default="", max_length=40)
+    description: str = Field(default="", max_length=240)
+    input_type: str = "scale"
+    scale_max: int = Field(default=5, ge=2, le=5)
+    scale_labels: dict[str, str] | list[str] | None = None
+    unit: str = Field(default="", max_length=20)
+    cadence: str = "daily"
+    aggregation: str = ""
+    good_dir: str = "higher"
+    prompt_in_checkin: bool | None = None
+    active: bool = True
+    sort_order: int = 100
+
+
+class TrackerUpdateRequest(BaseModel):
+    label: str | None = Field(default=None, min_length=1, max_length=64)
+    description: str | None = Field(default=None, max_length=240)
+    input_type: str | None = None
+    scale_max: int | None = Field(default=None, ge=2, le=5)
+    scale_labels: dict[str, str] | list[str] | None = None
+    unit: str | None = Field(default=None, max_length=20)
+    cadence: str | None = None
+    aggregation: str | None = None
+    good_dir: str | None = None
+    prompt_in_checkin: bool | None = None
+    active: bool | None = None
+    sort_order: int | None = None
+
+
+class TrackerLogCreateRequest(BaseModel):
+    value_num: float
+    local_date: str = ""
+    occurred_at: str = ""
+    note: str = Field(default="", max_length=500)
+    source: str = "tap"
+    replace_daily: bool = False
+
+
+class TrackerLogUpdateRequest(BaseModel):
+    value_num: float | None = None
+    local_date: str | None = None
+    occurred_at: str | None = None
+    note: str | None = Field(default=None, max_length=500)
+
+
+class DailyCheckinSkipRequest(BaseModel):
+    key: str = Field(..., min_length=1, max_length=64)
+    local_date: str = ""
+    skipped: bool = True
+
+
 class LabCreateRequest(BaseModel):
     test_date: str = ""
     panel_name: str = "General"

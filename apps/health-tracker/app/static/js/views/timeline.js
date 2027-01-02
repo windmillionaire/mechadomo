@@ -12,11 +12,13 @@ import {
   formatSleepSummary,
   formatTimelineTags,
   formatTimelineTypeLabel,
+  formatTrackerValue,
   formatWeight,
 } from "../format.js";
 import { openEditEntryDialog, openEditVitalDialog } from "../modals/editors.js";
 import { pendingDeletes, state } from "../state.js";
 import { quickLogEntryAgain } from "./today.js";
+import { openEditMedEventDialog, openEditTrackerLogDialog } from "./trackers.js";
 
 export function buildDayRollupSummary(dayDate, dayItems, seriesByDate, prof) {
   const rec = seriesByDate.get(dayDate);
@@ -78,6 +80,18 @@ export function buildSymptomTriggerFlags(dayDate, seriesByDate) {
     const d = Math.max(Number(dayRec?.std_drinks || 0), Number(prevRec?.std_drinks || 0));
     flags.push(d > 0 ? `Alcohol ${d} drk` : "Alcohol");
   }
+  const subNames = new Set();
+  for (const r of [dayRec, prevRec]) {
+    for (const s of Object.values(r?.substances || {})) {
+      if (s?.name) subNames.add(s.name);
+    }
+    for (const pn of r?.prn_med_names || []) {
+      if (pn) subNames.add(pn);
+    }
+  }
+  if (subNames.size) {
+    flags.push([...subNames].slice(0, 2).join(", "));
+  }
   if (prevRec?.late_dinner || dayRec?.late_dinner) {
     flags.push("Late dinner");
   }
@@ -114,6 +128,13 @@ export function renderTimeline() {
     datesToggle.dataset.active = String(hasDateFilter);
   }
 
+  const trackerFilterBtn = $("timeline-filter-tracker");
+  const hasAnyTrackers = Boolean((state.trackers || []).length || (state.trackerLogs || []).length);
+  if (trackerFilterBtn) {
+    trackerFilterBtn.hidden = !hasAnyTrackers;
+  }
+
+  const trackersById = new Map((state.trackers || []).map((t) => [t.id, t]));
   const combined = [];
   for (const e of state.entries) {
     if (pendingDeletes.has(`entry:${e.id}`)) continue;
@@ -131,14 +152,48 @@ export function renderTimeline() {
     }
     combined.push({ kind: "vital", sortKey: v.recorded_at || v.local_date, data: v });
   }
+  for (const me of state.medEvents || []) {
+    if (pendingDeletes.has(`med_event:${me.id}`)) continue;
+    const isAdHocOrPrn = !me.regimen_id || String(me.schedule_slot || "").toLowerCase() === "prn";
+    if (!isAdHocOrPrn) continue;
+    const meDate = String(me.local_date || "").slice(0, 10);
+    if (state.timelineStart && meDate < state.timelineStart) continue;
+    if (state.timelineEnd && meDate > state.timelineEnd) continue;
+    if (searchQ) {
+      const hay = `${me.med_name || ""} ${me.dose || ""} ${me.notes || ""} prn medication ${meDate}`.toLowerCase();
+      if (!hay.includes(searchQ)) continue;
+    }
+    combined.push({ kind: "med_event", sortKey: me.taken_at || me.local_date, data: me });
+  }
+  for (const tl of state.trackerLogs || []) {
+    if (pendingDeletes.has(`tracker_log:${tl.id}`)) continue;
+    const trk = trackersById.get(tl.tracker_id);
+    if (!trk) continue;
+    const tlDate = String(tl.local_date || "").slice(0, 10);
+    if (state.timelineStart && tlDate < state.timelineStart) continue;
+    if (state.timelineEnd && tlDate > state.timelineEnd) continue;
+    if (searchQ) {
+      const valTxt = formatTrackerValue(tl.value_num, trk);
+      const hay = `${trk.label} ${trk.key} ${valTxt} ${tl.note || ""} tracker ${tlDate}`.toLowerCase();
+      if (!hay.includes(searchQ)) continue;
+    }
+    combined.push({ kind: "tracker_log", sortKey: tl.occurred_at || tl.local_date, data: tl, tracker: trk });
+  }
   combined.sort((a, b) => String(b.sortKey).localeCompare(String(a.sortKey)));
 
   const filtered = combined.filter((item) => {
     if (filt === "all") return true;
     if (filt === "vitals") return item.kind === "vital";
+    if (filt === "tracker") return item.kind === "tracker_log";
     if (filt === "needs_review") return Boolean(item.data.needs_review);
-    if (filt === "caffeine_alcohol") {
-      return item.kind === "entry" && (item.data.entry_type === "caffeine" || item.data.entry_type === "alcohol");
+    if (filt === "substances" || filt === "caffeine_alcohol") {
+      return (
+        (item.kind === "entry" &&
+          (item.data.entry_type === "caffeine" ||
+            item.data.entry_type === "alcohol" ||
+            item.data.entry_type === "substance")) ||
+        item.kind === "med_event"
+      );
     }
     return item.kind === "entry" && item.data.entry_type === filt;
   });
@@ -253,6 +308,8 @@ export function renderTimeline() {
           const drinks = Number(m.std_drinks);
           metricBits.push(`${m.std_drinks} ${drinks === 1 ? "std drink" : "std drinks"}`);
         }
+        if (m.dose_mg) metricBits.push(`${m.dose_mg} mg`);
+        if (m.amount) metricBits.push(`${m.amount}${m.unit ? ` ${m.unit}` : ""}`);
         if (m.severity_1_5) metricBits.push(`severity ${m.severity_1_5}/5`);
 
         const cleanTags = formatTimelineTags(e.tags, e.entry_type);
@@ -401,6 +458,157 @@ export function renderTimeline() {
             moreLabel: `More actions for ${e.title}`,
             primary: primaryActions,
             overflow: overflowActions,
+          }),
+        );
+      } else if (item.kind === "med_event") {
+        const me = item.data;
+        const head = document.createElement("div");
+        head.className = "timeline-head";
+        const headMain = document.createElement("div");
+        headMain.className = "timeline-head-main";
+        const badge = createTimelineTypeBadge("prn_med", "entry");
+        const labelText = `${me.med_name}${me.dose ? ` ${me.dose}` : ""}`.trim();
+        const title = document.createElement("strong");
+        title.textContent = labelText;
+        headMain.append(badge, title);
+        head.append(headMain);
+        const shortTime = formatTimelineShortTime(me.taken_at);
+        if (shortTime) {
+          const when = document.createElement("span");
+          when.className = "muted num timeline-time";
+          when.textContent = shortTime;
+          when.title = (me.taken_at || me.local_date).replace("T", " ");
+          head.append(when);
+        }
+        body.append(head);
+
+        if ((me.notes || "").trim()) {
+          const noteEl = document.createElement("div");
+          noteEl.className = "timeline-note";
+          noteEl.textContent = me.notes.trim();
+          body.append(noteEl);
+        }
+
+        row.append(
+          body,
+          createCardActions({
+            ariaLabel: `Actions for ${labelText}`,
+            primary: [
+              {
+                label: "Again",
+                icon: "retry",
+                title: `Log ${labelText} again right now`,
+                onClick: (_ev, btn) =>
+                  quickLogEntryAgain(
+                    {
+                      kind: "med_event",
+                      regimen_id: me.regimen_id || null,
+                      med_name: me.med_name,
+                      dose: me.dose || "",
+                      schedule_slot: me.schedule_slot || "prn",
+                      title: labelText,
+                    },
+                    btn,
+                  ),
+              },
+              {
+                label: "Edit",
+                icon: "edit",
+                onClick: () => openEditMedEventDialog(me),
+              },
+              {
+                label: "Delete",
+                icon: "trash",
+                variant: "danger",
+                onClick: () => {
+                  const snapshot = me;
+                  scheduleUndoableDelete({
+                    key: `med_event:${me.id}`,
+                    label: `"${labelText}"`,
+                    deleteUrl: `/api/med-events/${me.id}`,
+                    removeLocal: () => {
+                      state.medEvents = state.medEvents.filter((x) => x.id !== me.id);
+                      renderTimeline();
+                    },
+                    restoreLocal: () => {
+                      if (!state.medEvents.some((x) => x.id === snapshot.id)) {
+                        state.medEvents = [snapshot, ...state.medEvents];
+                      }
+                      renderTimeline();
+                    },
+                    onCommitted: () => loadAllData(),
+                  });
+                },
+              },
+            ],
+          }),
+        );
+      } else if (item.kind === "tracker_log") {
+        const tl = item.data;
+        const trk = item.tracker;
+        const head = document.createElement("div");
+        head.className = "timeline-head";
+        const headMain = document.createElement("div");
+        headMain.className = "timeline-head-main";
+        const badge = createTimelineTypeBadge("tracker", "entry");
+        const valText = formatTrackerValue(tl.value_num, trk);
+        const title = document.createElement("strong");
+        title.className = "num";
+        title.textContent = `${trk.label}: ${valText}`;
+        headMain.append(badge, title);
+        head.append(headMain);
+        const shortTime = formatTimelineShortTime(tl.occurred_at);
+        if (shortTime) {
+          const when = document.createElement("span");
+          when.className = "muted num timeline-time";
+          when.textContent = shortTime;
+          when.title = (tl.occurred_at || tl.local_date).replace("T", " ");
+          head.append(when);
+        }
+        body.append(head);
+
+        if ((tl.note || "").trim()) {
+          const noteEl = document.createElement("div");
+          noteEl.className = "timeline-note";
+          noteEl.textContent = tl.note.trim();
+          body.append(noteEl);
+        }
+
+        row.append(
+          body,
+          createCardActions({
+            ariaLabel: `Actions for ${trk.label} reading`,
+            primary: [
+              {
+                label: "Edit",
+                icon: "edit",
+                onClick: () => openEditTrackerLogDialog(tl, trk),
+              },
+              {
+                label: "Delete",
+                icon: "trash",
+                variant: "danger",
+                onClick: () => {
+                  const snapshot = tl;
+                  scheduleUndoableDelete({
+                    key: `tracker_log:${tl.id}`,
+                    label: `${trk.label} (${valText})`,
+                    deleteUrl: `/api/tracker-logs/${tl.id}`,
+                    removeLocal: () => {
+                      state.trackerLogs = state.trackerLogs.filter((x) => x.id !== tl.id);
+                      renderTimeline();
+                    },
+                    restoreLocal: () => {
+                      if (!state.trackerLogs.some((x) => x.id === snapshot.id)) {
+                        state.trackerLogs = [snapshot, ...state.trackerLogs];
+                      }
+                      renderTimeline();
+                    },
+                    onCommitted: () => loadAllData(),
+                  });
+                },
+              },
+            ],
           }),
         );
       } else {

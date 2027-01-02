@@ -59,11 +59,14 @@ def compute_routine_and_nudges(
     local_hour: int = 12,
     checkin_thread: dict[str, Any] | None = None,
     checkin_thread_msg_count: int = 0,
+    trackers: list[dict[str, Any]] | None = None,
+    tracker_logs: list[dict[str, Any]] | None = None,
+    daily_checkin: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """
     Compute:
-    1. Your 14-day logging rhythm (excluding today) so AI & nudges only care about what YOU track.
-    2. Today's exact logged snapshot (used by both the Evening Check-In prompt & Omni-Log nudges).
+    1. Your 14-day logging rhythm (excluding today) so catch-up & nudges only care about what YOU track.
+    2. Today's exact logged snapshot & deterministic open_items (meds, custom trackers, 14d routine gaps).
     3. Up to 4 quiet, actionable gentle nudges for the Omni-Log card.
     """
     # Prior 14 days (exclude today so today's gaps don't distort baseline)
@@ -107,9 +110,87 @@ def compute_routine_and_nudges(
     ]
 
     evening_checkin_completed = bool(
-        checkin_thread and str(checkin_thread.get("checkin_completed_at") or "").strip()
+        (daily_checkin and str(daily_checkin.get("completed_at") or "").strip())
+        or (checkin_thread and str(checkin_thread.get("checkin_completed_at") or "").strip())
     )
+    skipped_keys: list[str] = [
+        str(k).strip() for k in ((daily_checkin or {}).get("skipped_keys") or []) if str(k).strip()
+    ]
+    skipped_set = set(skipped_keys)
     is_evening = local_hour >= 18
+
+    # Deterministic open custom trackers due today (respecting skipped_keys)
+    today_tlogs_by_tid: dict[str, list[dict[str, Any]]] = {}
+    for tlog in tracker_logs or []:
+        if str(tlog.get("local_date") or "")[:10] == today_str:
+            today_tlogs_by_tid.setdefault(str(tlog.get("tracker_id") or ""), []).append(tlog)
+
+    open_trackers: list[dict[str, Any]] = []
+    for trk in trackers or []:
+        if not trk.get("active", True) or not trk.get("prompt_in_checkin", True):
+            continue
+        cad = str(trk.get("cadence") or "daily")
+        if cad not in {"daily", "multi_daily"}:
+            continue
+        skip_key = f"tracker:{trk['key']}"
+        if skip_key in skipped_set:
+            continue
+        tlogs_today = today_tlogs_by_tid.get(str(trk["id"]), [])
+        reason = ""
+        if not tlogs_today:
+            reason = "Not logged today"
+        elif cad == "multi_daily" and local_hour >= 17:
+            has_late = any(_hour_of(str(lg.get("occurred_at") or "")) >= 15 for lg in tlogs_today)
+            if not has_late:
+                reason = "No afternoon/evening reading"
+        if reason:
+            open_trackers.append(
+                {
+                    "id": trk["id"],
+                    "key": trk["key"],
+                    "label": trk["label"],
+                    "input_type": trk["input_type"],
+                    "scale_min": trk.get("scale_min", 1),
+                    "scale_max": trk.get("scale_max", 5),
+                    "scale_labels": trk.get("scale_labels") or {},
+                    "unit": trk.get("unit") or "",
+                    "cadence": cad,
+                    "aggregation": trk.get("aggregation") or "avg",
+                    "today_count": len(tlogs_today),
+                    "reason": reason,
+                    "skip_key": skip_key,
+                }
+            )
+
+    # Deterministic 14-day rhythm gaps (only ask about items the user actually logs regularly)
+    routine_gaps: list[dict[str, Any]] = []
+
+    def _add_gap(gkey: str, label: str, detail: str, prefill: str) -> None:
+        skey = f"gap:{gkey}"
+        if skey in skipped_set:
+            return
+        routine_gaps.append(
+            {
+                "key": gkey,
+                "label": label,
+                "detail": detail,
+                "prefill": prefill,
+                "skip_key": skey,
+            }
+        )
+
+    if routine_baseline["meal_days"] >= 4 and local_hour >= 17 and not has_dinner:
+        _add_gap("dinner", "Dinner", f"Logged meals {routine_baseline['meal_days']}/14d", "Dinner: ")
+    if routine_baseline["bp_pm_days"] >= 3 and local_hour >= 17 and not has_bp_pm:
+        _add_gap("bp_pm", "Evening BP", f"Logged PM BP {routine_baseline['bp_pm_days']}/14d", "BP ")
+    elif routine_baseline["bp_days"] >= 3 and local_hour < 17 and not has_bp_any:
+        _add_gap("bp_am", "Blood pressure", f"Logged BP {routine_baseline['bp_days']}/14d", "BP ")
+    if routine_baseline["sleep_days"] >= 4 and not has_sleep:
+        _add_gap("sleep", "Last night's sleep", f"Logged sleep {routine_baseline['sleep_days']}/14d", "Slept ")
+    if routine_baseline["weight_days"] >= 4 and not has_weight:
+        _add_gap("weight", "Weight", f"Logged weight {routine_baseline['weight_days']}/14d", "Weight ")
+    if routine_baseline["activity_days"] >= 5 and local_hour >= 17 and int(today_rec.get("active_min") or 0) == 0:
+        _add_gap("activity", "Activity / Walk", f"Active {routine_baseline['activity_days']}/14d", "Walk ")
 
     meds_taken_today = [
         f"{m['name']} {m.get('dose') or ''}".strip()
@@ -183,6 +264,12 @@ def compute_routine_and_nudges(
             for v in today_vitals[:20]
         ],
         "due_med_stacks": due_med_summary_rows,
+        "skipped_keys": skipped_keys,
+        "open_items": {
+            "med_stacks": due_med_summary_rows,
+            "trackers": open_trackers,
+            "routine_gaps": routine_gaps,
+        },
     }
 
     # Build up to 4 quiet, personalized Omni-Log nudges
@@ -318,6 +405,22 @@ def compute_routine_and_nudges(
             }
         )
 
+    # 6. First unlogged daily custom tracker (if slots remain)
+    if open_trackers:
+        ot = open_trackers[0]
+        _add_nudge(
+            {
+                "id": f"tracker:{ot['key']}",
+                "label": f"Log {ot['label']}",
+                "action": "open_checkin",
+                "tone": "neutral",
+                "source": "routine",
+                "dismiss_key": f"{today_str}:tracker:{ot['key']}",
+            }
+        )
+
+    open_count = len(due_med_summary_rows) + len(open_trackers) + len(routine_gaps)
+
     return {
         "routine_baseline": routine_baseline,
         "today_summary": today_summary,
@@ -327,6 +430,8 @@ def compute_routine_and_nudges(
             "local_hour": local_hour,
             "is_evening": is_evening,
             "completed": evening_checkin_completed,
+            "open_count": open_count,
+            "skipped_keys": skipped_keys,
             "thread_id": checkin_thread["id"] if checkin_thread else "",
             "has_messages": checkin_thread_msg_count > 0,
         },
@@ -336,6 +441,7 @@ def build_evening_push_rundown(dashboard: dict[str, Any]) -> str:
     """Build a compact (<=250 char) evening push notification body with today's rundown & wrap-up questions."""
     ts = dashboard.get("today_summary") or {}
     rb = dashboard.get("routine_baseline") or {}
+    skipped_set = set(ts.get("skipped_keys") or [])
     parts: list[str] = []
 
     meals = int(ts.get("meal_count") or 0)
@@ -375,9 +481,12 @@ def build_evening_push_rundown(dashboard: dict[str, Any]) -> str:
             asks.append(display_name)
         else:
             asks.append(display_name.lower())
-    if meals > 0 and not ts.get("has_dinner"):
+    open_items = ts.get("open_items") or {}
+    for ot in (open_items.get("trackers") or [])[:1]:
+        asks.append(str(ot.get("label") or "").lower())
+    if meals > 0 and not ts.get("has_dinner") and "gap:dinner" not in skipped_set:
         asks.append("dinner")
-    if int(rb.get("bp_pm_days") or 0) >= 3 and not ts.get("has_bp_pm"):
+    if int(rb.get("bp_pm_days") or 0) >= 3 and not ts.get("has_bp_pm") and "gap:bp_pm" not in skipped_set:
         asks.append("evening BP")
 
     if asks:

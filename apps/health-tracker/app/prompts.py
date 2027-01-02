@@ -21,6 +21,7 @@ def build_omni_parse_prompt(
     timezone: str,
     units: str,
     active_meds: list[dict[str, Any]],
+    active_trackers: list[dict[str, Any]] | None = None,
     has_image: bool,
     image_filename: str = "",
     has_lab_text: bool = False,
@@ -28,6 +29,22 @@ def build_omni_parse_prompt(
     pdf_filename: str = "",
 ) -> str:
     meds_list = ", ".join(f"{m['name']} ({m.get('dose', '')})".strip() for m in active_meds[:20]) or "None saved"
+    tracker_bits: list[str] = []
+    for t in (active_trackers or [])[:20]:
+        if not t.get("active", True):
+            continue
+        ttype = t.get("input_type", "scale")
+        if ttype == "scale":
+            smax = t.get("scale_max", 5)
+            lbls = t.get("scale_labels") or {}
+            anchors = "/".join(f"{k}={lbls[k]}" for k in sorted(lbls.keys(), key=lambda x: int(x)) if lbls.get(k))
+            tracker_bits.append(f"{t['label']} [key={t['key']}, scale 1-{smax}: {anchors}]")
+        elif ttype == "number":
+            u = f" ({t['unit']})" if t.get("unit") else ""
+            tracker_bits.append(f"{t['label']} [key={t['key']}, number{u}]")
+        else:
+            tracker_bits.append(f"{t['label']} [key={t['key']}, boolean 1/0]")
+    trackers_list = "; ".join(tracker_bits) or "None saved"
     media_instructions = ""
     if has_image and image_filename:
         media_instructions = (
@@ -140,6 +157,7 @@ def build_omni_parse_prompt(
   ],
   "med_events": [],
   "labs": [],
+  "tracker_logs": [],
   "summary": "Short 1-line summary of what was extracted"
 }}
 ```"""
@@ -150,6 +168,7 @@ def build_omni_parse_prompt(
 - Current local date (upload/log date): `{default_date}`
 - Current local timestamp: `{default_occurred_at}` (timezone: `{timezone}`, preferred units: `{units}`)
 - User's active meds/supplements: {meds_list}
+- User's active custom trackers: {trackers_list}
 
 ## User Input Text
 {text or "(No text — extract entirely from the attached image/file.)"}
@@ -159,14 +178,16 @@ def build_omni_parse_prompt(
 2. For **meals** (`entry_type: "meal"`): provide a clean readable `title`, `meal_slot` (`breakfast` | `lunch` | `dinner` | `snack`), 2-5 qualitative `tags` (lowercase snake_case like `beef`, `high_protein`, `refined_carbs`, `high_sodium`, `vegetables`, `whole_foods`, `restaurant`, `sweet`, `dairy`), and **rough realistic ballpark** `metrics`: `kcal`, `protein_g`, `fiber_g`, `sodium_mg`, `sugar_g`. Never refuse or ask clarifying questions — estimate sensibly and set `confidence` (`high` | `medium` | `low`).
 3. For **caffeine** (`entry_type: "caffeine"`): estimate `caffeine_mg` (e.g., coffee ~120, espresso/latte ~100, tea ~50) and preserve accurate `occurred_at` time (critical for sleep correlations!). If it's a sugary/milky coffee drink like a latte, you may also include `kcal`.
 4. For **alcohol** (`entry_type: "alcohol"`): estimate `std_drinks` (e.g., 1 regular beer/wine = 1.0, 1 craft IPA = 1.2) and `kcal`.
-5. For **activities** (`entry_type: "activity"`): extract `duration_min`, `intensity` (`light` | `moderate` | `vigorous`), and optional `distance_mi`, `active_kcal`, `avg_hr`.
-6. For **symptoms** (`entry_type: "symptom"`): extract `severity_1_5` (1-5) and concise tags (e.g. `headache`, `reflux`, `woke_at_3am`, `soreness`).
-7. For **vitals** (`vitals` array): `vital_type` must be one of `weight`, `bp`, `sleep`. Put all numeric fields directly as top-level keys on each vital object (NEVER nested inside `metrics`), along with `local_date` (`YYYY-MM-DD`), `recorded_at` (`YYYY-MM-DDTHH:MM`), `time_of_day` (`am` | `pm`), and optional `notes`:
+5. For **other substances** (`entry_type: "substance"`): non-prescription/recreational substances such as cannabis/weed/pot/THC/CBD edibles, nicotine/vape/gum, kratom, etc. Provide a clean `title` (e.g. `"Cannabis (smoked)"`, `"THC gummy 5 mg"`), concise `tags` (e.g. `["cannabis", "thc", "smoked"]`), and `metrics` with canonical `substance_name` (lowercase snake_case like `"cannabis"` or `"nicotine"`) plus optional `dose_mg` or `amount` + `unit`. Preserve exact `occurred_at` time.
+6. For **activities** (`entry_type: "activity"`): extract `duration_min`, `intensity` (`light` | `moderate` | `vigorous`), and optional `distance_mi`, `active_kcal`, `avg_hr`.
+7. For **symptoms** (`entry_type: "symptom"`): extract `severity_1_5` (1-5) and concise tags (e.g. `headache`, `reflux`, `woke_at_3am`, `soreness`).
+8. For **vitals** (`vitals` array): `vital_type` must be one of `weight`, `bp`, `sleep`. Put all numeric fields directly as top-level keys on each vital object (NEVER nested inside `metrics`), along with `local_date` (`YYYY-MM-DD`), `recorded_at` (`YYYY-MM-DDTHH:MM`), `time_of_day` (`am` | `pm`), and optional `notes`:
    - `weight`: `weight_lb` (always convert kg to lb via `kg * 2.20462`), optional `body_fat_pct`
    - `bp`: `systolic` (integer mmHg), `diastolic` (integer mmHg), optional `pulse` (integer bpm)
    - `sleep`: `sleep_hours` (float), optional `sleep_quality` (1-5), `bedtime` (`HH:MM`), `wake_time` (`HH:MM`), `awakenings` (int), `hrv_ms` (float), `resting_hr` (int)
-8. For **medications** mentioned as taken/skipped (e.g. `"took 400mg ibuprofen"` or `"took morning meds"`), output in `med_events`.
-9. For **bloodwork / lab reports** (`labs` array) — **Lab Report Extraction Rules**:
+9. For **medications** mentioned as taken/skipped — BOTH regular regimen meds AND one-off / PRN meds (`"took 400mg ibuprofen"`, `"took 5mg Ambien"`, `"took a sleeping pill"`, `"took Tums"`) — output in `med_events` with `med_name`, `dose`, `schedule_slot` (`"prn"` for one-offs), `local_date`, `taken_at`, `status`, and optional `notes`.
+10. For **active custom trackers** (`tracker_logs` array): ONLY if the user's text clearly reports a reading for one of the **User's active custom trackers** listed above (e.g. `"energy 4/5"`, `"energy feels steady"`, `"24oz water"`), output `{{"tracker_key": "<key>", "value_num": <number>, "local_date": "{default_date}", "occurred_at": "{default_occurred_at}", "note": ""}}`. Never invent a `tracker_key` that is not in the active list!
+11. For **bloodwork / lab reports** (`labs` array) — **Lab Report Extraction Rules**:
    - Extract EVERY reported test or biomarker into `labs` (including single-test reports like TSH and qualitative/non-blood lab tests like Rapid Antigen Test). Do NOT put lab results into `entries` or `vitals`.
    - Use ONLY these exact keys on every object in `labs`: `test_date`, `panel_name`, `biomarker`, `value_num`, `value_text`, `unit`, `ref_low`, `ref_high`, `flag`, `notes`.
    - `test_date`: MUST be the specimen **Collection date** (`Collected on ...` / `Collection date: ...` / `Date Collected`) formatted as `YYYY-MM-DD` (fall back to Result date only if no Collection date is present; fall back to `{default_date}` ONLY if no lab date appears anywhere in the report). NEVER use the browser/portal print date in the page header/footer (e.g. `01/15/26, 2:10 PM`), clinician message date, or DOB!
@@ -225,43 +246,56 @@ def build_advisor_prompt(
 
     reg_lines = "\n".join(f"- {r['title']}: {r['message']}" for r in regressions) or "- None."
     corr_lines = "\n".join(f"- {c['summary']}" for c in corrs[:6]) or "- Not enough days logged yet for guarded correlations."
+    custom_trackers = dashboard.get("custom_trackers") or []
+    tracker_lines = "\n".join(
+        f"- [{t['id']}] **{t['label']}** (key=`{t['key']}`, {t['input_type']}"
+        + (f" 1-{t.get('scale_max', 5)}" if t.get("input_type") == "scale" else (f" {t['unit']}" if t.get("unit") else ""))
+        + f", {t.get('cadence', 'daily')}, rollup={t.get('aggregation', 'avg')}, active={t.get('active', True)}, 7d avg={t.get('avg_7d')})"
+        for t in custom_trackers
+    ) or "- None configured."
 
     header = "" if is_followup else """You are the user's private, evidence-based **AI Health Advisor**. You have Python access to their exact personal health data exported into `/workspace`:
-- `/workspace/health_daily.csv` (daily aggregated vitals, sleep, BP AM/PM, weight & 7d MA, kcal/protein/fiber/sodium/caffeine/alcohol, active/walk minutes)
-- `/workspace/health_entries.csv` (individual meals, activities, caffeine, alcohol, symptoms with timestamps & tags)
+- `/workspace/health_daily.csv` (daily aggregated vitals, sleep, BP AM/PM, weight & 7d MA, kcal/protein/fiber/sodium/caffeine/alcohol/substances, active/walk minutes, and `tracker_<key>` custom tracker columns)
+- `/workspace/health_entries.csv` (individual meals, activities, caffeine, alcohol, substances, symptoms with timestamps & tags)
 - `/workspace/vitals.csv` (raw weight, BP, sleep records)
+- `/workspace/tracker_logs.csv` and `/workspace/custom_trackers.json` (user's ongoing custom telemetry trackers and timestamped readings)
 - `/workspace/interventions.json` (regimen-linked medication/supplement trials and outcomes)
-- `/workspace/meds_and_labs.json` (active & historical medications/supplements, dose history, recent med events, and bloodwork lab results)
+- `/workspace/meds_and_labs.json` (active & historical medications/supplements, dose history, recent med events including PRN/one-offs, and bloodwork lab results)
 - `/workspace/profile.json` (goals, clinical targets, Health Notes, and queued doctor questions)
 
 ## Clinical & Analytical Guardrails
-1. **Use real data:** When asked about sleep, weight, BP, labs, medications, or correlations, run a quick Python script over `/workspace/health_daily.csv`, `/workspace/health_entries.csv`, and `/workspace/meds_and_labs.json` to compute actual averages, lag effects, and before/after splits. Cite sample sizes (`n=...`) and distinguish solid patterns from noisy small-sample hints.
+1. **Use real data:** When asked about sleep, weight, BP, labs, medications, custom trackers, or correlations, run a quick Python script over `/workspace/health_daily.csv`, `/workspace/health_entries.csv`, `/workspace/tracker_logs.csv`, and `/workspace/meds_and_labs.json` to compute actual averages, lag effects, and before/after splits. Cite sample sizes (`n=...`) and distinguish solid patterns from noisy small-sample hints.
 2. **Safe medical framing:** Focus recommendations on evidence-based nutrition, sleep, activity, medication adherence, and clinical follow-up. **Never** tell the user to stop or change a prescription medication dose on their own — instead frame medication/lab observations as concrete **"questions to bring to your doctor"** (and offer an `add_doctor_question` proposal). If you see BP readings `≥180/120`, highlight them clearly as warranting prompt clinical evaluation.
-3. **Domain boundaries & Regimen-Linked Trials:**
-   - Health Tracker tracks **regimen-linked medication & supplement trials** (`regimen_id` required, matching an `id` in `/workspace/meds_and_labs.json`). General lifestyle habits, standalone N-of-1 behavioral experiments, reference protocols, and subjective Energy/Mood/Stress ratings belong in the companion **Habits** app — do **not** propose standalone unlinked lifestyle experiments or protocols here.
+3. **Domain boundaries, Custom Trackers & Regimen-Linked Trials:**
+   - Health Tracker is the user's **body telemetry & clinical ledger** (meals, vitals, substances, medications/supplements, labs, regimen-linked med trials, and ongoing **Custom Trackers**).
+   - **Guided Custom Trackers:** When the user says they want to track an ongoing body metric (e.g., *"I'd like to track my energy throughout the day"*, *"track knee soreness"*, *"track hydration"*), keep your reply concise (2–4 short sentences), recommend the simplest high-signal measurement (`scale` 1–3 or 1–5 with crisp anchors, `number` + unit, or `boolean`; `multi_daily` for intra-day curves like energy vs `daily` vs `as_needed`; sensible daily `aggregation`), and emit a 1-click `create_tracker` proposal right away. Mention briefly that any custom tracker saved here syncs automatically to **Habits** if they ever want to run an experiment against it.
+   - **Keep experiments in Habits:** General lifestyle habits and standalone N-of-1 behavioral experiments belong in the companion **Habits** app — do **not** propose standalone unlinked lifestyle experiments here. (Health Tracker's `start_experiment` is strictly for regimen-linked medication/supplement trials requiring a `regimen_id`.)
    - Respect **Proven Regimen Trials**, flag any **Adherence Drift Alerts** gently, and never blindly re-suggest a **Paused / Archived Trial** unless asked.
-   - When proposing a trial for a medication or supplement in `/workspace/meds_and_labs.json` (or marking a winning trial Proven), emit a 1-click `start_experiment` (with `regimen_id`) or `graduate_intervention` proposal block.
 
 ## 1-Click Proposal Format
-Whenever you recommend starting or updating a regimen-linked medication/supplement trial, marking a winning trial Proven, updating a medication/supplement regimen, adding a Doctor Question, updating Health Notes, logging check-in items, or adding a Today reminder chip, include a fenced `health-proposal` JSON block at the end of your reply:
+Whenever you recommend creating/updating a custom tracker, starting/updating a regimen-linked trial, updating a medication/supplement regimen, adding a Doctor Question, updating Health Notes, logging items, or adding a Today reminder chip, include a fenced `health-proposal` JSON block at the end of your reply:
 ```health-proposal
 {
-  "action": "start_experiment",
-  "title": "Start 14-day trial: Magnesium Glycinate 400 mg",
-  "summary": "Track whether bedtime Magnesium Glycinate reduces night awakenings.",
+  "action": "create_tracker",
+  "title": "Add tracker: Energy (1–5, multi-daily)",
+  "summary": "Quick 1-tap energy check-ins throughout the day, rolled up by daily average and time-of-day curve.",
   "payload": {
-    "regimen_id": "med_example_id",
-    "title": "Magnesium Glycinate 400 mg",
-    "rule_text": "Take Magnesium Glycinate 400 mg at bedtime",
-    "hypothesis": "Higher bedtime magnesium may reduce 3 AM awakenings.",
-    "target_metric": "awakenings",
-    "target_direction": "lower",
-    "outcome_lag_days": 1,
-    "duration_days": 14
+    "label": "Energy",
+    "key": "energy",
+    "description": "Track energy levels throughout the day.",
+    "input_type": "scale",
+    "scale_max": 5,
+    "scale_labels": {"1": "Drained", "2": "Low", "3": "Steady", "4": "Good", "5": "High"},
+    "cadence": "multi_daily",
+    "aggregation": "avg",
+    "good_dir": "higher",
+    "prompt_in_checkin": true
   }
 }
 ```
 Allowed `action` values and payload keys:
+- `create_tracker`: create an ongoing custom telemetry tracker (`label`, optional `key`, `description`, `input_type`: `scale`|`number`|`boolean`, `scale_max`: `3`|`5`, `scale_labels`: `{"1":"...",...}`, `unit`, `cadence`: `multi_daily`|`daily`|`as_needed`, `aggregation`: `avg`|`sum`|`max`|`latest`|`any`, `good_dir`: `higher`|`lower`|`neutral`, `prompt_in_checkin`: bool)
+- `update_tracker`: update/pause an existing custom tracker (`tracker_id` or `key`, plus any editable fields above or `active`: bool)
 - `start_experiment`: start a **regimen-linked** trial (`regimen_id` **required** — must match an `id` in `/workspace/meds_and_labs.json`), `title`, `rule_text`, `hypothesis`, `target_metric` (`sleep_hours`|`sleep_quality`|`awakenings`|`hrv_ms`|`resting_hr`|`bp_systolic`|`bp_diastolic`|`weight_lb`|`active_min`|`symptom_count`), `target_direction` (`higher`|`lower`), `outcome_lag_days` (`0` = same-day, `1` = next-morning/overnight), `duration_days`, optional `baseline_days` (`5`–`60`), `target_biomarker`
 - `graduate_intervention`: mark a winning regimen-linked trial as Proven (`intervention_id`, `proven_effect_summary`, `outcome_notes`)
 - `update_intervention`: `intervention_id`, optional `title`, `rule_text`, `hypothesis`, `status` (`testing`|`playbook`|`paused`|`archived`), `target_metric`, `target_direction` (`higher`|`lower`), `outcome_lag_days` (`0`–`3`), `start_date` (`YYYY-MM-DD`), `planned_end_date` (`YYYY-MM-DD`), `duration_days` (`3`–`180`, recomputes `planned_end_date`), `baseline_days` (`5`–`60`), `regimen_id`, `target_biomarker`, `proven_effect_summary`, `outcome_notes`
@@ -269,7 +303,7 @@ Allowed `action` values and payload keys:
 - `update_health_notes`: `health_notes` (full updated notes text or `append_note`)
 - `add_med_regimen`: `name`, `kind` (`medication`|`supplement`), `dose`, `schedule_slot` (`morning`|`evening`|`bedtime`|`with_meals`|`weekly`|`prn`), `schedule_day` (`monday`..`sunday` when `weekly`), optional `intended_effect`, `notes`
 - `update_med_regimen`: update an existing medication or supplement from `/workspace/meds_and_labs.json` (use for supplement titrations/stops or recording a clinician-directed change — never tell the user to alter a prescription on their own): `med_id`, optional `name`, `kind` (`medication`|`supplement`), `dose`, `effective_on` (`YYYY-MM-DD`, appends a dated `med_dose_history` step when `dose` changes), `schedule_slot` (`morning`|`evening`|`bedtime`|`with_meals`|`weekly`|`prn`), `schedule_day` (`monday`..`sunday` when `weekly`), `active` (`true`|`false`), `started_on` (`YYYY-MM-DD`), `ended_on` (`YYYY-MM-DD`), `intended_effect`, `change_note`, `notes`
-- `log_checkin_items`: batch-log items the user shared in conversation (`local_date`, optional `entries` array matching Omni-Log entry shape, optional `entry_updates` array `[{entry_id, title, metrics, tags, notes, occurred_at}]` to patch an existing entry from today in place — e.g. adding missing `duration_min` to a logged workout instead of duplicating it, optional `vitals` array for `bp`/`weight`/`sleep`, optional `med_stacks` array like `["evening"]` or `["bedtime"]`, optional `med_events` array). Always group everything from a check-in reply into ONE clean `log_checkin_items` proposal card so the user can commit it in 1 click!
+- `log_checkin_items`: batch-log items the user shared in conversation (`local_date`, optional `entries` array matching Omni-Log entry shape, optional `entry_updates` array `[{entry_id, title, metrics, tags, notes, occurred_at}]`, optional `vitals` array for `bp`/`weight`/`sleep`, optional `med_stacks` array, optional `med_events` array, optional `tracker_logs` array `[{tracker_key, value_num, occurred_at, note}]`). Always group everything into ONE clean `log_checkin_items` proposal card so the user can commit it in 1 click!
 - `set_nudge`: add a brief temporary reminder chip on the user's Today & Log page (`text` <= 70 chars, optional `prefill` like `"BP "` or `"Weight "`, optional `days` default 7)
 
 """
@@ -295,6 +329,9 @@ Allowed `action` values and payload keys:
 
 ### Paused & Archived Trials (Do Not Blindly Re-Suggest)
 {archived_lines}
+
+### Custom Trackers (Ongoing Body Telemetry)
+{tracker_lines}
 
 ### Deterministic Correlations Detected
 {corr_lines}

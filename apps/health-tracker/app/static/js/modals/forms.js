@@ -28,9 +28,12 @@ import {
   renderExtractedLabMultiStrip,
   setExtractedLabItems,
   syncCurrentLabFormIntoExtractedList,
+  syncEntrySubstanceFields,
 } from "./editors.js";
 
 export function wireModalForms() {
+  $("ef-type")?.addEventListener("change", syncEntrySubstanceFields);
+
   // Edit entry modal submit (merge into existing metrics so unlisted metrics are preserved!)
   $("entry-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -38,7 +41,9 @@ export function wireModalForms() {
     const occ = toDatetimeLocalValue($("ef-occurred").value.trim());
     const metrics = { ...state.editingEntryMetrics };
     const syncNumMetric = (inputId, key) => {
-      const raw = $(inputId).value.trim();
+      const el = $(inputId);
+      if (!el) return;
+      const raw = el.value.trim();
       if (raw !== "") {
         metrics[key] = Number(raw);
       } else {
@@ -50,6 +55,14 @@ export function wireModalForms() {
     syncNumMetric("ef-fiber", "fiber_g");
     syncNumMetric("ef-sodium", "sodium_mg");
     syncNumMetric("ef-dur", "duration_min");
+    syncNumMetric("ef-dose-mg", "dose_mg");
+    syncNumMetric("ef-amount", "amount");
+    const unitEl = $("ef-unit");
+    if (unitEl) {
+      const uVal = unitEl.value.trim();
+      if (uVal) metrics.unit = uVal;
+      else delete metrics.unit;
+    }
     const tags = $("ef-tags")
       .value.split(",")
       .map((t) => t.trim().toLowerCase().replaceAll(" ", "_"))

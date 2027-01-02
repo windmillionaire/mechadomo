@@ -15,6 +15,8 @@ from app.presets import (
     HEALTH_BRIDGE_FIELDS,
     HEALTH_BRIDGE_METRICS,
     format_minutes_12h,
+    is_health_outcome_key,
+    lookup_health_field,
     normalize_metric,
     normalize_metrics_config,
     normalize_variable_config,
@@ -253,6 +255,10 @@ def _noise_floor_for_metric(m: dict[str, Any], on_vals: list[float], off_vals: l
         return 0.25
     hf = str(m.get("health_field") or m.get("key") or "")
     preset_floor = float((HEALTH_BRIDGE_METRICS.get(hf) or {}).get("noise_floor") or 0.0)
+    if preset_floor == 0.0 and hf.startswith("tracker_"):
+        rng = float(m.get("max_val") or 5.0) - float(m.get("min_val") or 1.0)
+        if 0 < rng <= 5.0:
+            preset_floor = 0.3
     sd_floor = 0.35 * _pooled_sd(on_vals, off_vals)
     step = float(m.get("step") or 0.5)
     return max(preset_floor, sd_floor, step * 0.5, 0.2)
@@ -673,17 +679,21 @@ def build_analytics_bundle(
     for exp in experiments:
         ocfg = exp.get("outcome_config")
         if isinstance(ocfg, dict) and ocfg.get("key") and ocfg["key"] not in metrics_by_key:
-            norm_o = normalize_metric(ocfg)
+            norm_o = normalize_metric(ocfg, dynamic_health_fields=dyn_health_fields)
             if norm_o:
                 metrics.append(norm_o)
                 metrics_by_key[norm_o["key"]] = norm_o
         tkey = str(exp.get("target_metric") or "").strip()
-        if tkey and tkey not in metrics_by_key and tkey in HEALTH_BRIDGE_METRICS:
-            hm = HEALTH_BRIDGE_METRICS[tkey]
-            norm_hm = normalize_metric({**hm, "type": "number", "source": "health", "health_field": tkey, "enabled": True})
-            if norm_hm:
-                metrics.append(norm_hm)
-                metrics_by_key[norm_hm["key"]] = norm_hm
+        if tkey and tkey not in metrics_by_key and is_health_outcome_key(tkey):
+            hm = lookup_health_field(tkey, dyn_health_fields)
+            if hm:
+                norm_hm = normalize_metric(
+                    {**hm, "type": "number", "source": "health", "health_field": tkey, "enabled": True},
+                    dynamic_health_fields=dyn_health_fields,
+                )
+                if norm_hm:
+                    metrics.append(norm_hm)
+                    metrics_by_key[norm_hm["key"]] = norm_hm
 
     # Index pulses, daily_logs, metric_values, and sessions by day
     pulses_by_day: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -989,7 +999,7 @@ def build_analytics_bundle(
         raw_target = str(exp.get("target_metric") or "").strip()
         ocfg = exp.get("outcome_config") if isinstance(exp.get("outcome_config"), dict) else None
         base_m = metrics_by_key.get(raw_target) if raw_target else None
-        norm_o = normalize_metric(ocfg) if ocfg else None
+        norm_o = normalize_metric(ocfg, dynamic_health_fields=dyn_health_fields) if ocfg else None
         if base_m and norm_o and norm_o["key"] == base_m["key"]:
             target_m = {**base_m, "lag_days": int(norm_o.get("lag_days") or 0)}
         else:

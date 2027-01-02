@@ -12,7 +12,7 @@ from typing import Any, TypedDict
 from app.analytics.series import METRIC_META, auto_detect_intervention_status
 
 
-class _CorrelationSpec(TypedDict):
+class _CorrelationSpec(TypedDict, total=False):
     id: str
     factor: str
     outcome_key: str
@@ -21,11 +21,17 @@ class _CorrelationSpec(TypedDict):
     lag: int
     good_dir: str
     predicate: Callable[[dict[str, Any]], bool]
+    eligible: Callable[[dict[str, Any]], bool]
     yes_label: str
     no_label: str
     min_effect: float
 
-def compute_correlations(series: list[dict[str, Any]], *, min_group_n: int = 4) -> list[dict[str, Any]]:
+def compute_correlations(
+    series: list[dict[str, Any]],
+    *,
+    trackers: list[dict[str, Any]] | None = None,
+    min_group_n: int = 4,
+) -> list[dict[str, Any]]:
     """Compute sample-size-guarded, lag-aware behavioral -> outcome correlations."""
     # Map date -> index for next-day lag lookups
     pairs: list[_CorrelationSpec] = [
@@ -53,6 +59,19 @@ def compute_correlations(series: list[dict[str, Any]], *, min_group_n: int = 4) 
             "predicate": lambda d: bool(d["had_alcohol"]),
             "yes_label": "Nights w/ alcohol",
             "no_label": "Alcohol-free nights",
+            "min_effect": 0.2,
+        },
+        {
+            "id": "substance_sleep",
+            "factor": "Substance use",
+            "outcome_key": "sleep_hours",
+            "outcome_label": "Sleep Duration",
+            "unit": "hrs",
+            "lag": 1,
+            "good_dir": "higher",
+            "predicate": lambda d: bool(d.get("had_substance")),
+            "yes_label": "Nights w/ substance",
+            "no_label": "Substance-free nights",
             "min_effect": 0.2,
         },
         {
@@ -109,6 +128,124 @@ def compute_correlations(series: list[dict[str, Any]], *, min_group_n: int = 4) 
         },
     ]
 
+    # Dynamic correlations for frequent ad-hoc substances & PRN meds vs next-morning sleep
+    sub_day_counts: dict[str, tuple[str, int]] = {}
+    prn_day_counts: dict[str, tuple[str, int]] = {}
+    for row in series:
+        for sslug, sinfo in (row.get("substances") or {}).items():
+            prev_n = sub_day_counts.get(sslug, (str(sinfo.get("name") or sslug), 0))[1]
+            sub_day_counts[sslug] = (str(sinfo.get("name") or sslug), prev_n + 1)
+        for mslug, minfo in (row.get("meds_taken") or {}).items():
+            if minfo.get("is_prn"):
+                prev_n = prn_day_counts.get(mslug, (str(minfo.get("name") or mslug), 0))[1]
+                prn_day_counts[mslug] = (str(minfo.get("name") or mslug), prev_n + 1)
+
+    for sslug, (sname, cnt) in sub_day_counts.items():
+        if cnt < min_group_n:
+            continue
+        pairs.append(
+            {
+                "id": f"sub_{sslug}_sleep",
+                "factor": sname,
+                "outcome_key": "sleep_hours",
+                "outcome_label": "Sleep Duration",
+                "unit": "hrs",
+                "lag": 1,
+                "good_dir": "higher",
+                "predicate": lambda d, slug=sslug: slug in (d.get("substances") or {}),
+                "yes_label": f"Nights w/ {sname}",
+                "no_label": f"Nights w/o {sname}",
+                "min_effect": 0.2,
+            }
+        )
+
+    for mslug, (mname, cnt) in prn_day_counts.items():
+        if cnt < min_group_n:
+            continue
+        pairs.append(
+            {
+                "id": f"prn_{mslug}_sleep",
+                "factor": mname,
+                "outcome_key": "sleep_hours",
+                "outcome_label": "Sleep Duration",
+                "unit": "hrs",
+                "lag": 1,
+                "good_dir": "higher",
+                "predicate": lambda d, slug=mslug: slug in (d.get("meds_taken") or {}),
+                "yes_label": f"Nights w/ {mname}",
+                "no_label": f"Nights w/o {mname}",
+                "min_effect": 0.2,
+            }
+        )
+
+    # Dynamic correlations for active custom trackers (scale / numeric outcomes)
+    for trk in trackers or []:
+        if not trk.get("active", True) or trk.get("input_type") == "boolean":
+            continue
+        tkey = str(trk["key"])
+        tlbl = str(trk["label"])
+        outcome_key = f"tracker_{tkey}"
+        tunit = str(trk.get("unit") or (f"/{trk.get('scale_max', 5)}" if trk.get("input_type") == "scale" else ""))
+        tdir = "lower" if trk.get("good_dir") == "lower" else "higher"
+        min_eff = 0.25 if trk.get("input_type") == "scale" else 0.5
+        pairs.extend(
+            [
+                {
+                    "id": f"sleep_short_trk_{tkey}",
+                    "factor": "Sleep < 6.5 hrs",
+                    "outcome_key": outcome_key,
+                    "outcome_label": tlbl,
+                    "unit": tunit,
+                    "lag": 0,
+                    "good_dir": tdir,
+                    "eligible": lambda d: d.get("sleep_hours") is not None,
+                    "predicate": lambda d: d.get("sleep_hours") is not None and float(d["sleep_hours"]) < 6.5,
+                    "yes_label": "After <6.5h sleep",
+                    "no_label": "After 6.5h+ sleep",
+                    "min_effect": min_eff,
+                },
+                {
+                    "id": f"walk_trk_{tkey}",
+                    "factor": "25+ min Activity / Walk",
+                    "outcome_key": outcome_key,
+                    "outcome_label": tlbl,
+                    "unit": tunit,
+                    "lag": 0,
+                    "good_dir": tdir,
+                    "predicate": lambda d: (d.get("active_min") or 0) >= 25,
+                    "yes_label": "Active days",
+                    "no_label": "Sedentary days",
+                    "min_effect": min_eff,
+                },
+                {
+                    "id": f"alcohol_next_trk_{tkey}",
+                    "factor": "Alcohol (prior night)",
+                    "outcome_key": outcome_key,
+                    "outcome_label": f"Next-Day {tlbl}",
+                    "unit": tunit,
+                    "lag": 1,
+                    "good_dir": tdir,
+                    "predicate": lambda d: bool(d.get("had_alcohol")),
+                    "yes_label": "After alcohol nights",
+                    "no_label": "After alcohol-free nights",
+                    "min_effect": min_eff,
+                },
+                {
+                    "id": f"late_caf_next_trk_{tkey}",
+                    "factor": "Caffeine after 1:00 PM",
+                    "outcome_key": outcome_key,
+                    "outcome_label": f"Next-Day {tlbl}",
+                    "unit": tunit,
+                    "lag": 1,
+                    "good_dir": tdir,
+                    "predicate": lambda d: bool(d.get("late_caffeine_13")),
+                    "yes_label": "After late caffeine",
+                    "no_label": "No late caffeine",
+                    "min_effect": min_eff,
+                },
+            ]
+        )
+
     results: list[dict[str, Any]] = []
     n = len(series)
     for spec in pairs:
@@ -119,6 +256,9 @@ def compute_correlations(series: list[dict[str, Any]], *, min_group_n: int = 4) 
             src = series[i]
             tgt = series[i + lag]
             if not src["has_any_log"]:
+                continue
+            elig_fn = spec.get("eligible")
+            if elig_fn is not None and not elig_fn(src):
                 continue
             val = tgt.get(spec["outcome_key"])
             if val is None:

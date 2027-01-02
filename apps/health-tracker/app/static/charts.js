@@ -2068,3 +2068,192 @@ export function renderDoctorFlowsheetSvg(container, flowsheet, { profile = {}, s
   container.append(scrollWrap, scrubBar);
   draw();
 }
+
+/**
+ * Time-of-Day scatter + period-average curve for multi-daily custom trackers (e.g. Energy through the day).
+ * @param {HTMLElement} container
+ * @param {Array<{ local_date: string, occurred_at: string, time_min: number | null, value: number, note?: string }>} readings
+ * @param {Record<string, any>} [opts]
+ */
+export function renderTimeOfDayChart(container, readings, opts = {}) {
+  if (!container) return;
+  const pts = (readings || []).filter(
+    (r) => r && r.time_min !== null && r.time_min !== undefined && !Number.isNaN(Number(r.value)),
+  );
+  if (!pts.length) {
+    renderEmpty(container, opts.emptyText || "Log timestamped readings throughout the day to see your daily curve.");
+    return;
+  }
+
+  const width = 560;
+  const height = 215;
+  const padL = 44;
+  const padR = 16;
+  const padT = 18;
+  const padB = 34;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+
+  const yVals = pts.map((p) => Number(p.value));
+  const yMin = opts.yMin !== undefined && opts.yMin !== null ? Number(opts.yMin) : Math.min(...yVals);
+  const rawMax = opts.yMax !== undefined && opts.yMax !== null ? Number(opts.yMax) : Math.max(...yVals);
+  const yMax = rawMax <= yMin ? yMin + 1 : rawMax;
+  const unit = opts.unit || "";
+
+  // Display 5:00 AM (300m) through 11:00 PM (1380m), expanding if readings fall outside
+  const minT = Math.min(360, ...pts.map((p) => Number(p.time_min)));
+  const maxT = Math.max(1380, ...pts.map((p) => Number(p.time_min)));
+  const xForMin = (m) => padL + ((m - minT) / Math.max(60, maxT - minT)) * plotW;
+  const yForVal = (v) => padT + plotH - ((v - yMin) / (yMax - yMin)) * plotH;
+
+  const svg = svgEl("svg", {
+    viewBox: `0 0 ${width} ${height}`,
+    class: "chart-svg",
+    role: "img",
+    "aria-label": opts.ariaLabel || "Time of day trend",
+  });
+
+  // 4 subtle period bands (Morning 5-11, Midday 11-15, Afternoon 15-19, Evening 19-24)
+  const periods = [
+    { label: "Morning", start: 300, end: 660, mid: 480 },
+    { label: "Midday", start: 660, end: 900, mid: 780 },
+    { label: "Afternoon", start: 900, end: 1140, mid: 1020 },
+    { label: "Evening", start: 1140, end: 1440, mid: 1260 },
+  ];
+
+  // Horizontal grid + Y ticks
+  const ySteps = yMax - yMin <= 5 && Number.isInteger(yMin) && Number.isInteger(yMax)
+    ? Array.from({ length: yMax - yMin + 1 }, (_, i) => yMin + i)
+    : [yMin, yMin + (yMax - yMin) * 0.5, yMax];
+  for (const v of ySteps) {
+    const y = yForVal(v);
+    svg.append(
+      svgEl("line", {
+        x1: padL,
+        x2: width - padR,
+        y1: y.toFixed(1),
+        y2: y.toFixed(1),
+        stroke: "var(--border)",
+        "stroke-width": 1,
+        opacity: "0.75",
+      }),
+    );
+    svg.append(
+      svgEl(
+        "text",
+        {
+          x: padL - 7,
+          y: (y + 3.5).toFixed(1),
+          "text-anchor": "end",
+          class: "chart-axis-text",
+        },
+        Number.isInteger(v) ? String(v) : v.toFixed(1),
+      ),
+    );
+  }
+
+  // Period dividers + average curve
+  const avgCurvePts = [];
+  for (const per of periods) {
+    const xStart = Math.max(padL, xForMin(per.start));
+    const xEnd = Math.min(width - padR, xForMin(per.end));
+    if (xStart > padL && xStart < width - padR) {
+      svg.append(
+        svgEl("line", {
+          x1: xStart.toFixed(1),
+          x2: xStart.toFixed(1),
+          y1: padT,
+          y2: padT + plotH,
+          stroke: "var(--border)",
+          "stroke-dasharray": "3 3",
+          opacity: "0.65",
+        }),
+      );
+    }
+    const labelX = (xStart + xEnd) / 2;
+    svg.append(
+      svgEl(
+        "text",
+        {
+          x: labelX.toFixed(1),
+          y: height - 10,
+          "text-anchor": "middle",
+          class: "chart-axis-text",
+        },
+        per.label,
+      ),
+    );
+    const inPeriod = pts.filter((p) => {
+      const tm = Number(p.time_min);
+      return per.label === "Morning" ? tm < per.end : tm >= per.start && tm < per.end;
+    });
+    if (inPeriod.length) {
+      const avgV = inPeriod.reduce((acc, item) => acc + Number(item.value), 0) / inPeriod.length;
+      avgCurvePts.push({
+        label: per.label,
+        x: xForMin(Math.max(minT + 15, Math.min(maxT - 15, per.mid))),
+        y: yForVal(avgV),
+        avg: avgV,
+        n: inPeriod.length,
+      });
+    }
+  }
+
+  // Scatter points for individual readings
+  for (const p of pts) {
+    const cx = xForMin(Number(p.time_min));
+    const cy = yForVal(Number(p.value));
+    svg.append(
+      svgEl("circle", {
+        cx: cx.toFixed(1),
+        cy: cy.toFixed(1),
+        r: 3.4,
+        fill: opts.color || "var(--accent)",
+        opacity: "0.35",
+      }),
+    );
+  }
+
+  // Connect period averages
+  if (avgCurvePts.length >= 2) {
+    const d = avgCurvePts.map((pt, i) => `${i === 0 ? "M" : "L"}${pt.x.toFixed(1)},${pt.y.toFixed(1)}`).join(" ");
+    svg.append(
+      svgEl("path", {
+        d,
+        fill: "none",
+        stroke: opts.color || "var(--accent)",
+        "stroke-width": 2.4,
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+      }),
+    );
+  }
+
+  for (const pt of avgCurvePts) {
+    svg.append(
+      svgEl("circle", {
+        cx: pt.x.toFixed(1),
+        cy: pt.y.toFixed(1),
+        r: 4.8,
+        fill: opts.color || "var(--accent)",
+        stroke: "var(--surface)",
+        "stroke-width": 1.6,
+      }),
+    );
+    svg.append(
+      svgEl(
+        "text",
+        {
+          x: pt.x.toFixed(1),
+          y: Math.max(padT + 10, pt.y - 9).toFixed(1),
+          "text-anchor": "middle",
+          class: "chart-axis-text",
+          "font-weight": "600",
+        },
+        `${formatChartVal(pt.avg, unit)} (n=${pt.n})`,
+      ),
+    );
+  }
+
+  container.replaceChildren(svg);
+}

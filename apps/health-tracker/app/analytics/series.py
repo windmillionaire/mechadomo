@@ -14,6 +14,10 @@ def slugify_med_name(raw: str) -> str:
     return _MED_SLUG_RE.sub("_", str(raw or "").strip().lower()).strip("_")[:32]
 
 
+def slugify_substance_name(raw: str) -> str:
+    return _MED_SLUG_RE.sub("_", str(raw or "").strip().lower()).strip("_")[:32]
+
+
 METRIC_META: dict[str, dict[str, Any]] = {
     "sleep_hours": {"label": "Sleep Duration", "unit": "hrs", "good_dir": "higher", "digits": 2},
     "sleep_quality": {"label": "Sleep Quality", "unit": "/5", "good_dir": "higher", "digits": 2},
@@ -78,12 +82,16 @@ def build_daily_series(
     vitals: list[dict[str, Any]],
     med_events: list[dict[str, Any]],
     *,
+    trackers: list[dict[str, Any]] | None = None,
+    tracker_logs: list[dict[str, Any]] | None = None,
     days: int = 90,
     end_date: date | None = None,
 ) -> list[dict[str, Any]]:
-    """Aggregate raw entries & vitals into a clean sorted list of per-day records."""
+    """Aggregate raw entries, vitals, med_events & custom tracker logs into a clean sorted per-day series."""
     end_dt = end_date or date.today()
     start_dt = end_dt - timedelta(days=max(1, days - 1))
+    tracker_list = [t for t in (trackers or []) if isinstance(t, dict) and t.get("id") and t.get("key")]
+    trackers_by_id = {str(t["id"]): t for t in tracker_list}
 
     by_day: dict[str, dict[str, Any]] = {}
     cur = start_dt
@@ -117,6 +125,9 @@ def build_daily_series(
             "late_caffeine_14": False,
             "std_drinks": 0.0,
             "had_alcohol": False,
+            "substance_count": 0,
+            "had_substance": False,
+            "substances": {},
             "dinner_times": [],
             "meal_times": [],
             "late_dinner": False,
@@ -129,6 +140,9 @@ def build_daily_series(
             "symptom_count": 0,
             "med_taken_count": 0,
             "meds_taken": {},
+            "prn_med_count": 0,
+            "prn_med_names": [],
+            "tracker_readings": {},
             "has_any_log": False,
         }
         cur += timedelta(days=1)
@@ -227,6 +241,34 @@ def build_daily_series(
             rec["kcal_est"] += float(m.get("kcal") or 0)
             if drinks > 0:
                 rec["had_alcohol"] = True
+        elif et == "substance":
+            rec["substance_count"] += 1
+            rec["had_substance"] = True
+            raw_tags = e.get("tags") or []
+            raw_sname = (
+                str(m.get("substance_name") or "").strip()
+                or (str(raw_tags[0]) if raw_tags else "")
+                or str(e.get("title") or "").strip()
+            )
+            sslug = slugify_substance_name(raw_sname)
+            if sslug:
+                sub_map = rec["substances"]
+                cur_s = sub_map.get(sslug)
+                t_min = mins_of_day if "T" in occ else None
+                dose_mg = float(m.get("dose_mg") or 0.0)
+                if cur_s is None:
+                    sub_map[sslug] = {
+                        "name": str(m.get("substance_name") or e.get("title") or sslug).replace("_", " ").strip().title()[:48],
+                        "count": 1,
+                        "dose_mg": round(dose_mg, 2) if dose_mg > 0 else None,
+                        "time_min": t_min,
+                    }
+                else:
+                    cur_s["count"] += 1
+                    if dose_mg > 0:
+                        cur_s["dose_mg"] = round(float(cur_s.get("dose_mg") or 0.0) + dose_mg, 2)
+                    if t_min is not None and (cur_s["time_min"] is None or t_min > cur_s["time_min"]):
+                        cur_s["time_min"] = t_min
         elif et == "symptom":
             rec["symptom_count"] += 1
 
@@ -236,7 +278,13 @@ def build_daily_series(
         if rec and me.get("status") == "taken":
             rec["med_taken_count"] += 1
             rec["has_any_log"] = True
-            mslug = slugify_med_name(str(me.get("med_name") or ""))
+            is_prn = (not str(me.get("regimen_id") or "").strip()) or str(me.get("schedule_slot") or "").lower() == "prn"
+            mname_clean = str(me.get("med_name") or "").strip()
+            if is_prn:
+                rec["prn_med_count"] += 1
+                if mname_clean and mname_clean not in rec["prn_med_names"]:
+                    rec["prn_med_names"].append(mname_clean)
+            mslug = slugify_med_name(mname_clean)
             if mslug:
                 taken_min = _clock_hhmm_to_min(str(me.get("taken_at") or ""))
                 med_map = rec["meds_taken"]
@@ -244,8 +292,9 @@ def build_daily_series(
                 if cur_m is None:
                     med_map[mslug] = {
                         "regimen_id": str(me.get("regimen_id") or ""),
-                        "name": str(me.get("med_name") or "").strip(),
+                        "name": mname_clean,
                         "dose": str(me.get("dose") or "").strip(),
+                        "is_prn": is_prn,
                         "taken": True,
                         "count": 1,
                         "time_min": taken_min,
@@ -254,6 +303,26 @@ def build_daily_series(
                     cur_m["count"] += 1
                     if taken_min is not None and (cur_m["time_min"] is None or taken_min > cur_m["time_min"]):
                         cur_m["time_min"] = taken_min
+
+    for tlog in tracker_logs or []:
+        ds = str(tlog.get("local_date") or "")[:10]
+        rec = by_day.get(ds)
+        trk = trackers_by_id.get(str(tlog.get("tracker_id") or ""))
+        if not rec or not trk:
+            continue
+        rec["has_any_log"] = True
+        tkey = str(trk["key"])
+        occ = str(tlog.get("occurred_at") or "")
+        t_min = _clock_hhmm_to_min(occ)
+        rec["tracker_readings"].setdefault(tkey, []).append(
+            {
+                "id": str(tlog.get("id") or ""),
+                "occurred_at": occ,
+                "time_min": t_min,
+                "value": float(tlog["value_num"]),
+                "note": str(tlog.get("note") or ""),
+            }
+        )
 
     series: list[dict[str, Any]] = []
     weight_window: list[float] = []
@@ -265,6 +334,38 @@ def build_daily_series(
             if len(weight_window) > 7:
                 weight_window.pop(0)
         w_ma7 = round(mean(weight_window), 2) if weight_window else None
+
+        day_trackers_out: dict[str, dict[str, Any]] = {}
+        flat_tracker_vals: dict[str, float | None] = {}
+        for trk in tracker_list:
+            tkey = str(trk["key"])
+            readings = sorted(
+                r["tracker_readings"].get(tkey) or [],
+                key=lambda x: str(x.get("occurred_at") or ""),
+            )
+            if not readings:
+                flat_tracker_vals[f"tracker_{tkey}"] = None
+                continue
+            vals = [float(x["value"]) for x in readings]
+            agg = str(trk.get("aggregation") or "avg")
+            if agg == "sum":
+                agg_v = round(sum(vals), 2)
+            elif agg == "max":
+                agg_v = round(max(vals), 2)
+            elif agg == "latest":
+                agg_v = round(vals[-1], 2)
+            elif agg == "any":
+                agg_v = 1.0 if any(v > 0 for v in vals) else 0.0
+            else:
+                agg_v = round(mean(vals), 2)
+            day_trackers_out[tkey] = {
+                "value": agg_v,
+                "count": len(vals),
+                "min": round(min(vals), 2),
+                "max": round(max(vals), 2),
+                "readings": readings,
+            }
+            flat_tracker_vals[f"tracker_{tkey}"] = agg_v
 
         series.append(
             {
@@ -299,6 +400,9 @@ def build_daily_series(
                 "late_caffeine_14": r["late_caffeine_14"],
                 "std_drinks": round(r["std_drinks"], 1),
                 "had_alcohol": r["had_alcohol"],
+                "substance_count": r["substance_count"],
+                "had_substance": r["had_substance"],
+                "substances": r["substances"],
                 "dinner_time_min": max(r["dinner_times"]) if r["dinner_times"] else None,
                 "last_meal_time_min": max(r["meal_times"]) if r["meal_times"] else None,
                 "late_dinner": r["late_dinner"],
@@ -309,6 +413,10 @@ def build_daily_series(
                 "symptom_count": r["symptom_count"],
                 "med_taken_count": r["med_taken_count"],
                 "meds_taken": r["meds_taken"],
+                "prn_med_count": r["prn_med_count"],
+                "prn_med_names": r["prn_med_names"],
+                "trackers": day_trackers_out,
+                **flat_tracker_vals,
                 "has_any_log": r["has_any_log"],
             }
         )

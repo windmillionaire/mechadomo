@@ -944,8 +944,13 @@
 
   .frequent-chip[data-tl-type="meal"] .tl-type-dot,
   .frequent-chip[data-tl-type="caffeine"] .tl-type-dot,
-  .frequent-chip[data-tl-type="alcohol"] .tl-type-dot {
+  .frequent-chip[data-tl-type="alcohol"] .tl-type-dot,
+  .frequent-chip[data-tl-type="substance"] .tl-type-dot {
     background: var(--warm);
+  }
+
+  .frequent-chip[data-tl-type="prn_med"] .tl-type-dot {
+    background: var(--purple);
   }
 
   .frequent-chip[data-tl-type="activity"] .tl-type-dot {
@@ -1861,8 +1866,17 @@
 
   .tl-type-badge[data-tl-type="meal"] .tl-type-dot,
   .tl-type-badge[data-tl-type="caffeine"] .tl-type-dot,
-  .tl-type-badge[data-tl-type="alcohol"] .tl-type-dot {
+  .tl-type-badge[data-tl-type="alcohol"] .tl-type-dot,
+  .tl-type-badge[data-tl-type="substance"] .tl-type-dot {
     background: var(--warm);
+  }
+
+  .tl-type-badge[data-tl-type="prn_med"] .tl-type-dot {
+    background: var(--purple);
+  }
+
+  .tl-type-badge[data-tl-type="tracker"] .tl-type-dot {
+    background: var(--accent);
   }
 
   .tl-type-badge[data-tl-type="activity"] .tl-type-dot {
@@ -5090,6 +5104,212 @@
     .flowsheet-band-row {
       transition: none;
     }
+  }
+
+  /* ===== Custom Trackers & Zero-LLM Catch-Up Check-In ===== */
+  .omni-head-actions {
+    flex-shrink: 0;
+    gap: 0.4rem;
+  }
+
+  .tracker-row {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    padding: 0.65rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+  }
+
+  .tracker-row-title-wrap {
+    gap: 0.45rem;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .tracker-today-pill {
+    font-size: 0.76rem;
+    font-weight: 600;
+    padding: 0.1rem 0.42rem;
+    border-radius: 6px;
+    background: var(--accent-tint);
+    color: var(--accent);
+    border: 1px solid var(--accent-border);
+  }
+
+  .tracker-scale-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+  }
+
+  .tracker-scale-btn {
+    flex: 1 1 0;
+    min-width: 2.5rem;
+    min-block-size: max(34px, var(--target-size, 36px));
+    padding: 0.3rem 0.5rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xs);
+    background: var(--surface);
+    color: var(--text);
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.08rem;
+    font-size: 0.82rem;
+    cursor: pointer;
+    transition: background var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
+  }
+
+  .tracker-scale-btn:hover {
+    border-color: var(--accent-border);
+    background: var(--accent-tint);
+  }
+
+  .tracker-scale-btn.is-active {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--on-accent, #ffffff);
+  }
+
+  .tracker-scale-num {
+    font-weight: 600;
+    line-height: 1.1;
+  }
+
+  .tracker-scale-lbl {
+    font-size: 0.7rem;
+    opacity: 0.82;
+    line-height: 1.1;
+    text-align: center;
+  }
+
+  .tracker-num-form {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+  }
+
+  .tracker-num-input {
+    max-width: 9rem;
+  }
+
+  .tracker-trail {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+  }
+
+  .tracker-trail-chip {
+    font-size: 0.75rem;
+    padding: 0.16rem 0.48rem;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--muted);
+    cursor: pointer;
+  }
+
+  .tracker-trail-chip:hover {
+    color: var(--text);
+    border-color: var(--accent-border);
+  }
+
+  .tracker-anchors-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+    gap: 0.45rem;
+  }
+
+  .tracker-anchor-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+  }
+
+  .profile-tracker-row {
+    padding: 0.6rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    gap: 0.6rem;
+  }
+
+  .checkin-summary-strip {
+    padding: 0.55rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    font-size: 0.84rem;
+    color: var(--text);
+  }
+
+  .checkin-section-label {
+    font-size: 0.74rem;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .checkin-item-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+    padding: 0.55rem 0.7rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+  }
+
+  .checkin-item-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+    min-width: 0;
+  }
+
+  .checkin-tracker-block {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    padding: 0.6rem 0.7rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+  }
+
+  .checkin-all-done {
+    padding: 0.65rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    font-size: 0.86rem;
+    margin: 0;
+  }
+
+  .checkin-omni-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 0.5rem;
+  }
+
+  .checkin-omni-row textarea {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .checkin-dialog-foot {
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .custom-tracker-charts {
+    margin-top: 0.85rem;
   }
 
   /* ===== Print Styles for Doctor Summary & Clinical Flowsheet (harmonized with CORE-1 printSection) ===== */

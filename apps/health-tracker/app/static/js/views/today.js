@@ -1,7 +1,6 @@
 /* Health Tracker — Today Tab Views & Quick Actions */
 
 import { focusIfFinePointer, makeUiIcon, scrollIntoViewSafe, showToast } from "toolbox-ui";
-import { startOrOpenDailyCheckin } from "../advisor.js";
 import { apiJson, loadAllData } from "../api.js";
 import {
   $,
@@ -18,12 +17,45 @@ import {
   formatWeight,
   formatWeightDelta,
 } from "../format.js";
+import { openDailyCheckinModal } from "../modals/checkin_modal.js";
 
 export async function quickLogEntryAgain(template, triggerBtn = null) {
-  if (!template?.title) return;
-  const busyTok = beginAppBusy(`Logging "${template.title}"`, { immediate: true });
+  if (!template?.title && !template?.med_name) return;
+  const displayTitle = template.title || `${template.med_name}${template.dose ? ` ${template.dose}` : ""}`;
+  const busyTok = beginAppBusy(`Logging "${displayTitle}"`, { immediate: true });
   setChipBusy(triggerBtn, true);
   try {
+    if (template.kind === "med_event") {
+      const ev = await apiJson("/api/med-events", {
+        method: "POST",
+        body: JSON.stringify({
+          regimen_id: template.regimen_id || null,
+          med_name: template.med_name || template.title,
+          dose: template.dose || "",
+          schedule_slot: template.schedule_slot || "prn",
+          local_date: localIsoDate(),
+          taken_at: localIsoDatetime(),
+          status: "taken",
+          notes: template.notes || "",
+        }),
+      });
+      await loadAllData();
+      showToast(`Logged ${displayTitle}`, {
+        tone: "ok",
+        durationMs: 5000,
+        undoLabel: "Undo",
+        onUndo: async () => {
+          try {
+            await apiJson(`/api/med-events/${ev.id}`, { method: "DELETE" });
+            showToast(`Removed ${displayTitle}`, { tone: "info" });
+            await loadAllData();
+          } catch (err) {
+            showToast(`Could not undo: ${err.message}`, { tone: "danger" });
+          }
+        },
+      });
+      return;
+    }
     const created = await apiJson("/api/entries", {
       method: "POST",
       body: JSON.stringify({
@@ -92,33 +124,27 @@ export function renderEveningCheckinButton(info) {
   const iconEl = btn.querySelector("tb-icon");
   const completed = Boolean(info?.completed);
   const isEvening = Boolean(info?.is_evening);
-  btn.classList.remove("btn-primary", "is-done");
+  const openCount = Number(info?.open_count || 0);
+  btn.classList.remove("btn-primary", "btn-secondary", "is-done");
+  if (iconEl) {
+    iconEl.setAttribute("name", "check");
+    iconEl.setAttribute("size", "sm");
+  }
   if (completed) {
-    if (iconEl) {
-      iconEl.setAttribute("name", "check");
-      iconEl.removeAttribute("size");
-    }
     lbl.textContent = "Checked In";
     if (shortLbl) shortLbl.textContent = "Checked In";
-    btn.classList.add("is-done");
-    btn.title = "Reopen today's Evening Check-In thread";
+    btn.classList.add("btn-secondary", "is-done");
+    btn.title = "Reopen today's catch-up check-in";
   } else if (isEvening) {
-    if (iconEl) {
-      iconEl.setAttribute("name", "robot");
-      iconEl.setAttribute("size", "md");
-    }
-    lbl.textContent = "Evening Check-In";
-    if (shortLbl) shortLbl.textContent = "Check-In";
+    lbl.textContent = openCount > 0 ? `Evening Check-In (${openCount})` : "Evening Check-In";
+    if (shortLbl) shortLbl.textContent = openCount > 0 ? `Check-In (${openCount})` : "Check-In";
     btn.classList.add("btn-primary");
-    btn.title = "Start or resume tonight's guided AI Check-In";
+    btn.title = "Catch up on anything still open tonight";
   } else {
-    if (iconEl) {
-      iconEl.setAttribute("name", "robot");
-      iconEl.setAttribute("size", "md");
-    }
-    lbl.textContent = "Daily Check-In";
-    if (shortLbl) shortLbl.textContent = "Check-In";
-    btn.title = "Start a guided AI Check-In for today";
+    lbl.textContent = openCount > 0 ? `Check-In (${openCount})` : "Daily Check-In";
+    if (shortLbl) shortLbl.textContent = openCount > 0 ? `Check-In (${openCount})` : "Check-In";
+    btn.classList.add("btn-secondary");
+    btn.title = "Review open meds, trackers, and routine items";
   }
 }
 
@@ -166,7 +192,7 @@ export function renderOmniNudges(nudges) {
     actBtn.className = "nudge-chip-action";
     actBtn.title =
       nudge.action === "open_checkin" || nudge.action === "focus_checkin"
-        ? "Open AI Advisor Evening Check-In"
+        ? "Open daily catch-up check-in"
         : nudge.action === "log_med_stack"
           ? `1-tap mark ${nudge.label}`
           : `Prefill "${nudge.prefill_text || ""}" in Quick Omni-Log`;
@@ -181,7 +207,7 @@ export function renderOmniNudges(nudges) {
 
     actBtn.addEventListener("click", async () => {
       if (nudge.action === "open_checkin" || nudge.action === "focus_checkin") {
-        await startOrOpenDailyCheckin();
+        openDailyCheckinModal();
       } else if (nudge.action === "prefill_omni") {
         prefillOmniInput(nudge.prefill_text || "");
       } else if (nudge.action === "log_med_stack") {

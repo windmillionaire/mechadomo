@@ -52,6 +52,55 @@ _WALK_HALF_RE = re.compile(r"(?i)\bhalf\s*(?:an?\s*)?hour\s+(walk|run|jog|bike|r
 _ACTIVITY_MIN_RE = re.compile(
     r"(?i)\b(\d{1,3})\s*(?:m|min|mins|minutes?)\s+(walk|walking|run|running|jog|bike|cycling|swim|hike|lift|lifting|weights|strength|yoga|peloton|workout)\b"
 )
+_DOSE_MG_RE = re.compile(r"(?i)\b(\d+(?:\.\d+)?)\s*(mg|mcg|g|ml|iu|puffs?|hits?|gumm(?:y|ies)|drops?|capsules?|tabs?|tablets?)\b")
+_PRN_MED_KEYWORDS: tuple[tuple[str, str], ...] = (
+    ("sleeping pill", "Sleeping pill"),
+    ("sleep aid", "Sleep aid"),
+    ("zolpidem", "Zolpidem"),
+    ("ambien", "Ambien"),
+    ("lunesta", "Lunesta"),
+    ("trazodone", "Trazodone"),
+    ("melatonin", "Melatonin"),
+    ("ibuprofen", "Ibuprofen"),
+    ("advil", "Advil"),
+    ("motrin", "Motrin"),
+    ("tylenol", "Tylenol"),
+    ("acetaminophen", "Acetaminophen"),
+    ("naproxen", "Naproxen"),
+    ("aleve", "Aleve"),
+    ("aspirin", "Aspirin"),
+    ("excedrin", "Excedrin"),
+    ("benadryl", "Benadryl"),
+    ("diphenhydramine", "Diphenhydramine"),
+    ("dramamine", "Dramamine"),
+    ("tums", "Tums"),
+    ("pepto", "Pepto-Bismol"),
+    ("zyrtec", "Zyrtec"),
+    ("claritin", "Claritin"),
+    ("allegra", "Allegra"),
+    ("sudafed", "Sudafed"),
+    ("nyquil", "NyQuil"),
+    ("dayquil", "DayQuil"),
+    ("imodium", "Imodium"),
+    ("zofran", "Zofran"),
+)
+_SUBSTANCE_KEYWORDS: tuple[tuple[str, str], ...] = (
+    ("cannabis", "cannabis"),
+    ("marijuana", "cannabis"),
+    ("weed", "cannabis"),
+    ("pot", "cannabis"),
+    ("thc", "cannabis"),
+    ("cbd", "cbd"),
+    ("edible", "cannabis"),
+    ("gummy", "cannabis"),
+    ("joint", "cannabis"),
+    ("nicotine", "nicotine"),
+    ("zyn", "nicotine"),
+    ("vape", "nicotine"),
+    ("cigarette", "nicotine"),
+    ("cigar", "nicotine"),
+    ("kratom", "kratom"),
+)
 _TIME_12H_RE = re.compile(r"(?i)\b(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b")
 _TIME_24H_RE = re.compile(r"\b(?:at\s+)?([01]?\d|2[0-3]):([0-5]\d)\b")
 
@@ -175,12 +224,16 @@ def _extract_bp_matches(text: str) -> list[tuple[int, int, int | None, list[tupl
 
 
 def parse_quick_local(
-    raw_text: str, *, tz_name: str = "UTC", ref_dt: datetime | None = None
+    raw_text: str,
+    *,
+    tz_name: str = "UTC",
+    ref_dt: datetime | None = None,
+    active_trackers: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """
-    Deterministic fast-path parser for obvious structured numbers (BP, weight, sleep, simple walks)
+    Deterministic fast-path parser for obvious structured numbers (BP, weight, sleep, active custom trackers)
     and clean fallback when AI parsing is unavailable or running offline.
-    Returns {entries, vitals, med_events, labs, needs_ai, summary}.
+    Returns {entries, vitals, med_events, labs, tracker_logs, needs_ai, summary}.
     """
     text = (raw_text or "").strip()
     local_date, occurred_at, meal_slot = infer_local_datetime(text, tz_name=tz_name, ref_dt=ref_dt)
@@ -189,6 +242,8 @@ def parse_quick_local(
 
     entries: list[dict[str, Any]] = []
     vitals: list[dict[str, Any]] = []
+    med_events: list[dict[str, Any]] = []
+    tracker_logs: list[dict[str, Any]] = []
     consumed_spans: list[tuple[int, int]] = []
 
     # 1. Blood pressure (guard plausible physiological ranges: 70-260 / 40-160)
@@ -253,13 +308,68 @@ def parse_quick_local(
             )
             consumed_spans.append(m.span())
 
-    # Compute leftover freeform text outside pure vital tokens
+    # 4. Active custom trackers fast-path (e.g. "energy 4/5", "energy 3", "water 24oz")
+    for trk in active_trackers or []:
+        if not isinstance(trk, dict) or not trk.get("active", True):
+            continue
+        tkey = str(trk.get("key") or "").strip()
+        tlbl = str(trk.get("label") or "").strip()
+        if not tkey or not tlbl:
+            continue
+        aliases = {re.escape(tlbl.lower()), re.escape(tkey.replace("_", " "))}
+        alias_pat = "|".join(sorted(aliases, key=len, reverse=True))
+        ttype = str(trk.get("input_type") or "scale").lower()
+        tunit = str(trk.get("unit") or "").strip()
+        unit_pat = rf"(?:\s*{re.escape(tunit)})?" if (ttype == "number" and tunit) else ""
+        if ttype == "scale":
+            pat = re.compile(
+                rf"(?i)\b(?:{alias_pat})\s*(?:[:=]|is|was|at)?\s*(\d+(?:\.\d+)?)(?:\s*/\s*\d+)?\b"
+            )
+        elif ttype == "number":
+            pat = re.compile(
+                rf"(?i)\b(?:{alias_pat})\s*(?:[:=]|is|was|at)?\s*(\d+(?:\.\d+)?){unit_pat}\b"
+            )
+        else:
+            pat = re.compile(
+                rf"(?i)\b(?:{alias_pat})\s*(?:[:=]|is|was)?\s*(yes|no|true|false|done|1|0)\b"
+            )
+        for m in pat.finditer(text):
+            ms, me = m.span()
+            if any(not (me <= cs or ms >= ce) for cs, ce in consumed_spans):
+                continue
+            raw_v = m.group(1).strip().lower()
+            if ttype == "boolean":
+                val_num = 1.0 if raw_v in {"yes", "true", "done", "1"} else 0.0
+            else:
+                try:
+                    val_num = float(raw_v)
+                except ValueError:
+                    continue
+                if ttype == "scale":
+                    smin = int(trk.get("scale_min") or 1)
+                    smax = int(trk.get("scale_max") or 5)
+                    if not (smin <= val_num <= smax):
+                        continue
+            tracker_logs.append(
+                {
+                    "tracker_id": str(trk.get("id") or ""),
+                    "tracker_key": tkey,
+                    "local_date": local_date,
+                    "occurred_at": occurred_at,
+                    "value_num": round(val_num, 2),
+                    "note": "",
+                    "source": "omni",
+                }
+            )
+            consumed_spans.append((ms, me))
+
+    # Compute leftover freeform text outside pure vital / tracker tokens
     leftover_chars = list(text)
     for start, end in consumed_spans:
         for i in range(start, end):
             leftover_chars[i] = " "
     leftover = re.sub(r"[\s,;]+", " ", "".join(leftover_chars)).strip()
-    if vitals and leftover and not re.sub(r"(?i)(?:[\s,;.&+\-/]+|\band\b|\bwith\b)+", "", leftover):
+    if (vitals or tracker_logs) and leftover and not re.sub(r"(?i)(?:[\s,;.&+\-/]+|\band\b|\bwith\b)+", "", leftover):
         leftover = ""
 
     # Check if leftover has freeform items needing AI (meals, mixed notes, etc.)
@@ -339,6 +449,53 @@ def parse_quick_local(
                         "source": "manual",
                     }
                 )
+            elif any(re.search(rf"\b{re.escape(kw)}\b", low) for kw, _ in _SUBSTANCE_KEYWORDS):
+                matched_sub = next(
+                    (canon for kw, canon in _SUBSTANCE_KEYWORDS if re.search(rf"\b{re.escape(kw)}\b", low)),
+                    "substance",
+                )
+                sub_metrics: dict[str, Any] = {"substance_name": matched_sub}
+                dm = _DOSE_MG_RE.search(part)
+                if dm:
+                    amt_val = round(float(dm.group(1)), 2)
+                    u_val = dm.group(2).lower()
+                    if u_val == "mg":
+                        sub_metrics["dose_mg"] = amt_val
+                    else:
+                        sub_metrics["amount"] = amt_val
+                        sub_metrics["unit"] = u_val[:20]
+                entries.append(
+                    {
+                        "entry_type": "substance",
+                        "local_date": local_date,
+                        "occurred_at": occurred_at,
+                        "title": part[:120],
+                        "raw_input": part,
+                        "tags": [matched_sub],
+                        "metrics": sub_metrics,
+                        "confidence": "medium",
+                        "needs_review": False,
+                        "source": "manual",
+                    }
+                )
+            elif any(re.search(rf"\b{re.escape(kw)}\b", low) for kw, _ in _PRN_MED_KEYWORDS):
+                med_display = next(
+                    (disp for kw, disp in _PRN_MED_KEYWORDS if re.search(rf"\b{re.escape(kw)}\b", low)),
+                    part[:80],
+                )
+                dm = _DOSE_MG_RE.search(part)
+                dose_txt = f"{dm.group(1)} {dm.group(2)}" if dm else ""
+                med_events.append(
+                    {
+                        "med_name": med_display,
+                        "dose": dose_txt,
+                        "schedule_slot": "prn",
+                        "local_date": local_date,
+                        "taken_at": occurred_at,
+                        "status": "taken",
+                        "notes": part[:200] if part.lower() != med_display.lower() else "",
+                    }
+                )
             elif any(w in low for w in ("headache", "migraine", "reflux", "heartburn", "nausea", "sore", "fatigue", "dizzy", "bloated", "woke up")):
                 entries.append(
                     {
@@ -374,10 +531,14 @@ def parse_quick_local(
     return {
         "entries": entries,
         "vitals": vitals,
-        "med_events": [],
+        "med_events": med_events,
         "labs": [],
+        "tracker_logs": tracker_logs,
         "needs_ai": needs_ai,
-        "summary": f"Parsed {len(entries)} item(s) and {len(vitals)} vital(s).",
+        "summary": (
+            f"Parsed {len(entries)} item(s), {len(vitals)} vital(s), "
+            f"{len(med_events)} med(s), {len(tracker_logs)} tracker reading(s)."
+        ),
     }
 
 
@@ -397,12 +558,15 @@ def extract_ai_parse_json(text: str) -> dict[str, Any] | None:
             obj = json.loads(raw)
         except json.JSONDecodeError:
             continue
-        if isinstance(obj, dict) and any(k in obj for k in ("entries", "vitals", "med_events", "labs")):
+        if isinstance(obj, dict) and any(
+            k in obj for k in ("entries", "vitals", "med_events", "labs", "tracker_logs")
+        ):
             return {
                 "entries": obj.get("entries") if isinstance(obj.get("entries"), list) else [],
                 "vitals": obj.get("vitals") if isinstance(obj.get("vitals"), list) else [],
                 "med_events": obj.get("med_events") if isinstance(obj.get("med_events"), list) else [],
                 "labs": obj.get("labs") if isinstance(obj.get("labs"), list) else [],
+                "tracker_logs": obj.get("tracker_logs") if isinstance(obj.get("tracker_logs"), list) else [],
                 "summary": str(obj.get("summary") or "").strip(),
             }
     return None
@@ -790,9 +954,10 @@ def sanitize_parsed_payload(
     default_occurred_at: str,
     default_source: str,
     raw_input: str = "",
+    active_trackers: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Validate & normalize AI-extracted entries, vitals, med_events, and labs."""
-    valid_entry_types = {"meal", "activity", "caffeine", "alcohol", "symptom", "note"}
+    """Validate & normalize AI-extracted entries, vitals, med_events, labs, and tracker_logs."""
+    valid_entry_types = {"meal", "activity", "caffeine", "alcohol", "substance", "symptom", "note"}
 
     clean_entries: list[dict[str, Any]] = []
     for item in parsed.get("entries") or []:
@@ -830,6 +995,8 @@ def sanitize_parsed_payload(
                 "caffeine_mg",
                 "std_drinks",
                 "severity_1_5",
+                "amount",
+                "dose_mg",
             }:
                 try:
                     clean_metrics[mk] = round(float(mv), 2)
@@ -837,6 +1004,10 @@ def sanitize_parsed_payload(
                     pass
             elif mk == "intensity":
                 clean_metrics[mk] = str(mv).strip().lower()[:20]
+            elif mk == "unit":
+                clean_metrics[mk] = str(mv).strip()[:20]
+            elif mk == "substance_name":
+                clean_metrics[mk] = str(mv).strip().lower().replace(" ", "_")[:40]
         clean_entries.append(
             {
                 "entry_type": etype,
@@ -873,13 +1044,16 @@ def sanitize_parsed_payload(
         if not isinstance(item, dict) or not str(item.get("med_name") or "").strip():
             continue
         ld = str(item.get("local_date") or default_date)[:10]
+        taken_raw = str(item.get("taken_at") or default_occurred_at).strip()
+        if len(taken_raw) == 5 and ":" in taken_raw:
+            taken_raw = f"{ld}T{taken_raw}"
         clean_meds.append(
             {
                 "med_name": str(item.get("med_name")).strip()[:120],
                 "dose": str(item.get("dose") or "").strip()[:80],
                 "schedule_slot": str(item.get("schedule_slot") or "prn").strip().lower()[:20],
                 "local_date": ld,
-                "taken_at": str(item.get("taken_at") or default_occurred_at),
+                "taken_at": taken_raw,
                 "status": "skipped" if str(item.get("status") or "").lower() == "skipped" else "taken",
                 "notes": str(item.get("notes") or "")[:300],
             }
@@ -893,10 +1067,88 @@ def sanitize_parsed_payload(
         if cleaned is not None:
             clean_labs.append(cleaned)
 
+    trackers_by_id: dict[str, dict[str, Any]] = {}
+    trackers_by_key: dict[str, dict[str, Any]] = {}
+    trackers_by_label: dict[str, dict[str, Any]] = {}
+    for t in active_trackers or []:
+        if not isinstance(t, dict):
+            continue
+        if t.get("id"):
+            trackers_by_id[str(t["id"])] = t
+        if t.get("key"):
+            trackers_by_key[str(t["key"]).strip().lower()] = t
+        if t.get("label"):
+            trackers_by_label[str(t["label"]).strip().lower()] = t
+
+    clean_tracker_logs: list[dict[str, Any]] = []
+    for item in parsed.get("tracker_logs") or []:
+        if not isinstance(item, dict):
+            continue
+        tid = str(item.get("tracker_id") or "").strip()
+        tkey = str(item.get("tracker_key") or item.get("key") or "").strip().lower().replace(" ", "_")
+        tlbl = str(item.get("label") or item.get("tracker_label") or "").strip().lower()
+        matched_t = (
+            trackers_by_id.get(tid)
+            or trackers_by_key.get(tkey)
+            or trackers_by_label.get(tlbl)
+            or trackers_by_label.get(tkey.replace("_", " "))
+        )
+        if active_trackers is not None and not matched_t:
+            continue
+        if not matched_t and not tkey and not tid:
+            continue
+        raw_val = _first_present(item, "value_num", "value", "score", "rating")
+        val_num: float | None = None
+        if isinstance(raw_val, bool):
+            val_num = 1.0 if raw_val else 0.0
+        else:
+            val_num = _parse_vital_float(raw_val)
+            if val_num is None and raw_val is not None:
+                rv_low = str(raw_val).strip().lower()
+                if rv_low in {"yes", "true", "done"}:
+                    val_num = 1.0
+                elif rv_low in {"no", "false"}:
+                    val_num = 0.0
+                elif matched_t and isinstance(matched_t.get("scale_labels"), dict):
+                    for sk, sl in matched_t["scale_labels"].items():
+                        if str(sl or "").strip().lower() == rv_low:
+                            try:
+                                val_num = float(sk)
+                            except ValueError:
+                                pass
+                            break
+        if val_num is None:
+            continue
+        if matched_t:
+            if matched_t.get("input_type") == "scale":
+                smin = int(matched_t.get("scale_min") or 1)
+                smax = int(matched_t.get("scale_max") or 5)
+                val_num = float(max(smin, min(smax, int(round(val_num)))))
+            elif matched_t.get("input_type") == "boolean":
+                val_num = 1.0 if val_num > 0 else 0.0
+            else:
+                val_num = round(val_num, 2)
+        ld = _normalize_iso_date(item.get("local_date"), default_date)
+        occ = str(item.get("occurred_at") or default_occurred_at).strip()
+        if len(occ) == 5 and ":" in occ:
+            occ = f"{ld}T{occ}"
+        clean_tracker_logs.append(
+            {
+                "tracker_id": str(matched_t["id"]) if matched_t else tid,
+                "tracker_key": str(matched_t["key"]) if matched_t else tkey,
+                "local_date": ld,
+                "occurred_at": occ[:32],
+                "value_num": val_num,
+                "note": str(item.get("note") or item.get("notes") or "").strip()[:500],
+                "source": default_source,
+            }
+        )
+
     return {
         "entries": clean_entries,
         "vitals": clean_vitals,
         "med_events": clean_meds,
         "labs": clean_labs,
+        "tracker_logs": clean_tracker_logs,
         "summary": str(parsed.get("summary") or "").strip(),
     }

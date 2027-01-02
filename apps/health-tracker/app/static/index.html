@@ -90,27 +90,10 @@
         <div id="advisor-messages" class="chat-messages advisor-messages" aria-live="polite"></div>
 
         <div id="advisor-prompts" class="advisor-prompts tb-chip-bar h-scroll-fade">
-          <button type="button" id="advisor-checkin-btn" class="tb-chip"><span>Evening check-in</span></button>
+          <button type="button" id="advisor-checkin-btn" class="tb-chip" data-quick-prompt="Review my day against my 14-day rhythm, clinical goals, medications, and custom trackers. Keep it brief and practical, and only include an Apply card if something should be logged or updated."><span>Review my day</span></button>
           <button type="button" class="tb-chip" data-quick-prompt="What helps or hurts my sleep most across my logs, caffeine, alcohol, activity, and bedtime supplements?"><span>Improve sleep</span></button>
           <button type="button" class="tb-chip" data-quick-prompt="Review my weight, meals, and activity. What practical changes could improve my trend?"><span>Lose weight faster</span></button>
           <button type="button" class="tb-chip" data-quick-prompt="Compare my AM/PM blood pressure against sodium, activity, alcohol, sleep, and meds. What stands out?"><span>BP drivers</span></button>
-        </div>
-
-        <div id="checkin-bar" class="checkin-bar" hidden>
-          <div class="checkin-actions-row">
-            <button type="button" id="checkin-followup-btn" class="btn btn-secondary btn-sm">
-              <tb-icon name="edit"></tb-icon>
-              <span>Follow Up</span>
-            </button>
-            <button type="button" id="checkin-review-btn" class="btn btn-ai btn-sm">
-              <tb-icon name="robot" size="md"></tb-icon>
-              <span>Review</span>
-            </button>
-            <button type="button" id="checkin-done-btn" class="btn btn-primary btn-sm">
-              <tb-icon name="check"></tb-icon>
-              <span>Done</span>
-            </button>
-          </div>
         </div>
 
         <form id="advisor-form" class="chat-composer advisor-composer" autocomplete="off" aria-label="Ask AI Health Advisor">
@@ -209,11 +192,17 @@
                   Type an entry, or attach a screenshot or lab PDF.
                 </p>
               </div>
-              <button type="button" id="evening-checkin-btn" class="btn btn-ai btn-sm omni-checkin-btn" title="Start or resume today's guided AI Check-In">
-                <tb-icon name="robot" size="md"></tb-icon>
-                <span id="evening-checkin-label" class="checkin-label-full">Evening Check-In</span>
-                <span id="evening-checkin-short" class="checkin-label-short">Check-In</span>
-              </button>
+              <div class="row-inline omni-head-actions">
+                <button type="button" id="new-tracker-btn" class="btn btn-ghost btn-sm" title="Add an ongoing custom tracker">
+                  <tb-icon name="plus" size="sm"></tb-icon>
+                  <span>Track</span>
+                </button>
+                <button type="button" id="evening-checkin-btn" class="btn btn-secondary btn-sm omni-checkin-btn" title="Catch up on anything still open today">
+                  <tb-icon name="check" size="sm"></tb-icon>
+                  <span id="evening-checkin-label" class="checkin-label-full">Evening Check-In</span>
+                  <span id="evening-checkin-short" class="checkin-label-short">Check-In</span>
+                </button>
+              </div>
             </div>
 
             <form id="omni-form" class="omni-form" autocomplete="off" aria-label="Quick health Omni-Log">
@@ -275,6 +264,18 @@
           <!-- Today's Live Daily Guardrails Strip -->
           <section id="daily-guardrails" class="guardrails-strip" aria-label="Today's daily guardrails" hidden></section>
 
+          <!-- Custom Trackers Quick-Tap Card (Hidden when user has 0 active custom trackers) -->
+          <div id="trackers-card" class="card trackers-card" hidden>
+            <div class="row-between card-head">
+              <h3>Trackers</h3>
+              <button type="button" id="trackers-add-btn" class="btn btn-ghost btn-sm">
+                <tb-icon name="plus" size="sm"></tb-icon>
+                <span>Add</span>
+              </button>
+            </div>
+            <div id="trackers-list" class="stack-sm"></div>
+          </div>
+
           <!-- Medications Check-In -->
           <div id="meds-checkin-card" class="card meds-checkin-card">
             <div class="row-between card-head">
@@ -293,7 +294,8 @@
                 <button type="button" class="tb-chip" data-filter="meal" aria-pressed="false"><span>Meals</span></button>
                 <button type="button" class="tb-chip" data-filter="activity" aria-pressed="false"><span>Activity</span></button>
                 <button type="button" class="tb-chip" data-filter="vitals" aria-pressed="false"><span>Vitals</span></button>
-                <button type="button" class="tb-chip" data-filter="caffeine_alcohol" aria-pressed="false"><span>Caffeine &amp; Alcohol</span></button>
+                <button type="button" id="timeline-filter-tracker" class="tb-chip" data-filter="tracker" aria-pressed="false" hidden><span>Trackers</span></button>
+                <button type="button" class="tb-chip" data-filter="substances" aria-pressed="false"><span>Substances</span></button>
                 <button type="button" class="tb-chip" data-filter="symptom" aria-pressed="false"><span>Symptoms</span></button>
                 <button type="button" class="tb-chip" data-filter="needs_review" aria-pressed="false"><span>Needs Review</span></button>
               </div>
@@ -422,6 +424,8 @@
               <div id="chart-activity"></div>
             </div>
           </div>
+
+          <div id="custom-tracker-charts" class="charts-grid custom-tracker-charts" hidden></div>
 
           <div id="trends-marker-legend" class="trends-marker-legend" aria-label="Chart symbol legend">
             <div class="trends-legend-items">
@@ -650,6 +654,17 @@
               </div>
             </form>
           </div>
+
+          <div id="profile-trackers-card" class="card">
+            <div class="row-between card-head">
+              <h3>Custom Trackers</h3>
+              <button type="button" id="profile-trackers-add-btn" class="btn btn-primary btn-sm">
+                <tb-icon name="plus" size="sm"></tb-icon>
+                <span>Add Tracker</span>
+              </button>
+            </div>
+            <div id="profile-trackers-list" class="stack-sm"></div>
+          </div>
         </section>
       </main>
     </div>
@@ -678,6 +693,7 @@
               <option value="activity">Activity</option>
               <option value="caffeine">Caffeine</option>
               <option value="alcohol">Alcohol</option>
+              <option value="substance">Substance</option>
               <option value="symptom">Symptom</option>
               <option value="note">Note</option>
             </select>
@@ -709,6 +725,18 @@
           <div class="field">
             <label for="ef-dur">Duration (min)</label>
             <input id="ef-dur" type="number" step="1" inputmode="numeric" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field" id="ef-dose-wrap" hidden>
+            <label for="ef-dose-mg">Dose (mg)</label>
+            <input id="ef-dose-mg" type="number" step="0.5" min="0" inputmode="decimal" placeholder="e.g. 5" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field" id="ef-amount-wrap" hidden>
+            <label for="ef-amount">Amount</label>
+            <input id="ef-amount" type="number" step="0.5" min="0" inputmode="decimal" placeholder="e.g. 1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field" id="ef-unit-wrap" hidden>
+            <label for="ef-unit">Unit</label>
+            <input id="ef-unit" type="text" maxlength="20" placeholder="e.g. gummy, puffs" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
           </div>
           <div class="field field-full">
             <label for="ef-notes">Notes</label>
@@ -1159,6 +1187,264 @@
           <progress class="tb-spinner tb-spinner-sm" aria-label="Extracting"></progress>
         </button>
         <button type="submit" id="lf-submit-btn" class="btn btn-primary" data-pane-action="manual" hidden><span>Save Lab</span></button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: Zero-LLM Daily Catch-Up Check-In -->
+  <dialog id="daily-checkin-dialog" class="tb-dialog" closedby="any" aria-labelledby="daily-checkin-title">
+    <div class="tb-dialog-shell">
+      <div class="tb-dialog-head">
+        <div>
+          <h2 id="daily-checkin-title" class="tb-dialog-title">Evening Check-In</h2>
+          <p id="daily-checkin-date" class="muted tiny num"></p>
+        </div>
+        <button type="button" class="btn-icon" commandfor="daily-checkin-dialog" command="close" aria-label="Close">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body stack-md">
+        <div id="daily-checkin-summary" class="checkin-summary-strip num"></div>
+
+        <section id="daily-checkin-meds-wrap" class="checkin-section stack-xs" hidden>
+          <span class="checkin-section-label">Medications still due</span>
+          <div id="daily-checkin-meds-list" class="stack-xs"></div>
+        </section>
+
+        <section id="daily-checkin-trackers-wrap" class="checkin-section stack-xs" hidden>
+          <span class="checkin-section-label">Trackers to log</span>
+          <div id="daily-checkin-trackers-list" class="stack-xs"></div>
+        </section>
+
+        <section id="daily-checkin-gaps-wrap" class="checkin-section stack-xs" hidden>
+          <span class="checkin-section-label">Usually logged by now</span>
+          <div id="daily-checkin-gaps-list" class="stack-xs"></div>
+        </section>
+
+        <p id="daily-checkin-empty" class="muted checkin-all-done" hidden>
+          Everything on your usual routine is logged for today.
+        </p>
+
+        <form id="daily-checkin-omni-form" class="checkin-omni-form stack-xs" autocomplete="off" aria-label="Quick catch-up log">
+          <label for="daily-checkin-omni-input" class="checkin-section-label">Log anything else</label>
+          <div class="checkin-omni-row">
+            <textarea
+              id="daily-checkin-omni-input"
+              name="text"
+              rows="2"
+              placeholder="Dinner, evening BP, sleeping pill..."
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            ></textarea>
+            <button type="submit" id="daily-checkin-omni-submit" class="btn btn-secondary btn-sm">
+              <span>Log</span>
+            </button>
+          </div>
+          <span id="daily-checkin-omni-status" class="muted tiny" role="status" aria-live="polite"></span>
+        </form>
+      </div>
+      <div class="tb-dialog-foot checkin-dialog-foot">
+        <button type="button" id="daily-checkin-review-btn" class="btn btn-ghost btn-sm">
+          <tb-icon name="robot"></tb-icon>
+          <span>Review with AI</span>
+        </button>
+        <div class="row-inline">
+          <button type="button" class="btn btn-ghost" commandfor="daily-checkin-dialog" command="close"><span>Close</span></button>
+          <button type="button" id="daily-checkin-done-btn" class="btn btn-primary">
+            <tb-icon name="check" size="sm"></tb-icon>
+            <span>Done for Today</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- MODAL: Guided AI / Manual Custom Tracker -->
+  <dialog id="tracker-dialog" class="tb-dialog tb-dialog-lg" closedby="any" aria-labelledby="tracker-dialog-title">
+    <form id="tracker-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="tracker-dialog-title" class="tb-dialog-title">New Tracker</h2>
+        <button type="button" class="btn-icon" commandfor="tracker-dialog" command="close" aria-label="Close">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body stack-md">
+        <input type="hidden" id="tf-id">
+        <div id="tracker-mode-switch" class="tb-segmented tb-segmented-full" role="group" aria-label="Tracker creation mode">
+          <button type="button" id="tracker-mode-guided-btn" data-ai aria-pressed="true">
+            <tb-icon name="robot" size="sm"></tb-icon>
+            <span>Guided</span>
+          </button>
+          <button type="button" id="tracker-mode-manual-btn" aria-pressed="false">
+            <span>Manual</span>
+          </button>
+        </div>
+
+        <div id="tracker-guided-pane" class="stack-sm">
+          <div class="field">
+            <span class="field-label">Quick start</span>
+            <div id="tracker-preset-chips" class="tb-chip-bar" role="group" aria-label="Tracker ideas">
+              <button type="button" class="tb-chip" data-tracker-hint="energy"><span>Energy through the day</span></button>
+              <button type="button" class="tb-chip" data-tracker-hint="hydration"><span>Daily water intake</span></button>
+              <button type="button" class="tb-chip" data-tracker-hint="pain"><span>Joint / back pain</span></button>
+              <button type="button" class="tb-chip" data-tracker-hint="fog"><span>Mental clarity / brain fog</span></button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="tracker-goal-input">What do you want to track?</label>
+            <textarea
+              id="tracker-goal-input"
+              name="goal_text"
+              rows="3"
+              maxlength="400"
+              placeholder="e.g. Track my energy throughout the day"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            ></textarea>
+          </div>
+        </div>
+
+        <div id="tracker-manual-pane" class="form-grid" hidden>
+          <div class="field field-full">
+            <label for="tf-label">Tracker Name</label>
+            <input id="tf-label" name="label" type="text" maxlength="64" placeholder="e.g. Energy, Water, Knee Pain" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="tf-input-type">Measurement</label>
+            <select id="tf-input-type" name="input_type" autocomplete="off" data-1p-ignore="true">
+              <option value="scale_5" selected>1–5 Scale</option>
+              <option value="scale_3">1–3 Scale</option>
+              <option value="number">Number + Unit</option>
+              <option value="boolean">Yes / No</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="tf-cadence">How Often</label>
+            <select id="tf-cadence" name="cadence" autocomplete="off" data-1p-ignore="true">
+              <option value="multi_daily">Multiple times / day</option>
+              <option value="daily" selected>Once daily</option>
+              <option value="as_needed">As needed</option>
+            </select>
+          </div>
+          <div class="field field-full" id="tf-scale-labels-wrap">
+            <span class="field-label">Scale Labels</span>
+            <div id="tf-scale-labels-grid" class="tracker-anchors-grid"></div>
+          </div>
+          <div class="field" id="tf-unit-wrap" hidden>
+            <label for="tf-unit">Unit</label>
+            <input id="tf-unit" name="unit" type="text" maxlength="20" placeholder="e.g. oz, min, steps" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field" id="tf-agg-wrap">
+            <label for="tf-aggregation">Daily Rollup</label>
+            <select id="tf-aggregation" name="aggregation" autocomplete="off" data-1p-ignore="true">
+              <option value="avg" selected>Daily average</option>
+              <option value="sum">Daily total (sum)</option>
+              <option value="max">Daily peak (max)</option>
+              <option value="latest">Latest reading</option>
+              <option value="any">Any logged</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="tf-good-dir">Goal Direction</label>
+            <select id="tf-good-dir" name="good_dir" autocomplete="off" data-1p-ignore="true">
+              <option value="higher" selected>Higher is better</option>
+              <option value="lower">Lower is better</option>
+              <option value="neutral">Neutral / informational</option>
+            </select>
+          </div>
+          <div class="field field-full">
+            <label class="checkbox-inline" for="tf-prompt-checkin">
+              <input type="checkbox" id="tf-prompt-checkin" name="prompt_in_checkin" checked>
+              <span>Prompt in Daily Check-In when not yet logged</span>
+            </label>
+          </div>
+        </div>
+      </div>
+      <div class="tb-dialog-foot">
+        <button type="button" class="btn btn-ghost" commandfor="tracker-dialog" command="close"><span>Cancel</span></button>
+        <button type="button" id="tracker-guided-btn" class="btn btn-primary btn-ai">
+          <tb-icon name="robot"></tb-icon>
+          <span>Design with AI</span>
+        </button>
+        <button type="submit" id="tracker-manual-submit-btn" class="btn btn-primary" hidden>
+          <span>Save Tracker</span>
+        </button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: Edit Custom Tracker Reading -->
+  <dialog id="tracker-log-dialog" class="tb-dialog" closedby="any" aria-labelledby="tracker-log-dialog-title">
+    <form id="tracker-log-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="tracker-log-dialog-title" class="tb-dialog-title">Edit Reading</h2>
+        <button type="button" class="btn-icon" commandfor="tracker-log-dialog" command="close" aria-label="Close">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body form-grid">
+        <input type="hidden" id="tlf-id">
+        <div class="field field-full" id="tlf-value-wrap">
+          <label id="tlf-value-label" for="tlf-value">Value</label>
+          <input id="tlf-value" type="number" step="0.1" inputmode="decimal" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field field-full" id="tlf-scale-wrap" hidden>
+          <span class="field-label">Rating</span>
+          <div id="tlf-scale-pills" class="tracker-scale-bar" role="group" aria-label="Select rating"></div>
+        </div>
+        <div class="field field-full">
+          <label for="tlf-occurred">Local Time</label>
+          <input id="tlf-occurred" type="datetime-local" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field field-full">
+          <label for="tlf-note">Note (optional)</label>
+          <input id="tlf-note" type="text" maxlength="500" placeholder="Optional context" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+      </div>
+      <div class="tb-dialog-foot">
+        <button type="button" class="btn btn-ghost" commandfor="tracker-log-dialog" command="close"><span>Cancel</span></button>
+        <button type="submit" class="btn btn-primary"><span>Save Changes</span></button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: Edit One-Off / PRN Medication Event -->
+  <dialog id="med-event-dialog" class="tb-dialog" closedby="any" aria-labelledby="med-event-dialog-title">
+    <form id="med-event-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="med-event-dialog-title" class="tb-dialog-title">Edit Medication Event</h2>
+        <button type="button" class="btn-icon" commandfor="med-event-dialog" command="close" aria-label="Close">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body form-grid">
+        <input type="hidden" id="mef-id">
+        <div class="field field-full">
+          <label for="mef-name">Medication / Supplement</label>
+          <input id="mef-name" type="text" required maxlength="120" placeholder="e.g. Ibuprofen, Zolpidem" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field">
+          <label for="mef-dose">Dose</label>
+          <input id="mef-dose" type="text" maxlength="80" placeholder="e.g. 400 mg" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field">
+          <label for="mef-taken-at">Local Time</label>
+          <input id="mef-taken-at" type="datetime-local" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="field field-full">
+          <label for="mef-notes">Notes (optional)</label>
+          <input id="mef-notes" type="text" maxlength="500" placeholder="Optional reason or notes" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+      </div>
+      <div class="tb-dialog-foot">
+        <button type="button" class="btn btn-ghost" commandfor="med-event-dialog" command="close"><span>Cancel</span></button>
+        <button type="submit" class="btn btn-primary"><span>Save Changes</span></button>
       </div>
     </form>
   </dialog>

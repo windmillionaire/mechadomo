@@ -73,6 +73,7 @@ class SampleDataMixin(UsersMixin, EntriesMixin, MedsLabsMixin, InterventionsMixi
         with self.transaction() as conn:
             self.clear_sample_data(user_id)
             conn.execute("DELETE FROM omni_receipts WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM daily_checkins WHERE user_id = ?", (user_id,))
             for tbl in _SAMPLE_TABLES:
                 conn.execute(f"DELETE FROM {tbl} WHERE user_id = ?", (user_id,))
             conn.execute(

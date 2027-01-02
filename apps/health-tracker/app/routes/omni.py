@@ -69,12 +69,12 @@ async def process_omni_submission(
     if len(client_id) > 200:
         raise HTTPException(status_code=400, detail="Invalid client ID.")
 
-    def _load_initial() -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    def _load_initial() -> tuple[dict[str, Any] | None, dict[str, Any], list[dict[str, Any]]]:
         if client_id and (prior_row := db.get_omni_receipt(uid, client_id)):
-            return prior_row, {}
-        return None, db.get_profile(uid)
+            return prior_row, {}, []
+        return None, db.get_profile(uid), db.list_trackers(uid, active_only=True)
 
-    prior, profile = await asyncio.to_thread(_load_initial)
+    prior, profile, active_trackers = await asyncio.to_thread(_load_initial)
     if prior is not None:
         return prior
     tz = resolve_request_tz(request, pinned_tz=profile.get("timezone"))
@@ -115,15 +115,16 @@ async def process_omni_submission(
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Could not read PDF: {exc}") from exc
 
-    # Fast-path deterministic parse if text-only & pure vitals (e.g. "BP 126/80, 183.4 lbs")
+    # Fast-path deterministic parse if text-only & pure vitals/trackers (e.g. "BP 126/80, 183.4 lbs, energy 4")
     local_parsed = (
-        parse_quick_local(text, tz_name=tz, ref_dt=client_ref_dt)
+        parse_quick_local(text, tz_name=tz, ref_dt=client_ref_dt, active_trackers=active_trackers)
         if text.strip()
         else {
             "entries": [],
             "vitals": [],
             "med_events": [],
             "labs": [],
+            "tracker_logs": [],
             "needs_ai": False,
             "summary": "",
         }
@@ -153,6 +154,7 @@ async def process_omni_submission(
             timezone=tz,
             units=profile.get("units") or "us",
             active_meds=active_meds,
+            active_trackers=active_trackers,
             has_image=is_image,
             image_filename=img_fname,
             has_lab_text=bool(lab_text),
@@ -188,6 +190,7 @@ async def process_omni_submission(
                 default_occurred_at=eff_occ,
                 default_source=default_src,
                 raw_input=text or (f"Screenshot: {file_name}" if file_name else "Screenshot"),
+                active_trackers=active_trackers,
             )
             # Preserve explicit BP vitals parsed locally if AI omitted them or produced empty BP
             local_bp = [v for v in (local_parsed.get("vitals") or []) if v.get("vital_type") == "bp"]
@@ -227,6 +230,7 @@ async def process_omni_submission(
                     + len(committed["vitals"])
                     + len(committed["med_events"])
                     + len(committed["labs"])
+                    + len(committed.get("tracker_logs") or [])
                 )
                 summary_txt = final_parsed.get("summary") or ""
                 if has_file and total_saved == 0:

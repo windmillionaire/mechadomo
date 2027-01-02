@@ -11,6 +11,7 @@ from app.db.schema import (
     _json_dumps,
     _row_to_entry,
     _row_to_profile,
+    _row_to_tracker_log,
     _row_to_vital,
     new_id,
     utc_now,
@@ -43,9 +44,10 @@ class UsersMixin(BaseDatabase):
                 ("vitals", "vitals", _row_to_vital),
                 ("med_events", "med_events", dict),
                 ("labs", "lab_results", dict),
+                ("tracker_logs", "custom_tracker_logs", _row_to_tracker_log),
             ):
                 created[kind] = []
-                for record_id in ids[kind]:
+                for record_id in ids.get(kind) or []:
                     record = conn.execute(
                         f"SELECT * FROM {table} WHERE user_id = ? AND id = ?", (uid, record_id)
                     ).fetchone()

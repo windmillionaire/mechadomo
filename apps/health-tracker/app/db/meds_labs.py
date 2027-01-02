@@ -472,6 +472,65 @@ class MedsLabsMixin(BaseDatabase):
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def get_med_event(self, user_id: str, event_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM med_events WHERE id = ? AND user_id = ?", (event_id, user_id)
+            ).fetchone()
+            return dict(row) if row else None
+
+    def update_med_event(self, user_id: str, event_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
+        allowed = {"med_name", "dose", "schedule_slot", "local_date", "taken_at", "status", "notes"}
+        cols: list[str] = []
+        vals: list[Any] = []
+        for k, v in updates.items():
+            if k not in allowed or v is None:
+                continue
+            if k == "med_name":
+                clean = str(v).strip()[:120]
+                if not clean:
+                    continue
+                cols.append("med_name = ?")
+                vals.append(clean)
+            elif k == "dose":
+                cols.append("dose = ?")
+                vals.append(str(v).strip()[:80])
+            elif k == "schedule_slot":
+                cols.append("schedule_slot = ?")
+                vals.append(str(v).strip().lower()[:20])
+            elif k == "local_date":
+                clean_d = str(v).strip()[:10]
+                if clean_d:
+                    cols.append("local_date = ?")
+                    vals.append(clean_d)
+            elif k == "taken_at":
+                clean_t = str(v).strip()[:32]
+                if clean_t:
+                    cols.append("taken_at = ?")
+                    vals.append(clean_t)
+                    if "local_date" not in updates and len(clean_t) >= 10:
+                        cols.append("local_date = ?")
+                        vals.append(clean_t[:10])
+            elif k == "status":
+                st = str(v).strip().lower()
+                if st in {"taken", "skipped", "missed"}:
+                    cols.append("status = ?")
+                    vals.append(st)
+            elif k == "notes":
+                cols.append("notes = ?")
+                vals.append(str(v).strip()[:500])
+        if not cols:
+            return self.get_med_event(user_id, event_id)
+        vals.extend([event_id, user_id])
+        with self.connect() as conn:
+            cur = conn.execute(f"UPDATE med_events SET {', '.join(cols)} WHERE id = ? AND user_id = ?", vals)
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT * FROM med_events WHERE id = ? AND user_id = ?", (event_id, user_id)
+            ).fetchone()
+            return dict(row) if row else None
+
     def delete_med_event(self, user_id: str, event_id: str) -> bool:
         with self.connect() as conn:
             cur = conn.execute("DELETE FROM med_events WHERE id = ? AND user_id = ?", (event_id, user_id))

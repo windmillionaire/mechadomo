@@ -8,18 +8,13 @@ import {
   renderMarkdown,
   showToast,
 } from "toolbox-ui";
-import { apiJson, loadAllData, scheduleUndoableDelete } from "./api.js";
+import { loadAllData, scheduleUndoableDelete } from "./api.js";
 import { $, setText, tzHeaders } from "./dom.js";
 import { formatMedScheduleLabel, formatWeight } from "./format.js";
 import { METRIC_LABELS, appHooks, pendingDeletes, state } from "./state.js";
 
 /** @type {import("toolbox-ui").AdvisorController | null} */
 let advisorCtrl = null;
-let checkinComposerOpen = false;
-let lastRenderedThreadId = "";
-
-const REVIEW_DAY_PROMPT =
-  "Review my day against my 14-day rhythm, clinical goals, medications, and active linked trials. Keep it brief and practical, and only include an Apply card if something should be logged or updated.";
 
 export function setAdvisorOpen(open, opts) {
   state.advisorOpen = Boolean(open);
@@ -331,6 +326,15 @@ export function buildProposalPreview(pr) {
     if (Array.isArray(p.med_events) && p.med_events.length) {
       rows.push(["Medications", p.med_events.map((m) => m?.med_name || m?.name).filter(Boolean).join(", ")]);
     }
+    if (Array.isArray(p.tracker_logs) && p.tracker_logs.length) {
+      rows.push([
+        "Trackers",
+        p.tracker_logs
+          .map((tl) => `${tl?.tracker_key || tl?.label || "Tracker"}: ${tl?.value_num ?? tl?.value ?? ""}`)
+          .filter(Boolean)
+          .join(", "),
+      ]);
+    }
     if (Array.isArray(p.intervention_checkins) && p.intervention_checkins.length) {
       rows.push([
         "Check-ins",
@@ -348,6 +352,30 @@ export function buildProposalPreview(pr) {
     if (p.prefill) rows.push(["Quick prefill", p.prefill]);
     if (p.expires_on) rows.push(["Until", p.expires_on]);
     else if (p.days) rows.push(["Duration", `${p.days} days`]);
+  } else if (pr.action === "create_tracker" || pr.action === "update_tracker") {
+    if (p.label) rows.push(["Tracker", p.label]);
+    if (p.input_type) {
+      const typeLabel =
+        p.input_type === "scale"
+          ? `1–${p.scale_max || 5} scale`
+          : p.input_type === "boolean"
+            ? "Yes / No"
+            : `Number${p.unit ? ` (${p.unit})` : ""}`;
+      rows.push(["Measurement", typeLabel]);
+    }
+    if (p.cadence) rows.push(["Cadence", String(p.cadence).replaceAll("_", " ")]);
+    if (p.aggregation) rows.push(["Daily rollup", String(p.aggregation)]);
+    if (p.scale_labels && typeof p.scale_labels === "object") {
+      const lblStr = Object.entries(p.scale_labels)
+        .sort(([a], [b]) => Number(a) - Number(b))
+        .map(([k, v]) => `${k}=${v}`)
+        .join(" · ");
+      if (lblStr) rows.push(["Anchors", lblStr]);
+    }
+    if (p.active !== undefined && p.active !== null) {
+      rows.push(["Status", p.active ? "Active" : "Paused"]);
+    }
+    if (p.description) rows.push(["Notes", p.description]);
   }
   if (!rows.length) return null;
   const dl = document.createElement("dl");
@@ -422,67 +450,13 @@ function decorateHealthTurnFooter(footerEl, msg) {
   }
 }
 
-function getActiveThreadMeta() {
-  const tid = state.activeThreadId || advisorCtrl?.getThreadId() || "";
-  return (state.threads || []).find((t) => t.id === tid) || null;
-}
-
 export function syncCheckinBar() {
-  const bar = $("checkin-bar");
   const promptsEl = $("advisor-prompts");
   const formEl = $("advisor-form");
-  const followupBtn = $("checkin-followup-btn");
-  const reviewBtn = $("checkin-review-btn");
-  if (!bar) return;
-
-  const activeThread = getActiveThreadMeta();
-  const isCheckin = activeThread?.kind === "daily_checkin";
   const currentMessages = advisorCtrl?.getMessages() || state.activeMessages || [];
   const hasMessages = currentMessages.length > 0;
-
-  if (!isCheckin) {
-    bar.hidden = true;
-    if (promptsEl) promptsEl.hidden = hasMessages;
-    if (formEl) formEl.hidden = false;
-    return;
-  }
-
-  bar.hidden = false;
-  if (promptsEl) promptsEl.hidden = true;
-  if (formEl) formEl.hidden = !checkinComposerOpen;
-  if (followupBtn) followupBtn.hidden = checkinComposerOpen;
-  if (reviewBtn) reviewBtn.disabled = Boolean(advisorCtrl?.isStreaming());
-}
-
-export function openCheckinFollowupComposer() {
-  checkinComposerOpen = true;
-  syncCheckinBar();
-  const input = $("advisor-input");
-  if (input) {
-    window.requestAnimationFrame(() => input.focus());
-  }
-}
-
-export async function requestCheckinDayReview() {
-  const ctrl = ensureAdvisorCtrl();
-  if (ctrl.isStreaming()) return;
-  checkinComposerOpen = true;
-  syncCheckinBar();
-  await ctrl.send(REVIEW_DAY_PROMPT);
-  syncCheckinBar();
-}
-
-export async function completeDailyCheckin() {
-  setAdvisorOpen(false);
-  try {
-    await apiJson("/api/advisor/daily-checkin/complete", {
-      method: "POST",
-      body: JSON.stringify({}),
-    });
-    await loadAllData();
-  } catch {
-    /* ignore background completion error */
-  }
+  if (promptsEl) promptsEl.hidden = hasMessages;
+  if (formEl) formEl.hidden = false;
 }
 
 function ensureAdvisorCtrl() {
@@ -539,10 +513,6 @@ function ensureAdvisorCtrl() {
     onThreadsChanged: (nextThreads, nextActiveId) => {
       state.threads = nextThreads;
       state.activeThreadId = nextActiveId;
-      if (nextActiveId !== lastRenderedThreadId) {
-        lastRenderedThreadId = nextActiveId;
-        checkinComposerOpen = false;
-      }
       syncCheckinBar();
     },
     renderEmptyState: () => {
@@ -636,59 +606,6 @@ export async function loadThreadDetail(threadId) {
   state.activeThreadId = ctrl.getThreadId();
   state.activeMessages = ctrl.getMessages();
   syncCheckinBar();
-}
-
-export async function startOrOpenDailyCheckin({ forceNew = false } = {}) {
-  if (!state.user) {
-    showToast(
-      "Server is asleep or offline — log quick items in Omni-Log (queued locally) or tap Wake Server to start your Check-In.",
-      { tone: "warm", durationMs: 6000 },
-    );
-    return;
-  }
-  setAdvisorOpen(true);
-  const ctrl = ensureAdvisorCtrl();
-  if (ctrl.isStreaming()) return;
-
-  const existing = state.dashboard?.evening_checkin;
-  if (!forceNew && existing?.thread_id && existing?.has_messages) {
-    const hasInList = ctrl.getThreads().some((t) => t.id === existing.thread_id);
-    if (!hasInList) await ctrl.loadThreads();
-    if (ctrl.getThreads().some((t) => t.id === existing.thread_id)) {
-      await ctrl.selectThread(existing.thread_id);
-      checkinComposerOpen = false;
-      syncCheckinBar();
-      return;
-    }
-  }
-
-  let targetTid = "";
-  try {
-    await streamSse(
-      "/api/advisor/daily-checkin",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ force_new: Boolean(forceNew) }),
-      },
-      (ev) => {
-        if ((ev.type === "thread" || ev.type === "reused" || ev.type === "done") && ev.thread?.id) {
-          targetTid = String(ev.thread.id);
-        }
-      },
-    );
-  } catch (err) {
-    showToast(`Could not open check-in: ${err.message}`, { tone: "danger" });
-    return;
-  }
-
-  await ctrl.loadThreads();
-  if (targetTid) {
-    await ctrl.selectThread(targetTid);
-  }
-  checkinComposerOpen = false;
-  syncCheckinBar();
-  await loadAllData();
 }
 
 export function wireAdvisorSplitPane(appPrefix) {

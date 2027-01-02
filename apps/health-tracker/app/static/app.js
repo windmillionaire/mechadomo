@@ -10,7 +10,9 @@ import {
   showToast,
   syncSampleBanner,
 } from "toolbox-ui";
-import { loadThreads, startOrOpenDailyCheckin, syncCheckinBar } from "./js/advisor.js";
+import { loadThreads, syncCheckinBar } from "./js/advisor.js";
+import { openDailyCheckinModal, renderDailyCheckinModalBody } from "./js/modals/checkin_modal.js";
+import { renderProfileTrackers, renderTodayTrackers } from "./js/views/trackers.js";
 import { apiJson, loadAllData, loadDoctorSummary } from "./js/api.js";
 import {
   $,
@@ -62,7 +64,7 @@ async function registerServiceWorker() {
         if (msg.type === "OPEN_DAILY_CHECKIN") {
           switchTab("today", { syncHash: true, replaceHash: true });
           if (state.user) {
-            startOrOpenDailyCheckin().catch(() => {});
+            openDailyCheckinModal();
           } else {
             state.pendingAutoCheckin = true;
           }
@@ -301,7 +303,7 @@ async function bootstrapAuthenticated() {
   await drainPendingShares({ mode: "online" });
   if (state.pendingAutoCheckin) {
     state.pendingAutoCheckin = false;
-    startOrOpenDailyCheckin().catch(() => {});
+    openDailyCheckinModal();
   }
 }
 
@@ -387,10 +389,15 @@ function renderAll() {
           renderFrequentChips(dash.frequent_entries || []);
           renderKpis(dash.kpis || {}, prof);
           renderDailyGuardrails(dash.kpis || {}, isEmpty);
+          renderTodayTrackers(dash.custom_trackers || []);
           renderMedStacks(dash.med_stacks || [], dash.prn_meds || []);
           renderTimeline();
           renderTrendsTab(dash);
           renderMedsLabsProfile(prof);
+          renderProfileTrackers(state.trackers || []);
+          if ($("daily-checkin-dialog")?.open) {
+            renderDailyCheckinModalBody();
+          }
           syncCheckinBar();
           if (state.activeTab === "labs" && state.user) {
             loadDoctorSummary().catch(() => {});

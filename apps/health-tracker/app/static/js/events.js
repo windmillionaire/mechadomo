@@ -17,19 +17,17 @@ import {
 } from "toolbox-ui";
 import { clearPendingLogs, clearPendingShares, logQueue } from "../offline_queue.js";
 import {
-  completeDailyCheckin,
   createLiveTurnController,
   formatToolStepLabel,
   loadThreadDetail,
   loadThreads,
   openAdvisorWithPrompt,
-  openCheckinFollowupComposer,
-  requestCheckinDayReview,
   setAdvisorOpen,
-  startOrOpenDailyCheckin,
   streamSse,
   wireAdvisorSplitPane,
 } from "./advisor.js";
+import { openDailyCheckinModal, wireDailyCheckinModal } from "./modals/checkin_modal.js";
+import { wireTrackerModals } from "./views/trackers.js";
 import {
   apiJson,
   flushPendingDeletesNow,
@@ -168,7 +166,7 @@ export function applyHashStateOnLoadOrChange({ loadData = false } = {}) {
   if (h.checkin === "1") {
     writeHashState({ tab: "today", days: state.days }, { replace: true });
     if (state.user) {
-      startOrOpenDailyCheckin().catch(() => {});
+      openDailyCheckinModal();
     } else {
       state.pendingAutoCheckin = true;
     }
@@ -771,11 +769,9 @@ export function wireEvents() {
   });
 
   // Advisor composer, threads, proposals & [data-quick-prompt] are wired by createAdvisorController
-  $("evening-checkin-btn")?.addEventListener("click", () => startOrOpenDailyCheckin());
-  $("advisor-checkin-btn")?.addEventListener("click", () => startOrOpenDailyCheckin());
-  $("checkin-followup-btn")?.addEventListener("click", () => openCheckinFollowupComposer());
-  $("checkin-review-btn")?.addEventListener("click", () => requestCheckinDayReview());
-  $("checkin-done-btn")?.addEventListener("click", () => completeDailyCheckin());
+  $("evening-checkin-btn")?.addEventListener("click", () => openDailyCheckinModal());
+  wireDailyCheckinModal();
+  wireTrackerModals();
   $("ask-corrs-btn").addEventListener("click", () =>
     openAdvisorWithPrompt(
       "Run a Python correlation & lag analysis across my last 90 days of health logs (sleep, BP, weight, HRV vs. caffeine, alcohol, sodium, meals, walks, and meds). Highlight the strongest actionable levers.",

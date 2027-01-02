@@ -301,6 +301,13 @@ export function clearExtractedLabItems() {
   if ($("lf-multi-chips")) $("lf-multi-chips").replaceChildren();
 }
 
+export function syncEntrySubstanceFields() {
+  const isSub = $("ef-type")?.value === "substance";
+  if ($("ef-dose-wrap")) $("ef-dose-wrap").hidden = !isSub;
+  if ($("ef-amount-wrap")) $("ef-amount-wrap").hidden = !isSub;
+  if ($("ef-unit-wrap")) $("ef-unit-wrap").hidden = !isSub;
+}
+
 export function openEditEntryDialog(entry) {
   const dlg = $("entry-dialog");
   state.editingEntryMetrics = { ...entry.metrics };
@@ -315,7 +322,11 @@ export function openEditEntryDialog(entry) {
   $("ef-fiber").value = m.fiber_g ?? "";
   $("ef-sodium").value = m.sodium_mg ?? "";
   $("ef-dur").value = m.duration_min ?? "";
+  if ($("ef-dose-mg")) $("ef-dose-mg").value = m.dose_mg ?? "";
+  if ($("ef-amount")) $("ef-amount").value = m.amount ?? "";
+  if ($("ef-unit")) $("ef-unit").value = m.unit ?? "";
   $("ef-notes").value = entry.notes || "";
+  syncEntrySubstanceFields();
   openDialog(dlg);
 }
 

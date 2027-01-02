@@ -71,6 +71,7 @@ _BRIDGE_FIELD_SPECS: tuple[dict[str, Any], ...] = (
     {"key": "last_caffeine_time_min", "label": "Last Caffeine Time", "category": "substances", "value_type": "time_min", "unit": "time", "good_dir": "lower", "default_lag_days": 0, "step": 15.0, "min_val": 240.0, "max_val": 1435.0, "usable_as": ["variable"]},
     {"key": "std_drinks", "label": "Alcohol Drinks", "category": "substances", "value_type": "number", "unit": "drinks", "good_dir": "lower", "default_lag_days": 0, "step": 0.5, "min_val": 0.0, "max_val": 15.0, "usable_as": ["variable"]},
     {"key": "had_alcohol", "label": "Had Alcohol", "category": "substances", "value_type": "boolean", "unit": "", "good_dir": "lower", "default_lag_days": 0, "step": 1.0, "min_val": 0.0, "max_val": 1.0, "usable_as": ["variable"]},
+    {"key": "had_substance", "label": "Other Substance", "category": "substances", "value_type": "boolean", "unit": "", "good_dir": "neutral", "default_lag_days": 0, "step": 1.0, "min_val": 0.0, "max_val": 1.0, "usable_as": ["variable"]},
     {"key": "symptom_count", "label": "Daily Symptoms", "category": "symptoms", "value_type": "number", "unit": "/day", "good_dir": "lower", "default_lag_days": 0, "step": 1.0, "min_val": 0.0, "max_val": 20.0, "usable_as": ["variable", "outcome"]},
 )
 
@@ -133,9 +134,20 @@ def internal_health_context(
     entries = db.list_entries(uid, limit=2500)
     vitals = db.list_vitals(uid, limit=2500)
     med_events = db.list_med_events(uid, limit=2500)
-    series = build_daily_series(entries, vitals, med_events, days=days, end_date=end_dt)
+    active_trackers = db.list_trackers(uid, active_only=True)
+    tracker_logs = db.list_tracker_logs(uid, limit=2500)
+    series = build_daily_series(
+        entries,
+        vitals,
+        med_events,
+        trackers=active_trackers,
+        tracker_logs=tracker_logs,
+        days=days,
+        end_date=end_dt,
+    )
 
-    # Also discover any med slugs logged in med_events even if inactive/PRN
+    # Discover any med slugs logged in med_events even if inactive/PRN, and any substances logged
+    sub_by_slug: dict[str, str] = {}
     for row in series:
         for mslug, info in (row.get("meds_taken") or {}).items():
             if mslug and mslug not in med_by_slug:
@@ -149,6 +161,9 @@ def internal_health_context(
                     "notes": "",
                     "intended_effect": "",
                 }
+        for sslug, sinfo in (row.get("substances") or {}).items():
+            if sslug and sslug not in sub_by_slug:
+                sub_by_slug[sslug] = str(sinfo.get("name") or sslug.replace("_", " ").title())
 
     zero_when_unlogged = {
         "active_min",
@@ -166,6 +181,9 @@ def internal_health_context(
     field_counts: dict[str, int] = {spec["key"]: 0 for spec in _BRIDGE_FIELD_SPECS}
     med_taken_counts: dict[str, int] = {slug: 0 for slug in med_by_slug}
     med_time_counts: dict[str, int] = {slug: 0 for slug in med_by_slug}
+    sub_taken_counts: dict[str, int] = {slug: 0 for slug in sub_by_slug}
+    sub_time_counts: dict[str, int] = {slug: 0 for slug in sub_by_slug}
+    tracker_day_counts: dict[str, int] = {str(t["key"]): 0 for t in active_trackers}
     daily_metrics: list[dict[str, Any]] = []
 
     for row in series:
@@ -183,7 +201,7 @@ def internal_health_context(
                 continue
             if k in zero_when_unlogged and not has_any and float(val) == 0.0:
                 continue
-            if k == "had_alcohol":
+            if k in {"had_alcohol", "had_substance"}:
                 if not has_any:
                     continue
                 item[k] = bool(val)
@@ -218,9 +236,34 @@ def internal_health_context(
             if meds_out:
                 item["meds"] = meds_out
 
+        # Per-substance daily presence & time
+        subs_row = row.get("substances") or {}
+        if subs_row or has_any:
+            for sslug in sub_by_slug:
+                sinfo = subs_row.get(sslug)
+                used = bool(sinfo and int(sinfo.get("count") or 0) > 0)
+                t_min = sinfo.get("time_min") if sinfo else None
+                item[f"substance_{sslug}_taken"] = 1.0 if used else 0.0
+                if used:
+                    sub_taken_counts[sslug] += 1
+                    has_signal = True
+                    if t_min is not None:
+                        item[f"substance_{sslug}_time_min"] = float(t_min)
+                        sub_time_counts[sslug] += 1
+
+        # Custom tracker daily aggregated values
+        for trk in active_trackers:
+            tkey = str(trk["key"])
+            tval = row.get(f"tracker_{tkey}")
+            if tval is not None:
+                item[f"tracker_{tkey}"] = float(tval)
+                tracker_day_counts[tkey] += 1
+                has_signal = True
+
         if has_signal or has_any:
             item["late_caffeine_13"] = bool(row.get("late_caffeine_13"))
             item["had_alcohol"] = bool(row.get("had_alcohol"))
+            item["had_substance"] = bool(row.get("had_substance"))
             item["late_dinner"] = bool(row.get("late_dinner"))
             item["high_sodium_day"] = bool(row.get("high_sodium_day"))
             daily_metrics.append(item)
@@ -243,6 +286,79 @@ def internal_health_context(
         {**spec, "sample_days": field_counts.get(spec["key"], 0)}
         for spec in _BRIDGE_FIELD_SPECS
     ]
+    for trk in active_trackers:
+        tkey = str(trk["key"])
+        bridge_key = f"tracker_{tkey}"
+        ttype = str(trk.get("input_type") or "scale")
+        smin = float(trk.get("scale_min") or 1) if ttype == "scale" else 0.0
+        smax = float(trk.get("scale_max") or 5) if ttype == "scale" else (1.0 if ttype == "boolean" else 1000.0)
+        tunit = str(trk.get("unit") or (f"/{int(smax)}" if ttype == "scale" else ""))
+        tdir = str(trk.get("good_dir") or "higher")
+        tstep = 1.0 if ttype in {"scale", "boolean"} else 0.5
+        tsamples = tracker_day_counts.get(tkey, 0)
+        available_fields.append(
+            {
+                "key": bridge_key,
+                "label": str(trk["label"]),
+                "category": "trackers",
+                "value_type": "boolean" if ttype == "boolean" else "number",
+                "unit": tunit,
+                "good_dir": tdir,
+                "direction": "lower" if tdir == "lower" else "higher",
+                "default_lag_days": 0,
+                "step": tstep,
+                "min_val": smin,
+                "max_val": smax,
+                "usable_as": ["variable", "outcome"],
+                "sample_days": tsamples,
+                "tracker_id": trk["id"],
+                "tracker_cadence": trk.get("cadence") or "daily",
+            }
+        )
+        available_metrics.append(
+            {
+                "key": bridge_key,
+                "label": str(trk["label"]),
+                "unit": tunit,
+                "good_dir": tdir,
+                "default_lag_days": 0,
+                "sample_days": tsamples,
+            }
+        )
+
+    for sslug, sname in sub_by_slug.items():
+        available_fields.append(
+            {
+                "key": f"substance_{sslug}_taken",
+                "label": f"{sname} used",
+                "category": "substances",
+                "value_type": "boolean",
+                "unit": "",
+                "good_dir": "neutral",
+                "default_lag_days": 0,
+                "step": 1.0,
+                "min_val": 0.0,
+                "max_val": 1.0,
+                "usable_as": ["variable"],
+                "sample_days": sub_taken_counts.get(sslug, 0),
+            }
+        )
+        available_fields.append(
+            {
+                "key": f"substance_{sslug}_time_min",
+                "label": f"{sname} time",
+                "category": "substances",
+                "value_type": "time_min",
+                "unit": "time",
+                "good_dir": "neutral",
+                "default_lag_days": 0,
+                "step": 15.0,
+                "min_val": 0.0,
+                "max_val": 1435.0,
+                "usable_as": ["variable"],
+                "sample_days": sub_time_counts.get(sslug, 0),
+            }
+        )
     for mslug, minfo in med_by_slug.items():
         mname = minfo["name"]
         mdose = minfo.get("dose") or ""
@@ -399,10 +515,14 @@ def get_dashboard(
     labs = db.list_labs(uid, limit=300)
     interventions = db.list_interventions(uid)
     checkins = db.list_intervention_checkins(uid)
+    trackers = db.list_trackers(uid)
+    tracker_logs = db.list_tracker_logs(uid, limit=2000)
     now_local = now_in_tz(tz)
     ref_today = now_local.date()
-    checkin_thread = db.get_checkin_thread(uid, ref_today.isoformat())
+    today_s = ref_today.isoformat()
+    checkin_thread = db.get_checkin_thread(uid, today_s)
     checkin_msg_cnt = len(db.list_messages(uid, checkin_thread["id"])) if checkin_thread else 0
+    daily_checkin = db.get_daily_checkin(uid, today_s)
     dash = compute_dashboard(
         profile=profile,
         entries=entries,
@@ -412,6 +532,9 @@ def get_dashboard(
         labs=labs,
         interventions=interventions,
         checkins=checkins,
+        trackers=trackers,
+        tracker_logs=tracker_logs,
+        daily_checkin=daily_checkin,
         days=days,
         today=ref_today,
         local_hour=now_local.hour,
@@ -473,6 +596,9 @@ def export_user_data(
 
     entries = db.list_entries(uid, limit=2000)
     vitals = db.list_vitals(uid, limit=3000)
+    med_events = db.list_med_events(uid, limit=2000)
+    trackers = db.list_trackers(uid)
+    tracker_logs = db.list_tracker_logs(uid, limit=3000)
 
     if fmt == "json":
         payload = {
@@ -485,8 +611,10 @@ def export_user_data(
                 "entries": entries,
                 "vitals": vitals,
                 "meds": db.list_meds(uid),
-                "med_events": db.list_med_events(uid, limit=2000),
+                "med_events": med_events,
                 "labs": db.list_labs(uid, limit=1000),
+                "custom_trackers": trackers,
+                "custom_tracker_logs": tracker_logs,
                 "interventions": db.list_interventions(uid),
                 "intervention_checkins": db.list_intervention_checkins(uid),
                 "protocols": db.list_protocols(uid),
@@ -495,7 +623,7 @@ def export_user_data(
         }
         return JSONResponse(content=payload, headers=headers)
 
-    # Tabular CSV combining user entries & vitals (newest first)
+    # Tabular CSV combining user entries, vitals, custom tracker logs & PRN med events (newest first)
     csv_fields = [
         "record_kind",
         "id",
@@ -511,6 +639,8 @@ def export_user_data(
         "duration_min",
         "caffeine_mg",
         "std_drinks",
+        "value",
+        "unit",
         "weight_lb",
         "systolic",
         "diastolic",
@@ -541,6 +671,8 @@ def export_user_data(
                 "duration_min": m.get("duration_min", ""),
                 "caffeine_mg": m.get("caffeine_mg", ""),
                 "std_drinks": m.get("std_drinks", ""),
+                "value": m.get("dose_mg", m.get("amount", "")),
+                "unit": "mg" if m.get("dose_mg") is not None else m.get("unit", ""),
                 "weight_lb": "",
                 "systolic": "",
                 "diastolic": "",
@@ -570,6 +702,8 @@ def export_user_data(
                 "duration_min": "",
                 "caffeine_mg": "",
                 "std_drinks": "",
+                "value": "",
+                "unit": "",
                 "weight_lb": "" if v.get("weight_lb") is None else v["weight_lb"],
                 "systolic": "" if v.get("systolic") is None else v["systolic"],
                 "diastolic": "" if v.get("diastolic") is None else v["diastolic"],
@@ -580,6 +714,72 @@ def export_user_data(
                 "mood": "" if v.get("mood") is None else v["mood"],
                 "stress": "" if v.get("stress") is None else v["stress"],
                 "notes": v.get("notes", ""),
+            }
+        )
+    trackers_by_id = {t["id"]: t for t in trackers}
+    for tl in tracker_logs:
+        tmeta = trackers_by_id.get(tl["tracker_id"]) or {}
+        rows.append(
+            {
+                "record_kind": "tracker_log",
+                "id": tl["id"],
+                "local_date": tl["local_date"],
+                "timestamp": tl.get("occurred_at") or tl["local_date"],
+                "type": tmeta.get("key", "tracker"),
+                "title": tmeta.get("label", "Tracker"),
+                "tags": "",
+                "kcal": "",
+                "protein_g": "",
+                "fiber_g": "",
+                "sodium_mg": "",
+                "duration_min": "",
+                "caffeine_mg": "",
+                "std_drinks": "",
+                "value": tl["value_num"],
+                "unit": tmeta.get("unit", ""),
+                "weight_lb": "",
+                "systolic": "",
+                "diastolic": "",
+                "pulse": "",
+                "sleep_hours": "",
+                "sleep_quality": "",
+                "energy": "",
+                "mood": "",
+                "stress": "",
+                "notes": tl.get("note", ""),
+            }
+        )
+    for me in med_events:
+        if me.get("regimen_id") and str(me.get("schedule_slot") or "").lower() != "prn":
+            continue
+        rows.append(
+            {
+                "record_kind": "prn_med",
+                "id": me["id"],
+                "local_date": me["local_date"],
+                "timestamp": me.get("taken_at") or me["local_date"],
+                "type": "prn_med",
+                "title": me.get("med_name", ""),
+                "tags": "",
+                "kcal": "",
+                "protein_g": "",
+                "fiber_g": "",
+                "sodium_mg": "",
+                "duration_min": "",
+                "caffeine_mg": "",
+                "std_drinks": "",
+                "value": me.get("dose", ""),
+                "unit": "",
+                "weight_lb": "",
+                "systolic": "",
+                "diastolic": "",
+                "pulse": "",
+                "sleep_hours": "",
+                "sleep_quality": "",
+                "energy": "",
+                "mood": "",
+                "stress": "",
+                "notes": me.get("notes", ""),
             }
         )
     rows.sort(key=lambda r: str(r["timestamp"]), reverse=True)

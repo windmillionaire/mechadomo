@@ -249,11 +249,24 @@ def commit_parsed_items(
     created_labs = [
         db.upsert_parsed_lab(user_id, {**lb, "attachment_name": attachment_name}) for lb in parsed.get("labs") or []
     ]
+
+    trackers_by_id = {t["id"]: t for t in db.list_trackers(user_id)}
+    trackers_by_key = {str(t["key"]).lower(): t for t in trackers_by_id.values()}
+    created_tracker_logs = []
+    for tl in parsed.get("tracker_logs") or []:
+        tid = str(tl.get("tracker_id") or "").strip()
+        tkey = str(tl.get("tracker_key") or "").strip().lower()
+        trk = trackers_by_id.get(tid) or trackers_by_key.get(tkey)
+        if not trk:
+            continue
+        created_tracker_logs.append(db.create_tracker_log(user_id, trk["id"], tl))
+
     return {
         "entries": created_entries,
         "vitals": created_vitals,
         "med_events": created_med_events,
         "labs": created_labs,
+        "tracker_logs": created_tracker_logs,
     }
 
 
@@ -480,6 +493,9 @@ def compute_live_evening_rundown(db: Database, uid: str, tz_name: str) -> tuple[
         labs=[],
         interventions=db.list_interventions(uid),
         checkins=db.list_intervention_checkins(uid),
+        trackers=db.list_trackers(uid),
+        tracker_logs=db.list_tracker_logs(uid, limit=400),
+        daily_checkin=db.get_daily_checkin(uid, today_s),
         days=14,
         today=ref_today,
         local_hour=now_local.hour,
@@ -513,10 +529,14 @@ def export_user_workspace(
     labs = db.list_labs(user_id, limit=300)
     interventions = db.list_interventions(user_id)
     checkins = db.list_intervention_checkins(user_id)
+    trackers = db.list_trackers(user_id)
+    tracker_logs = db.list_tracker_logs(user_id, limit=2000)
     now_local = now_in_tz(tz_name)
     ref_today = now_local.date()
-    checkin_thread = db.get_checkin_thread(user_id, ref_today.isoformat())
+    today_s = ref_today.isoformat()
+    checkin_thread = db.get_checkin_thread(user_id, today_s)
     checkin_msg_cnt = len(db.list_messages(user_id, checkin_thread["id"])) if checkin_thread else 0
+    daily_checkin = db.get_daily_checkin(user_id, today_s)
 
     dashboard = compute_dashboard(
         profile=profile,
@@ -527,6 +547,9 @@ def export_user_workspace(
         labs=labs,
         interventions=interventions,
         checkins=checkins,
+        trackers=trackers,
+        tracker_logs=tracker_logs,
+        daily_checkin=daily_checkin,
         days=90,
         today=ref_today,
         local_hour=now_local.hour,
@@ -534,7 +557,15 @@ def export_user_workspace(
         checkin_thread_msg_count=checkin_msg_cnt,
     )
     dashboard["effective_timezone"] = tz_name
-    daily = build_daily_series(entries, vitals, med_events, days=180, end_date=ref_today)
+    daily = build_daily_series(
+        entries,
+        vitals,
+        med_events,
+        trackers=trackers,
+        tracker_logs=tracker_logs,
+        days=180,
+        end_date=ref_today,
+    )
 
     # 1. health_daily.csv
     if daily:
@@ -560,6 +591,10 @@ def export_user_workspace(
         "active_kcal",
         "caffeine_mg",
         "std_drinks",
+        "dose_mg",
+        "amount",
+        "unit",
+        "substance_name",
         "severity_1_5",
         "confidence",
         "notes",
@@ -586,6 +621,10 @@ def export_user_workspace(
                     "active_kcal": m.get("active_kcal", ""),
                     "caffeine_mg": m.get("caffeine_mg", ""),
                     "std_drinks": m.get("std_drinks", ""),
+                    "dose_mg": m.get("dose_mg", ""),
+                    "amount": m.get("amount", ""),
+                    "unit": m.get("unit", ""),
+                    "substance_name": m.get("substance_name", ""),
                     "severity_1_5": m.get("severity_1_5", ""),
                     "confidence": e.get("confidence", ""),
                     "notes": e.get("notes", ""),
@@ -621,7 +660,31 @@ def export_user_workspace(
                 continue
             writer.writerow({k: v.get(k, "") for k in vital_fields})
 
-    # 4. JSON files for regimen-linked trials, meds/labs, profile
+    # 4. Custom trackers definitions & timestamped tracker_logs.csv
+    trackers_by_id = {t["id"]: t for t in trackers}
+    (ws / "custom_trackers.json").write_text(json.dumps(trackers, indent=2), encoding="utf-8")
+    tlog_fields = ["id", "tracker_id", "tracker_key", "tracker_label", "local_date", "occurred_at", "value_num", "unit", "note", "source"]
+    with (ws / "tracker_logs.csv").open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=tlog_fields)
+        writer.writeheader()
+        for tl in tracker_logs:
+            tmeta = trackers_by_id.get(tl["tracker_id"]) or {}
+            writer.writerow(
+                {
+                    "id": tl["id"],
+                    "tracker_id": tl["tracker_id"],
+                    "tracker_key": tmeta.get("key", ""),
+                    "tracker_label": tmeta.get("label", ""),
+                    "local_date": tl["local_date"],
+                    "occurred_at": tl["occurred_at"],
+                    "value_num": tl["value_num"],
+                    "unit": tmeta.get("unit", ""),
+                    "note": tl.get("note", ""),
+                    "source": tl.get("source", ""),
+                }
+            )
+
+    # 5. JSON files for regimen-linked trials, meds/labs, profile
     linked_eval = [
         iv for iv in (dashboard.get("interventions") or []) if str(iv.get("regimen_id") or "").strip()
     ]

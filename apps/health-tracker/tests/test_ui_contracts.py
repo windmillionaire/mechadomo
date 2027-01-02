@@ -527,14 +527,18 @@ def test_omni_log_clean_chips_and_busy_feedback_contract() -> None:
         assert dom_id in labs_html, f"Missing {dom_id} inside Labs tab"
     assert "function renderDoctorSummary(" in app_js
 
-    # Instant Evening Check-In bar (Follow Up / Review / Done; subjective Energy removed) & Yes/No proposal card wiring
+    # Zero-LLM Catch-Up Check-In dialog, Custom Trackers & Substances UI hooks
     for dom_id in (
-        'id="checkin-bar"',
-        'id="checkin-followup-btn"',
-        'id="checkin-review-btn"',
-        'id="checkin-done-btn"',
+        'id="daily-checkin-dialog"',
+        'id="daily-checkin-done-btn"',
+        'id="daily-checkin-review-btn"',
+        'id="daily-checkin-omni-form"',
+        'id="tracker-dialog"',
+        'id="trackers-card"',
+        'data-filter="substances"',
     ):
         assert dom_id in html, f"Missing {dom_id} in index.html"
+    assert 'id="checkin-bar"' not in html
     assert 'id="checkin-energy-pills"' not in html
     assert ".chat-proposals" in css
     assert ".tb-proposal-yesno" in css
@@ -1096,7 +1100,7 @@ def test_wave3_card_actions_and_shared_overflow_menu_contract() -> None:
     assert 'label: "Again"' in timeline_js
     assert 'icon: "retry"' in timeline_js
     assert 'variant: "danger"' in timeline_js
-    assert timeline_js.count("createCardActions(") == 2
+    assert timeline_js.count("createCardActions(") == 4
     tl_row_match = re.search(r"(?m)^\s*\.timeline-row\s*\{([^}]*)\}", css)
     assert tl_row_match, ".timeline-row rule missing in styles.css"
     for decl in (

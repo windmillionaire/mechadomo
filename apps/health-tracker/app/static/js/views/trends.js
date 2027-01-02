@@ -1,10 +1,10 @@
 /* Health Tracker — Trends Tab Charts, Flowsheet Band Strip, Correlations & Weekly Reviews */
 
 import { renderMarkdown, tbIcon } from "toolbox-ui";
-import { renderBarChart, renderLineChart, syncChartsScrubDate } from "../../charts.js";
+import { renderBarChart, renderLineChart, renderTimeOfDayChart, syncChartsScrubDate } from "../../charts.js";
 import { openAdvisorWithPrompt } from "../advisor.js";
 import { $ } from "../dom.js";
-import { formatStatusLabel, formatWeight, isMetric, lbToDisplay } from "../format.js";
+import { formatStatusLabel, formatTrackerValue, formatWeight, isMetric, lbToDisplay } from "../format.js";
 import { LB_PER_KG, appHooks, state } from "../state.js";
 
 function makeInlineArrow() {
@@ -178,6 +178,12 @@ export function updateTrendsScrubStrip(dash, dateStr) {
   }
   if (dayRec.weight_lb != null) vitalsBits.push(formatWeight(dayRec.weight_lb, prof));
   if (dayRec.active_min > 0) vitalsBits.push(`${dayRec.active_min}m active`);
+  for (const trk of (dash?.custom_trackers || []).filter((t) => t.active !== false).slice(0, 3)) {
+    const tv = dayRec[`tracker_${trk.key}`];
+    if (tv !== null && tv !== undefined) {
+      vitalsBits.push(`${trk.label} ${formatTrackerValue(tv, trk)}`);
+    }
+  }
   left.append(
     dateStrong,
     document.createTextNode(vitalsBits.length ? ` · ${vitalsBits.join(" · ")}` : " · No vitals logged"),
@@ -642,6 +648,8 @@ export function renderTrendsTab(dash) {
     onScrub: (ds) => handleChartScrub(dash, ds),
   });
 
+  renderCustomTrackerCharts(dash, series, markers, highlightRange);
+
   // Saved weekly reviews
   const revList = $("weekly-reviews-list");
   revList.replaceChildren();
@@ -661,4 +669,130 @@ export function renderTrendsTab(dash) {
     box.append(sum, body);
     revList.append(box);
   }
+}
+
+function renderCustomTrackerCharts(dash, series, markers, highlightRange) {
+  const host = $("custom-tracker-charts");
+  if (!host) return;
+  const activeTrackers = (dash?.custom_trackers || []).filter((t) => t && t.active !== false);
+  host.replaceChildren();
+  if (!activeTrackers.length) {
+    host.hidden = true;
+    return;
+  }
+  host.hidden = false;
+
+  const seriesColors = [
+    "var(--tb-series-1, var(--accent))",
+    "var(--tb-series-2, var(--purple))",
+    "var(--tb-series-3, var(--ok))",
+    "var(--tb-series-4, var(--warm))",
+  ];
+
+  activeTrackers.forEach((trk, idx) => {
+    const color = seriesColors[idx % seriesColors.length];
+    const card = document.createElement("div");
+    card.className = "card";
+
+    const head = document.createElement("div");
+    head.className = "row-between chart-card-head";
+    const headLeft = document.createElement("div");
+    headLeft.className = "row-inline";
+    const title = document.createElement("h3");
+    title.textContent = trk.label;
+    headLeft.append(title);
+
+    const isMulti = trk.cadence === "multi_daily" && trk.input_type !== "boolean";
+    const curMode = isMulti ? state.trackerChartModes[trk.id] || "daily" : "daily";
+    const chartBox = document.createElement("div");
+
+    const drawTrackerChart = (mode) => {
+      const flatKey = `tracker_${trk.key}`;
+      const unitStr =
+        trk.unit || (trk.input_type === "scale" ? `/${trk.scale_max || 5}` : "");
+      if (mode === "time_of_day") {
+        renderTimeOfDayChart(chartBox, trk.window_readings || [], {
+          ariaLabel: `${trk.label} by time of day`,
+          unit: unitStr,
+          color,
+          yMin: trk.input_type === "scale" ? Number(trk.scale_min || 1) : undefined,
+          yMax: trk.input_type === "scale" ? Number(trk.scale_max || 5) : undefined,
+          emptyText: `Log ${trk.label.toLowerCase()} readings across the day to see your intra-day curve.`,
+        });
+        return;
+      }
+      if (trk.input_type === "boolean" || trk.aggregation === "sum") {
+        renderBarChart(chartBox, series, {
+          ariaLabel: `${trk.label} daily chart`,
+          key: flatKey,
+          label: trk.label,
+          unit: unitStr,
+          color,
+          markers,
+          highlightRange,
+          scrubDate: state.scrubDate,
+          onScrub: (ds) => handleChartScrub(dash, ds),
+          emptyText: `No ${trk.label.toLowerCase()} readings in this timeframe yet.`,
+        });
+        return;
+      }
+      renderLineChart(chartBox, series, {
+        ariaLabel: `${trk.label} trend`,
+        unit: unitStr,
+        markers,
+        highlightRange,
+        scrubDate: state.scrubDate,
+        onScrub: (ds) => handleChartScrub(dash, ds),
+        emptyText: `No ${trk.label.toLowerCase()} readings in this timeframe yet.`,
+        lines: [{ key: flatKey, label: trk.label, color, width: 2.2 }],
+      });
+    };
+
+    if (isMulti) {
+      const seg = document.createElement("div");
+      seg.className = "tb-segmented segmented-pills";
+      seg.setAttribute("role", "group");
+      seg.setAttribute("aria-label", `${trk.label} chart view`);
+      for (const [mKey, mLbl] of [
+        ["daily", "Daily"],
+        ["time_of_day", "Time of Day"],
+      ]) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.setAttribute("aria-pressed", String(curMode === mKey));
+        const sp = document.createElement("span");
+        sp.textContent = mLbl;
+        b.append(sp);
+        b.addEventListener("click", () => {
+          state.trackerChartModes[trk.id] = /** @type {"daily" | "time_of_day"} */ (mKey);
+          for (const sib of seg.querySelectorAll("button")) {
+            sib.setAttribute("aria-pressed", String(sib === b));
+          }
+          drawTrackerChart(mKey);
+        });
+        seg.append(b);
+      }
+      headLeft.append(seg);
+    }
+
+    const legend = document.createElement("span");
+    legend.className = "chart-legend";
+    const dot = document.createElement("span");
+    dot.className = "dot";
+    dot.style.background = color;
+    const aggLabel =
+      trk.input_type === "boolean"
+        ? "Logged"
+        : trk.aggregation === "sum"
+          ? `Daily total${trk.unit ? ` (${trk.unit})` : ""}`
+          : trk.cadence === "multi_daily"
+            ? `Daily avg${trk.unit ? ` (${trk.unit})` : ""}`
+            : trk.unit || "Daily";
+    legend.append(dot, document.createTextNode(aggLabel));
+
+    head.append(headLeft, legend);
+    card.append(head, chartBox);
+    host.append(card);
+    drawTrackerChart(curMode);
+  });
 }

@@ -76,11 +76,14 @@ export function formatFileSize(bytes) {
 }
 
 export function formatQuickRepeatMeta(item) {
+  if (item?.kind === "med_event") return String(item.dose || "").trim();
   const m = item?.metrics || {};
   if (m.kcal) return `~${Math.round(m.kcal)} kcal`;
   if (m.duration_min) return `${Math.round(m.duration_min)}m`;
   if (m.caffeine_mg) return `${Math.round(m.caffeine_mg)}mg`;
   if (m.std_drinks) return `${m.std_drinks} drk`;
+  if (m.dose_mg) return `${m.dose_mg} mg`;
+  if (m.amount) return `${m.amount}${m.unit ? ` ${m.unit}` : ""}`;
   if (m.protein_g) return `${Math.round(m.protein_g)}g pro`;
   return "";
 }
@@ -93,10 +96,31 @@ export const TIMELINE_TYPE_LABELS = Object.freeze({
   activity: "Activity",
   caffeine: "Caffeine",
   alcohol: "Alcohol",
+  substance: "Substance",
+  prn_med: "One-Off Med",
+  tracker: "Tracker",
   symptom: "Symptom",
   water: "Water",
   note: "Note",
 });
+
+export function formatTrackerValue(val, tracker) {
+  if (val === null || val === undefined || Number.isNaN(Number(val))) return "—";
+  const num = Number(val);
+  const ttype = tracker?.input_type || "scale";
+  if (ttype === "boolean") return num > 0 ? "Yes" : "No";
+  if (ttype === "scale") {
+    const smax = Number(tracker?.scale_max || 5);
+    const key = String(Math.round(num));
+    const lbl = tracker?.scale_labels?.[key] || "";
+    const numTxt = Number.isInteger(num) ? String(num) : num.toFixed(1);
+    return lbl && Number.isInteger(num) ? `${numTxt}/${smax} (${lbl})` : `${numTxt}/${smax}`;
+  }
+  const numTxt = Number.isInteger(num) ? String(num) : Number(num.toFixed(1)).toString();
+  const unit = String(tracker?.unit || "").trim();
+  if (!unit) return numTxt;
+  return unit.startsWith("/") ? `${numTxt}${unit}` : `${numTxt} ${unit}`;
+}
 
 export function formatTimelineTypeLabel(rawType) {
   const key = String(rawType || "").trim().toLowerCase();

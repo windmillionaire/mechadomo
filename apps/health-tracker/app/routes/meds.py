@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from app.analytics import compute_med_response
 from app.extractor import MedExtractionError
@@ -26,6 +26,7 @@ from app.routes.schemas import (
     MedCreateRequest,
     MedDoseChangeRequest,
     MedEventCreateRequest,
+    MedEventUpdateRequest,
     MedStackLogRequest,
     MedUpdateRequest,
 )
@@ -210,6 +211,24 @@ def log_med_stack(
     return {"ok": True, "events": events}
 
 
+@router.get("/api/med-events")
+def list_med_events_route(
+    request: Request,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    limit: int = Query(default=400, ge=1, le=2000),
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    return {
+        "events": get_db(request).list_med_events(
+            user["id"],
+            start_date=start_date,
+            end_date=end_date,
+            limit=limit,
+        )
+    }
+
+
 @router.post("/api/med-events")
 def create_med_event(
     request: Request, req: MedEventCreateRequest, user: dict[str, Any] = Depends(get_current_user)
@@ -222,6 +241,21 @@ def create_med_event(
     ev = db.log_med_event(user["id"], data)
     fire_push_daily_summary(db, get_push(request), user["id"], tz)
     return ev
+
+
+@router.patch("/api/med-events/{event_id}")
+def update_med_event(
+    request: Request,
+    event_id: str,
+    req: MedEventUpdateRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    db = get_db(request)
+    updated = db.update_med_event(user["id"], event_id, req.model_dump(exclude_none=True))
+    if not updated:
+        raise HTTPException(status_code=404, detail="Med event not found.")
+    fire_push_daily_summary(db, get_push(request), user["id"], user_tz(request, db, user["id"]))
+    return updated
 
 
 @router.delete("/api/med-events/{event_id}")

@@ -20,8 +20,9 @@ const PRESET_STARTER_PROMPTS = {
 };
 
 const HEALTH_CATEGORY_LABELS = {
+  trackers: "Custom Trackers",
   medications: "Medications & Supplements",
-  substances: "Caffeine & Alcohol",
+  substances: "Substances",
   nutrition: "Nutrition & Meals",
   activity: "Workouts & Walking",
   sleep: "Sleep Inputs",
@@ -45,7 +46,7 @@ function populateHealthVariablePicker(selectId = "design-manual-var-health-field
     if (!byCat.has(cat)) byCat.set(cat, []);
     byCat.get(cat).push(f);
   }
-  const order = ["medications", "substances", "nutrition", "activity", "sleep", "vitals", "symptoms"];
+  const order = ["trackers", "medications", "substances", "nutrition", "activity", "sleep", "vitals", "symptoms"];
   const cats = [...order.filter((c) => byCat.has(c)), ...[...byCat.keys()].filter((c) => !order.includes(c))];
   for (const cat of cats) {
     const og = document.createElement("optgroup");

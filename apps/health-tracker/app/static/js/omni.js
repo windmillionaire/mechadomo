@@ -249,6 +249,7 @@ export async function submitOmniPayload({
   fromShare = false,
   sharedAtMs = 0,
   forceOffline = false,
+  preserveMainInput = false,
 } = {}) {
   const hasPdf = queued.some((q) => q.isPdf);
   const isDelayedShare = fromShare && sharedAtMs > 0 && Date.now() - sharedAtMs > 2 * 60 * 1000;
@@ -355,7 +356,7 @@ export async function submitOmniPayload({
         keepLab,
         allowRawImage: true,
       });
-      if (!fromShare) {
+      if (!fromShare && !preserveMainInput) {
         $("omni-input").value = "";
         clearAttachedFiles();
       }
@@ -381,13 +382,17 @@ export async function submitOmniPayload({
     if (queued.length <= 1) {
       try {
         const res = await submitOne(text, queued[0]?.file || null);
-        if (!fromShare) {
+        if (!fromShare && !preserveMainInput) {
           $("omni-input").value = "";
           clearAttachedFiles();
         }
         const c = res.created || {};
         const total =
-          (c.entries?.length || 0) + (c.vitals?.length || 0) + (c.med_events?.length || 0) + (c.labs?.length || 0);
+          (c.entries?.length || 0) +
+          (c.vitals?.length || 0) +
+          (c.med_events?.length || 0) +
+          (c.labs?.length || 0) +
+          (c.tracker_logs?.length || 0);
         const purgeNote = res.screenshot_purged ? " · file purged" : "";
         if (total === 0) {
           finalStatus = {
@@ -438,7 +443,7 @@ export async function submitOmniPayload({
             keepLab,
             allowRawImage: true,
           });
-          if (!fromShare) {
+          if (!fromShare && !preserveMainInput) {
             $("omni-input").value = "";
             clearAttachedFiles();
           }
@@ -471,7 +476,11 @@ export async function submitOmniPayload({
         const res = await submitOne(i === 0 ? text : "", item.file, i);
         const c = res.created || {};
         totalSaved +=
-          (c.entries?.length || 0) + (c.vitals?.length || 0) + (c.med_events?.length || 0) + (c.labs?.length || 0);
+          (c.entries?.length || 0) +
+          (c.vitals?.length || 0) +
+          (c.med_events?.length || 0) +
+          (c.labs?.length || 0) +
+          (c.tracker_logs?.length || 0);
         if (res.screenshot_purged) purgedCount += 1;
       } catch (err) {
         if (err?.isAuthError) {
@@ -515,7 +524,7 @@ export async function submitOmniPayload({
     }
 
     if (!failedIds.size) {
-      if (!fromShare) {
+      if (!fromShare && !preserveMainInput) {
         $("omni-input").value = "";
         clearAttachedFiles();
       }
